@@ -102,6 +102,7 @@ gallery=[
 ('oahu','Water','Reef runway','The runway at Honolulu stretches away from the shoreline.'),
 ('cloud-day','Atmosphere','Under the cloud base','Cloud shadows interrupt the bright ground beyond the runway.'),
 ('ice','Space','Europa in relief','Ridges and fractures catch light along the icy surface.'),
+('catapult','Flight','Sunset on Catapult 1','An F-14B Tomcat waits for launch aboard USS Harry S. Truman as the last sunlight catches the swells off Oahu.'),
 ('sweep','Flight','Wings swept back','The Tomcat’s planform stands out against city blocks.'),
 ('hangar','Water','Below the flight deck','Daylight enters the hangar through the openings along the hull.'),
 ('titan','Space','Amber horizon','The haze over Titan softens the outlines of the distant hills.'),
