@@ -3,7 +3,7 @@ from pathlib import Path
 from html import escape
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
-release=repo+'-Content/releases/tag/vehicles-001'
+release=repo+'-Content/releases/tag/vehicles-002'
 # Slug, category, title, type, description, second paragraph, field exercise, screenshots
 fleet=[
 ('f14b','Air','F-14B Tomcat','Variable-sweep fighter',
@@ -122,7 +122,7 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/vehicles-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
+<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/vehicles-002/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
 <main>{content}</main>
 <footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose vehicles, scenery and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>

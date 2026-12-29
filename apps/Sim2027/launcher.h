@@ -590,6 +590,8 @@ struct Panel
     int side = 640;
     static constexpr double maxZoom = 50000;
     map<string, string> names;
+    // Keep both IDs valid for saved scenarios but show one tile per definition.
+    map<string, string> defaultAliases;
     struct Marker
     {
         POINT pos;
@@ -1240,7 +1242,7 @@ struct Panel
         if (!category)
             filtered.push_back("");
         for (auto &id : config.vehicles)
-            if (!category || groups[id] == categories.at(category))
+            if (!defaultAliases.contains(id) && (!category || groups[id] == categories.at(category)))
                 filtered.push_back(id);
         for (int i = 0; i < 15; i++)
         {
@@ -1465,6 +1467,15 @@ struct Panel
             append(w, 1019, filesystem::path(name).stem().string());
         for (auto &id : config.vehicles)
         {
+            auto path = filesystem::path(id);
+            if (path.has_parent_path())
+            {
+                auto folder = path.parent_path();
+                auto variants = fleet::definitions(filesystem::path("vehicles") / folder);
+                if (!variants.empty() && variants.front().filename() == path.filename() &&
+                    indexOf(config.vehicles, folder.generic_string()) >= 0)
+                    defaultAliases[id] = folder.generic_string();
+            }
             auto metadata = fleet::startInfo(id);
             names[id] = metadata.displayName.empty() ? id : metadata.displayName;
             string cat = metadata.category;
@@ -1527,7 +1538,7 @@ struct Panel
         DateTime_SetSystemtime(GetDlgItem(w, 1005), GDT_VALID, &t);
         sites(w, site);
         choose(w, 1021, max(0, indexOf(categories, cat)));
-        vehicle(w, indexOf(config.vehicles, id) < 0 ? "" : id, profile, livery);
+        vehicle(w, indexOf(config.vehicles, id) < 0 ? "" : defaultAliases.contains(id) ? defaultAliases.at(id) : id, profile, livery);
         page = max(0, indexOf(filtered, config.vehicle)) / 15;
         choose(w, 1019, indexOf(config.scenarios, scene) + 1);
         scenario(w);
