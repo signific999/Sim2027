@@ -4,6 +4,12 @@ Thank you to the [FlightGear project](https://www.flightgear.org/), its aircraft
 
 This repository contains source code and documentation only. The credits below identify upstream projects and evidence for the separate content packs. Aircraft-level author lists can include contributors whose individual files are absent from a given pack.
 
+## RC3 aircraft
+
+Install the [five aircraft packs](https://github.com/signific999/Sim2027-Content/releases/tag/aircraft-001) individually. Each has a source archive with the distributed definitions, models, textures, audio and available authoring inputs. The original project owner confirms FlightGear lineage for all five. Upstream comparisons establish partial matches. Exact source revisions for some models, airfoils and thrust tables remain unidentified. Legacy Blender projects may predate the final FBX edits. P-51 includes editable FBX and livery scripts.
+
+[F14B source](https://github.com/signific999/Sim2027-Content/releases/download/aircraft-001/F14B-Source.zip) · [F15D source](https://github.com/signific999/Sim2027-Content/releases/download/aircraft-001/F15D-Source.zip) · [F16 source](https://github.com/signific999/Sim2027-Content/releases/download/aircraft-001/F16-Source.zip) · [P51 source](https://github.com/signific999/Sim2027-Content/releases/download/aircraft-001/P51-Source.zip) · [R44 source](https://github.com/signific999/Sim2027-Content/releases/download/aircraft-001/R44-Source.zip)
+
 ## Upstream projects
 
 The following references use [FGAddon](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/) listings observed at revision 22033. Links point to the live upstream tree.
