@@ -3,7 +3,7 @@ from pathlib import Path
 from html import escape
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
-release=repo+'-Content/releases/tag/hawaii-001'
+release=repo+'-Content/releases/tag/vehicles-001'
 # Slug, category, title, type, description, second paragraph, field exercise, screenshots
 fleet=[
 ('f14b','Air','F-14B Tomcat','Variable-sweep fighter',
@@ -32,7 +32,7 @@ fleet=[
 'Pick a mark on the ground, raise collective gently and use small cyclic corrections to keep the mark in the same part of the windshield.',
 'robinson:Runway stance|robinson-seat:Pilot seat|robinson-front:Rotor and skids'),
 ('corvette','Ground','Corvette C6','Sports car',
-'On Utah’s Alpine Loop, the Corvette’s long hood frames a narrow ribbon of pavement. Look through the bend toward the next stand of trees to judge how early to turn.',
+'The Corvette is a preview only and is unavailable for download. On Utah’s Alpine Loop, the Corvette’s long hood frames a narrow ribbon of pavement. Look through the bend toward the next stand of trees to judge how early to turn.',
 'Start the engine in neutral and listen for the idle to settle near 900 RPM. The wheel drive responds to gear selection and throttle, and the car slows under engine braking when you lift off in gear.',
 'Hold S to start, select first with 1 and accelerate with A. Follow a painted line from the driver’s seat before checking the car’s position from outside.',
 'car:Alpine Loop|driver:Driver on SR 92|corvette:Little Cottonwood|crater-road:Haleakalā'),
@@ -47,7 +47,7 @@ fleet=[
 'Start in American Fork Canyon. Follow the white edge line through a bend, then use the exterior camera to check the clearance between the tires and the shoulder.',
 'diesel:American Fork Canyon|diesel-seat:Big Cottonwood|diesel-front:Waimea Canyon'),
 ('ev','Ground','Armored Car EV','Planetary rover',
-'Take the electric variant from the Copernicus hangar to the open ground around Jezero Base. The same controls feel different as gravity changes the available grip.',
+'The electric variant is included with Armored Car. The Moon and Mars locations shown here are previews. The same controls feel different as gravity changes the available grip.',
 'The fuel gauge now reads battery charge. The motor can be ready at zero RPM, and lifting off returns energy to the battery when the pack has room.',
 'On the Moon, brake before turning. Try the same bend at a crawl to see how much traction is available for steering.',
 'ev:Jezero drive|ev-seat:Driver on Mars|ev-lunar:Copernicus rim'),
@@ -122,9 +122,9 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/hawaii-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
+<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/vehicles-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
 <main>{content}</main>
-<footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose Hawaii, aircraft, Truman and tools during setup.</div>
+<footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose vehicles, scenery and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>
 <dialog aria-label="Screenshot viewer"><button id="close" aria-label="Close viewer">×</button><img alt=""><div class="tools"><button id="prev" aria-label="Previous image">←</button><div aria-live="polite"><strong></strong><p></p></div><button id="next" aria-label="Next image">→</button></div></dialog>
 </body></html>"""
@@ -155,7 +155,7 @@ page('index.html','Overview',f"""
 <p>Explore the detailed simulator models and variants. Each guide includes simulator features, several camera views and a short exercise.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
 <section id="content"><small>Content and tools</small><h2>What comes with RC2?</h2>
-<p>Earth Starter pairs the Trainer with Utah scenery and global elevation data. Choose Marine / USS Harry S. Truman in setup and start TrumanPacific to command the carrier. Demo Vehicles groups Trainer and six optional samples. Choose F-14B, F-15D, F-16, P-51 or R44 individually. Select both F-14B and Truman for the TomcatPacific catapult start. Select Scenery / Hawaii together with Truman and the F-14B for four carrier scenarios off Oahu and Maui. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
+<p>RC4 adds Bavaria Sport, Armored Car with its electric variant, and Raceta. Choose Bavaria Sport, Hawaii and Truman together for the TrumanElevator scenario. Earth Starter pairs the Trainer with Utah scenery and global elevation data. Choose Marine / USS Harry S. Truman in setup and start TrumanPacific to command the carrier. Demo Vehicles groups Trainer and six optional samples. Choose F-14B, F-15D, F-16, P-51 or R44 individually. Select both F-14B and Truman for the TomcatPacific catapult start. Select Scenery / Hawaii together with Truman and the F-14B for four carrier scenarios off Oahu and Maui. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
 <p>Download the unsigned Windows installer and allow 14 GiB free for a full installation. Choose Install / verify, then open Run-Sim2027.cmd. Select the tools pack to run FlightLab experiments with these five aircraft.</p>
 <a class="textlink" href="{release}">Read the release notes ↗</a></section></div>""",'Overview')
 page('gallery.html','Gallery',f"""

@@ -70,7 +70,9 @@ class Setup : Form {
     }
     static bool Previous(string path,XElement file) {
         string previous=(string)file.Attribute("previous");
-        return previous!=null && File.Exists(path) && Hash(path)==previous;
+        if(previous==null || !File.Exists(path))return false;
+        string actual=Hash(path);
+        return previous.Split(',').Contains(actual);
     }
     static XElement[] SelectParts(IEnumerable<string> ids) {
         var wanted=new HashSet<string>(ids);
@@ -182,7 +184,7 @@ class Setup : Form {
                             input.CopyTo(output);
                         if(!Valid(temp,f))throw new IOException("File verification failed: "+path);
                         if(Previous(path,f))
-                            File.Replace(temp,path,path+".rc2-"+Guid.NewGuid().ToString("N")+".bak");
+                            File.Replace(temp,path,path+".previous-"+Guid.NewGuid().ToString("N")+".bak");
                         else File.Move(temp,path);
                     }finally{if(File.Exists(temp))File.Delete(temp);}
                 }

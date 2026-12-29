@@ -27,7 +27,19 @@ The following references use [FGAddon](https://svn.code.sf.net/p/flightgear/fgad
 
 FlightGear base data 2020.3.18, `Models/Geometry/Nimitz/truman.xml`, lists Vivian Meazza, Alexis Bory and Michael Habarta. It credits karla for the original model, Michael Habarta for additional modeling and animation, and Thorsten Renk for integration. The note mentions permission for FlightGear use. The separate RC3 carrier package includes the GPL v2 text, credits, and [editable project and export scripts](https://github.com/signific999/Sim2027-Content/releases/download/earth-002/Truman-Source.zip).
 
-The project creator also identifies FlightGear origins for the ArmoredCar, Bavaria, Corvette, Kestrel, and Raceta meshes. Exact package versions, authors and file-specific terms still need to be mapped before publishing those assets. The AH-64 is excluded pending separate license confirmation.
+The creator reports FlightGear origins for Kestrel. Exact package, author and license details remain under review. The AH-64 remains excluded.
+
+## Separate vehicle credits
+
+The following records supersede the earlier FlightGear model attribution. FlightGear credits for individual sounds still apply.
+
+- Raceta adapts [spaceship](https://www.cgtrader.com/free-3d-models/space/spaceship/spaceship-960f5f3f-3da4-46a3-bd2d-36240b0d36e4) by robingoh1983 (CGTrader 3434327, December 7, 2021).
+- ArmoredCar and its electric variant adapt [armoured car](https://www.cgtrader.com/free-3d-models/military/military-vehicle/armoured-car-ec001508-9445-446f-ad11-94812105e226) by robingoh1983 (CGTrader 3427409, December 4, 2021).
+- Bavaria Sport adapts Bavaria_Sport-3 by FANNC from [PolyDrive - FREE](https://assetstore.unity.com/packages/3d/vehicles/land/polydrive-free-379130).
+
+The two CGTrader models are covered by the [Royalty Free License, No AI](https://www.cgtrader.com/pages/terms-and-conditions). Bavaria is covered by the [Unity Asset Store EULA](https://unity.com/legal/as-terms). The compiled resources are for use inside Sim2027 only. The simulator code license does not license these assets for extraction, reuse, redistribution as standalone art, or machine learning.
+
+The Corvette model is excluded pending confirmation of its original source and redistribution rights.
 
 ## Recording matches
 

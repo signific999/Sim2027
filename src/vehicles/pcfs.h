@@ -3,6 +3,7 @@
 #include "src/simulation/rotorcraft/rotorcraft.h"
 #include "src/simulation/ground/automobile.h"
 #include "src/vehicles/carrier/visibility.h"
+#include "src/vehicles/loading/resource.h"
 #include <iomanip>
 #include <optional>
 namespace fleet

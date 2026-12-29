@@ -45,13 +45,15 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
     assets.normalFormat = root.attr("NormalMapFormat", "Auto");
     if (assets.normalFormat != "Auto" && assets.normalFormat != "DirectX" && assets.normalFormat != "OpenGL")
         throw runtime_error("Expected NormalMapFormat Auto, OpenGL or DirectX");
+    const auto package = file.parent_path() / "vehicle.s27";
+    const bool embedded = fs::is_regular_file(package);
     auto local = [&](string name) {
         auto p = fs::u8path(name);
         if (name.empty() || p.has_parent_path() || p.has_root_path() || name.find(':') != string::npos)
             throw runtime_error("Expected local mesh " + name);
         p.replace_extension(".fbx");
         p = file.parent_path() / p;
-        if (!fs::is_regular_file(p))
+        if (!embedded && !fs::is_regular_file(p))
             throw runtime_error("Missing FBX " + p.string());
         return p;
     };
@@ -209,7 +211,13 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
         for (auto &g : handler.child("Groups").children)
             assets.animated.emplace(assets.exterior, g.child("SubmeshNodeName").text);
     }
-    if (physicsOnly)
+    if (embedded)
+    {
+        r.folder = package;
+        assets.inspect = false;
+        readIndex(r, assets);
+    }
+    else if (physicsOnly)
     {
         Baker geometry{r, assets};
         for (int i = 0; i < assets.bodyCount; i++)

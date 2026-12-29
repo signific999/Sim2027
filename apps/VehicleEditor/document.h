@@ -401,8 +401,8 @@ struct Document
         if (!model.native || model.native->folder != rig.folder)
         {
             auto file = rig.folder / "geometry.bin";
-            ifstream stream(file, ios::binary);
-            triangles.resize(fs::file_size(file) / sizeof(triangles[0]));
+            auto stream = fleet::resource::stream(file);
+            triangles.resize(fleet::resource::size(file) / sizeof(triangles[0]));
             if (!stream.read((char *)triangles.data(), triangles.size() * sizeof(triangles[0])))
                 throw runtime_error("Cannot load picking geometry");
         }

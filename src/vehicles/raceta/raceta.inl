@@ -164,7 +164,7 @@ bool aimValid=false,triggerHeld=false,panelPulse=false;
 struct ScreenFace {legacy::Vertex v[3];};
 vector<ScreenFace> screenFaces;
 void readScreens(){
-    ifstream in(rig->folder/"geometry.bin",ios::binary);
+    auto in = fleet::resource::stream(rig->folder/"geometry.bin");
     vector<ScreenFace> block(512);
     while(in.read((char*)block.data(),block.size()*sizeof(ScreenFace))||in.gcount()){
         for(size_t i=0;i<size_t(in.gcount())/sizeof(ScreenFace);i++){

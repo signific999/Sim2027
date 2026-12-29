@@ -254,7 +254,7 @@ struct SpinLayout
         for(auto &[_,res]:gpu.meshCache)used[res.base/GPU::modelStride]=true;
         UINT slot=0;while(slot<GPU::maxModels&&used[slot])++slot;
         if(slot==GPU::maxModels)throw runtime_error("Vehicle texture descriptor budget exhausted");
-        auto data=readFile((folder / "geometry.bin").string());
+        auto data=resource::read(folder / "geometry.bin");
         auto spin=make_shared<SpinLayout>(*this,data);
         if(!spin->profiles.empty()){
             auto &lut=spin->profiles;
@@ -267,7 +267,7 @@ struct SpinLayout
         int idx = 0;
         for (auto &i : images)
         {
-            auto pixels = readFile((folder / ("paint" + to_string(idx) + ".rgba")).string());
+            auto pixels = resource::read(folder / ("paint" + to_string(idx) + ".rgba"));
             spin->tint(idx,i.width,i.height,pixels);
             gpu.texture(GPU::paints+slot*GPU::modelStride + idx, i.width, i.height, pixels.data(), pixels.size(), true, i.levels);
             idx++;
@@ -277,7 +277,7 @@ struct SpinLayout
             for (size_t j = 0; j < normalImages.size(); ++j)
             {
                 const auto &i = normalImages[j];
-                auto pixels = readFile((folder / ("normal" + to_string(j) + ".rg")).string());
+                auto pixels = resource::read(folder / ("normal" + to_string(j) + ".rg"));
                 gpu.texture(GPU::paints + slot * GPU::modelStride + 96 + int(j), i.width, i.height,
                             pixels.data(), pixels.size(), false, i.levels, false, true);
             }

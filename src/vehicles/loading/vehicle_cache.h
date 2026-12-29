@@ -128,7 +128,7 @@ inline void saveIndex(Rig &r, Assets &a)
 }
 inline void readIndex(Rig &r, Assets &a)
 {
-    ifstream in(r.folder / "index.txt");
+    auto in = resource::stream(r.folder / "index.txt");
     in.exceptions(ios::failbit | ios::badbit);
     auto check = [](bool ok) {
         if (!ok)
@@ -150,7 +150,7 @@ inline void readIndex(Rig &r, Assets &a)
         size_t size = 0;
         for (int j = 0; j < i.levels; j++)
             size += 4 * max(1, i.width >> j) * max(1, i.height >> j);
-        check(fs::file_size(r.folder / ("paint" + to_string(slot++) + ".rgba")) == size);
+        check(resource::size(r.folder / ("paint" + to_string(slot++) + ".rgba")) == size);
     }
     r.normalImages.resize(count(32));
     slot = 0;
@@ -165,7 +165,7 @@ inline void readIndex(Rig &r, Assets &a)
             int w = max(1, i.width >> j), h = max(1, i.height >> j);
             size += bc5 ? 16 * ((w+3)/4) * ((h+3)/4) : 2*w*h;
         }
-        check(fs::file_size(r.folder / ("normal" + to_string(slot++) + ".rg")) == size);
+        check(resource::size(r.folder / ("normal" + to_string(slot++) + ".rg")) == size);
     }
     r.nodes.resize(count(10000));
     for (size_t k = 0; k < r.nodes.size(); k++)
@@ -192,7 +192,7 @@ inline void readIndex(Rig &r, Assets &a)
         check(b.first == vertices && b.count % 3 == 0 && (b.node >= -1 || (b.node == -2 && b.mesh >= r.bodyCount)) && b.node < int(r.nodes.size()));
         vertices += b.count;
     }
-    check(vertices * 48 == fs::file_size(r.folder / "geometry.bin"));
+    check(vertices * 48 == resource::size(r.folder / "geometry.bin"));
     for(auto &[key,v]:a.contacts)in>>v.x>>v.y>>v.z;
     if (!a.displays.empty())
         for (auto &v : r.car.mirrorCenter)
