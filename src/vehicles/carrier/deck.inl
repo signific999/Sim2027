@@ -154,7 +154,7 @@ void deckKeys(bool remote=false){
         if(pressed('8')&&mod)mode=mode==Lens::Cut?Lens::Normal:Lens::Cut;
         if(pressed('9')&&mod)mode=mode==Lens::WaveOff?Lens::Normal:Lens::WaveOff;
         if(pressed('0')&&mod)mode=Lens::Normal;
-        for(int key:array<int,12>{'N','R','G','V','L','I','W','M',VK_OEM_4,VK_OEM_6,VK_OEM_COMMA,VK_OEM_PERIOD})
+        for(int key:array<int,14>{'D','F','N','R','G','V','L','I','W','M',VK_OEM_4,VK_OEM_6,VK_OEM_COMMA,VK_OEM_PERIOD})
             if(pressed(key)&&mod)bridgeKey(key);
     }
 }

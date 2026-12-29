@@ -2,6 +2,7 @@
 #include "src/world/world.h"
 #include "src/simulation/rotorcraft/rotorcraft.h"
 #include "src/simulation/ground/automobile.h"
+#include "src/vehicles/carrier/visibility.h"
 #include <iomanip>
 #include <optional>
 namespace fleet
@@ -196,8 +197,9 @@ struct Rig
         V local(V p) const { V d=p-center;return {d.dot(along),d.dot(across),d.z}; }
     };
     vector<WalkBarrier> walkBarriers;
-    struct ShipLamp { V at,rgb; double size,azimuth,halfSector; };
+    struct ShipLamp { V at,rgb; double size,azimuth,halfSector; bool flight=false; };
     vector<ShipLamp> shipLamps;
+    bool deckDark=false;
     shared_ptr<vector<XMFLOAT4>> hangarGrid;
     XMFLOAT4 hangarTint{};
     struct LandingLights {
@@ -230,6 +232,7 @@ struct Rig
         vector<double> thresholds;
         vector<unsigned> masks;
         vector<unsigned char> zones;
+        ShipVisibility visibility;
         int tier=-1;
         int choose(double distance){
             if(tier<0)tier=int(upper_bound(thresholds.begin(),thresholds.end(),distance)-thresholds.begin());

@@ -33,8 +33,10 @@ Actor1.XML is the default. Its existing profile stays in %LOCALAPPDATA%\Sim2027\
 | W / S and A / D on foot | Additional forward / backward and strafe controls |
 | Right mouse drag | Desktop look or orbit |
 | Actor1 Tab, Actor2 Shift+Tab, or left thumbstick click | Exit or board a vehicle |
+| U | Stand or take a nearby station aboard Truman or Raceta |
+| Left thumbstick click aboard Truman | Stand or take a station. Nearby vehicles take boarding priority while walking. |
 | F1 | Return to the pilot's own first-person view |
-| F2 | Follow the vehicle's heading |
+| F2 | Follow your heading on foot or in a vehicle |
 | F3 | Orbit from a world-relative bearing |
 | F4 | Watch from a fixed position |
 | F5 | Cycle the observed vehicle without changing who controls it. F1 returns |
@@ -56,7 +58,9 @@ Actor2 has a smaller set of commands. Each actor defines its own boarding shortc
 </XMLCmd>
 ```
 
-F2 and F3 let you pull back past the old 8? distance limit or move in to 40% of the starting distance. Desktop optical zoom reaches 8? in normal view and 256? in F4 fixed view. Zooming out widens the perspective toward 180 degrees. Select the view again to reset zoom.
+On foot or in a vehicle, use F2 or F3 to orbit with right-drag and change distance with the mouse wheel. F4 holds the camera at the last F2 or F3 position and tracks you as you move. F1 returns to first person. Pressing F4 again after F1 restores the same location unless you used F2 or F3 in between. F4 remembers its own zoom.
+
+Desktop optical zoom reaches 8x in normal view and 256x in F4 fixed view. Zooming out widens the perspective toward 180 degrees.
 
 F12 remains the default VR fallback for actors without keyboard recenter commands. The desktop zoom does not alter the headset optics. Seated eye placement uses the detailed aircraft's seat, with a generic elevated view for proxy vehicles.
 

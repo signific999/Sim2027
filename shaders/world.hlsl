@@ -2369,10 +2369,10 @@ float3 navPixel(uint2 p){
  float3 srgb=float3(v>>16&255,v>>8&255,v&255)/255.;
  return srgb*srgb;
 }
-float3 shipNav(float2 uv){
+float3 shipNav(float2 uv,uint page){
  [branch]if(lighting[plotBase+18].y<.5)return .009.xxx;
  float2 p=clamp(uv*float2(640,400)-.5,0,float2(638.999,398.999));
- uint2 t=uint2(p);
+ uint2 t=uint2(p)+uint2(0,page*400);
  float2 f=frac(p);
  float3 c=lerp(lerp(navPixel(t),navPixel(t+uint2(1,0)),f.x),
                lerp(navPixel(t+uint2(0,1)),navPixel(t+1),f.x),f.y);
@@ -2420,8 +2420,27 @@ float3 hangarLight(float3 pos,float3 normal,inout float3 lamp,float3 ray,float3 
  [branch]if(origin.w==0)return 0;
  float3x3 axes=float3x3(lighting[hangarBase+1].xyz,lighting[hangarBase+2].xyz,lighting[hangarBase+3].xyz);
  float3 p=mul(axes,pos-origin.xyz);
+ float3 q=float3(-p.y,p.x,p.z)-float3(9.14,-9,10.4604)*3.87096;
+ bool gallery=q.z>=-18.22 && q.z< -15.24 && q.x> -20.6 && q.x<.34 && q.y< -5.44 && (q.y> -6.85 || (q.x< -19.13 && q.y> -9.8));
+ bool trunk=q.x>.23 && q.x<3.3 && q.y< -5.29 && q.y> -11.56 && q.z> -18.2 && q.z<5.07;
+ bool ladder=q.x> -23.52 && q.x< -20.48 && q.y< -8.25 && q.y> -14.48 && q.z> -30.71 && q.z< -15.78;
+ bool room=q.y> -5.36 && q.y<1.56 && q.x> -1.61 && q.x<6.14 && q.z> -15.18 && q.z< -3.21;
+ bool lookout=q.z> -6.09 && q.z< -3.34 && q.x< -1.55 && q.x> -5.58 && q.y> -2.43 && q.y<1.94 && length(float2(min(q.x+3.36,0),q.y+.26))<2.26;
+ bool watch=lookout || (q.y> -5.36 && q.y<2.68 && ((q.z>2.65 && q.z<5.08 && q.x> -5.24 && q.x<3.31) || (q.z> -2.73 && q.z< -.27 && q.x> -4.77 && q.x<8.93)));
+ bool aft=q.y< -5.36 && q.y> -26.31 && q.x> (q.y< -21.68?1.06:q.y< -18.58?-1.01:-1.66) && q.x<6.09 && q.z> -15.18 && q.z<5.07 && !trunk;
+ watch=watch || (aft && q.x>.085 && q.x<3.355 && q.y< -13.44 && q.y> -19.27 && (q.z> -2.73 || (q.z> -12.16 && q.z< -9.72)));
+ [branch]if(gallery||trunk||ladder||room||watch||aft){
+    float day=smoothstep(-.08,.18,sun.y);
+    float mode=lighting[plotBase+17].y;
+    float white=watch?(mode==0?day:step(1.5,mode)):1;
+    float3 tint=lerp(float3(.65,.042,.014),float3(.92,.965,1),white);
+    lamp*=tint;
+    float2 span=gallery?float2(3,1.4):float2(2.84,1.85);
+    float2 dist=(frac((q.xy+float2(.68,.82))/span+.5)-.5)*span;
+    if(aft)dist=(frac((q.xy+float2(1.1,.24))/float2(2.83,3.03)+.5)-.5)*float2(2.83,3.03);
+    return tint*(.19+.38*exp2(-dot(dist,dist))+.15*mul(axes,normal).z+(watch?.28*day:0));
+ }
  [branch]if(p.z>24){
-    float3 q=float3(-p.y,p.x,p.z)-float3(9.14,-9,10.4604)*3.87096;
     bool bridge=q.y> -5.3 && q.z>-.12;
     // Keep the original roof lip and the underside of the bridge out of the light grid.
     float rake=saturate((q.z-1.343)/1.0552);
@@ -2603,7 +2622,7 @@ float4 psMesh(MeshV i):SV_Target{
  float3 ray=normalize(i.pos-eyeOffset());
  if(bodies[2].w<0) return float4(.12,.52,.85,1)*(.72+.28*abs(dot(n,ray)));
  [branch]if(abs(i.color.a+46)<.25)return display(shipTraffic(i.uv));
- [branch]if(abs(i.color.a+47)<.25)return display(shipNav(i.uv));
+ [branch]if(i.color.a< -46.75 && i.color.a> -51.25)return display(shipNav(i.uv,(uint)round(-47-i.color.a)));
  [branch] if(i.color.a<=-39.5 && i.color.a>=-43.5){
    uint panel=i.color.a< -42.5?1:i.color.a< -41.5?3:i.color.a< -40.5?2:0;
    float2 size=float2(panel==3?238:panel==2?732:1200,340);

@@ -83,7 +83,10 @@ for y in range(-140,106,10):
             rod(n,'galvanized',bay(x+k,y,19.8),bay(x+k,y,21.36),.037,8)
 for x in [-14.65,14.65]:
     for k,key,r in [(-.48,'firepaint',.155),(0,'steel',.128),(.45,'service',.18)]:
-        rod(n,key,bay(x+k,-141,20.05),bay(x+k,102,20.05),r,12)
+        # Pass outboard of the hangar companionway and return to the rack.
+        path=[(-141,0),(-51,0),(-49.8,1.37),(-42.9,1.37),(-41.6,0),(102,0)] if x>0 else [(-141,0),(102,0)]
+        for (a,u),(b,v) in zip(path,path[1:]):
+            rod(n,key,bay(x+k+u,a,20.05),bay(x+k+v,b,20.05),r,12)
         for y in range(-139,102,20):
             rod(n,'trim',bay(x+k,y,20.05),bay(x+k,y+.14,20.05),r+.045,10)
 for x in [-6.7,6.7]:
@@ -102,7 +105,7 @@ for j,y in enumerate([78,19,-42,-83,-140]):
 
 # Service points against blank bulkheads. Keep their footprints out of the traffic lanes.
 n='HangarOutfit'
-for signX,wallX,ys in [(1,17.65,[-137,-80,-49,-30,18,29,83]),(-1,-20.68,[-90,-60,-28,0,32,57,86])]:
+for signX,wallX,ys in [(1,17.65,[-137,-80,-52,-30,18,29,83]),(-1,-20.68,[-90,-60,-28,0,32,57,86])]:
     for j,y in enumerate(ys):
         s=signX;x=wallX
         box(n,'frame',bay(x,y,11.4),(.68,4.18,3.18))

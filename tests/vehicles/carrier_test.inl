@@ -38,8 +38,30 @@ if(mode=="--carrier-test"){
     check(s.rig->rails.size()==4&&s.rig->cables.size()==4,"equipment");
     check(height({0,0,14})<10&&height({0,0,30})>25,"stacked decks");
     check(j.rig->launchCommand&&j.rig->actuatorCommands.count("J")&&j.rig->actuatorCommands.count("H"),"key bindings");
-    scene.interact(world,camera);
+    if(bridgeTest){
+        for(size_t i=0;i<s.rig->views.size();++i){
+            s.rig->selectView(i);
+            auto name=s.rig->views[i].name;
+            scene.interact(world,camera);
+            check(scene.driver()==&s,"Tab must not abandon station "+name);
+            scene.interact(world,camera,true);
+            if(scene.driver()==&s){
+                cout<<"Blocked station "<<name<<endl;
+                check(name=="Tower" || name=="CatchOperator" || name=="RearObservation","no aisle "+name);
+                continue;
+            }
+            auto p=scene.shipLocal(s,scene.walker);
+            check(scene.walkingOn==&s && abs(p.z-s.rig->seat.z)<.56,"station floor "+name);
+            check(scene.deckStep(s,p,{},scene.eyeHeight).length()<.003,"station overlap "+name);
+            scene.interact(world,camera,true);
+            check(scene.driver()==&s && s.rig->view==i,"station return "+name);
+        }
+        s.rig->selectView(0);
+    }
+    scene.interact(world,camera,true);
     check(scene.walkingOn==&s,"walk from bridge");
+    const double stops[]={2.66,0,-2.72,-6.08,-9.13,-12.15,-15.169,-18.18};
+    auto alt=[&](int j){return (stops[j/2]+stops[(j+1)/2])*.5;};
     if(bridgeTest){
         auto start=scene.walker;
         // Recreate a partial footprint overlap at the first downward turn.
@@ -55,29 +77,29 @@ if(mode=="--carrier-test"){
             check(scene.walkingOn==&s,"stair landing support");
         };
         auto foot=[&](){return scene.shipLocal(s,scene.walker);};
-        placeWalker(1.99,-10.25,-15.169/8);
+        placeWalker(1.99,-10.25,alt(3));
         V trapped=foot();
         for(int i=0;i<12;i++)scene.groundTravel({-.03,0,0},world);
         cout<<"Rail escape "<<trapped.x-foot().x<<" m"<<endl;
         check(trapped.x-foot().x>.30,"stuck at stair rail");
         auto level=s.vehicle.body.attitude;
-        for(int landing=1;landing<8;landing++){
+        for(int landing=1;landing<14;landing++){
             int sign=landing%2?-1:1;
-            double z=-15.169*landing/8;
+            double z=alt(landing);
             s.vehicle.body.attitude=level*Q::rotation(X*(sign*3*rad))*Q::rotation(Y*rad);
             placeWalker(1.76-sign*.23,sign<0?-10.25:-6.73,z);
             auto before=foot();
             for(int k=0;k<12;k++)scene.groundTravel({sign*.03,0,0},world);
             check(scene.walkingOn==&s && (foot().x-before.x)*sign>.29,"rolled stair escape");
             // Press diagonally against the long rail, then try to cross it.
-            placeWalker(2.08,-8.49,z+(sign<0?.94:-.94));
+            placeWalker(2.08,-8.49,z+(sign<0?.68:-.68));
             before=foot();
             for(int k=0;k<12;k++)scene.groundTravel({.035,.03,0},world);
             check(foot().x-before.x>.35 && foot().y< -37.37,"slide along center rail");
             check(scene.deckStep(s,foot(),Y*1.4,scene.eyeHeight).y<.04,"rail tunneling");
         }
         s.vehicle.body.attitude=level;
-        placeWalker(2.945,-11.213,-15.169/8);
+        placeWalker(2.945,-11.213,alt(3));
         auto corner=foot();
         for(int k=0;k<12;k++)scene.groundTravel({.02,.02,0},world);
         check(foot().x-corner.x>.21 && foot().y-corner.y>.21,"stair corner escape");
@@ -121,30 +143,142 @@ if(mode=="--carrier-test"){
         walkTo(-1.08,-3.1,0);
         walkTo(1.76,-3.1,0);
         walkTo(1.76,-6.1,0);
-        for(int dir:{-1,1}){
-            for(int j=0;j<8;j++){
-                int i=dir<0?7-j:j;
-                double x=i%2?2.45:1.07;
-                bool front=j%2==0;
-                walkTo(x,front?-6.1:-10.8,-15.169*(dir<0?j:8-j)/8);
-                walkTo(x,front?-10.8:-6.1,-15.169*(dir<0?j+1:7-j)/8);
+        auto flights=[&](int a,int b,double x,double y,auto elevation){
+            int dir=b>a?1:-1;
+            for(int i=a;i!=b;i+=dir){
+                int k=min(i,i+dir);
+                double xx=x+(k%2?-.69:.69);
+                walkTo(xx,y-(i%2?4.7:0),elevation(i));
+                walkTo(xx,y-((i+dir)%2?4.7:0),elevation(i+dir));
             }
-            if(dir<0){
-                walkTo(-.72,-6.1,-15.169);
-                walkTo(-.72,-5.515,-15.169);
-                walkTo(-4.3,-5.515,-15.169);
-                walkTo(-.72,-5.515,-15.169);
-                walkTo(-.72,-6.1,-15.169);
+            walkTo(x,y,elevation(b));
+        };
+        flights(2,0,1.76,-6.1,alt);
+        walkTo(1.76,-2,2.66);
+        walkTo(-3.45,-1.55,2.66);
+        scene.interact(world,camera);
+        check(!scene.driver(),"Tab cannot board bridge");
+        scene.interact(world,camera,true);
+        check(scene.driver()==&s && s.rig->views[s.rig->view].name=="Air Boss","take Air Boss from helm walk");
+        scene.interact(world,camera,true);
+        walkTo(-3.45,-1.55,2.66);
+        walkTo(1.76,-1.55,2.66);
+        walkTo(1.76,-6.1,2.66);
+        walkTo(-.71,-6.1,2.66);
+        walkTo(-.71,-11.85,5.245);
+        walkTo(-.71,-12.7,5.245);
+        walkTo(-.71,-6.1,2.66);
+        walkTo(1.76,-6.1,2.66);
+        for(int i=0;i<=14;i+=2){
+            if(i)flights(i-2,i,1.76,-6.1,alt);
+            if(i<14){
+                walkTo(1.76,-2,alt(i));
+                if(i==6){
+                    double z=alt(i);
+                    walkTo(1.76,-1.24,z);walkTo(-3.53,-1.24,z+.04);
+                    walkTo(-3.53,-.26,z+.04);
+                    scene.interact(world,camera,true);
+                    check(scene.driver()==&s && s.rig->views[s.rig->view].name=="Weather Lookout","take weather lookout");
+                    scene.interact(world,camera,true);
+                    walkTo(-3.53,-1.24,z+.04);
+                    walkTo(1.76,-1.24,z);
+                }
+                if(i==0 || i==4){
+                    double y=i?.65:-.66,z=alt(i);
+                    walkTo(1.76,-1.55,z);walkTo(-4.22,-1.55,z);
+                    walkTo(-4.22,y,z);walkTo(i?-5.065:-5.96,y,z);
+                    walkTo(-4.22,y,z);walkTo(-4.22,-1.55,z);walkTo(1.76,-1.55,z);
+                }
+                walkTo(1.76,-6.1,alt(i));
+                double z=alt(i);
+                auto aft=[&](double x,double y){walkTo(x,y,z+.042);};
+                aft(4.5,-6.1);aft(4.5,-12.46);aft(-.74,-12.46);
+                if(i==2 || i==4 || i==12){
+                    double y=i==12?-11.15:-8.26;
+                    aft(-.74,y);aft(i==12?-3.45:-2.38,y);aft(-.74,y);
+                }
+                if(i<=4 || i==12){
+                    double y=i==12?-16.8:-17.1;
+                    aft(-.74,y);aft(i==12?-3.45:-2.38,y);aft(-.74,y);
+                }
+                // Walk up the narrow side of the desk or conference table.
+                // A valid station must be reachable from the door, even if
+                // the stand/return test above succeeds in an isolated alcove.
+                const char *titles[]={"Signal Office","Captain's Ready Room","Flag Conference",
+                                      "Weather Analysis","Air Wing Planning","Radio Central","Deck Services"};
+                double aisle=(i==4 || i==8)?.50:(i==0 || i==10)?2.72:2.37;
+                aft(-.74,-14.68);aft(aisle,-14.68);aft(aisle,-17.95);
+                int station=scene.nearbyStation();
+                check(station>=0 && s.rig->views[station].name==titles[i/2],"aft aisle "+string(titles[i/2]));
+                aft(aisle,-14.68);aft(4.5,-14.68);
+                if(i<=4){
+                    aft(4.5,-16.45);aft(7.28,-16.45);aft(7.28,-23);
+                    if(i<4){
+                        aft(7.28,-29.79);aft(6.48,-30.31);aft(3,-30.31);
+                        check(scene.deckStep(s,foot(),X*(-2.),scene.eyeHeight).x> -1.53,"aft gallery rail");
+                        aft(.15,-30.31);
+                        aft(i?-.44:-.81,-27.5);aft(-2.38,-18.9);
+                        aft(-2.38,-17.1);aft(-.74,-17.1);aft(-.74,-14.68);aft(4.5,-14.68);
+                    }else{
+                        aft(7.28,-16.45);aft(4.5,-16.45);
+                        aft(4.5,-14.68);aft(-.74,-14.68);aft(-.74,-17.1);
+                        aft(-2.38,-17.1);aft(-2.38,-19.4);aft(-.86,-24);
+                        aft(-2.38,-19.4);aft(-2.38,-17.1);aft(-.74,-17.1);
+                        aft(-.74,-14.68);aft(4.5,-14.68);
+                    }
+                }
+                if(i==12){
+                    aft(4.5,-20.36);aft(-3.45,-20.36);aft(4.5,-20.36);
+                    aft(4.5,-22.45);aft(7.42,-22.45);aft(4.5,-22.45);
+                }
+                aft(4.5,-24.45);
+                if(i==12){
+                    aft(4.5,-8.47);aft(7.42,-8.47);aft(4.5,-8.47);
+                }
+                aft(4.5,-6.1);walkTo(1.76,-6.1,z);
+            }
+            if(i==12){
+                walkTo(-.72,-6.1,alt(i));
+                for(double x:{-.72,-4.3,-.72})walkTo(x,-5.515,alt(i));
+                walkTo(-.72,-6.1,alt(i));
+                walkTo(1.76,-6.1,alt(i));
             }
         }
-        walkTo(1.76,-6.1,0);
+        auto lower=[](int j){return -18.18-1.562*j;};
+        walkTo(-19.84,-6.1,-18.18);walkTo(-19.84,-9.02,-18.18);walkTo(-22,-9.02,-18.18);
+        flights(0,8,-22,-9.02,lower);
+        walkTo(-26,-9.02,-30.675);walkTo(-22,-9.02,-30.675);
+        flights(8,0,-22,-9.02,lower);
+        walkTo(-19.84,-9.02,-18.18);walkTo(-19.84,-6.1,-18.18);walkTo(1.76,-6.1,-18.18);
+        flights(14,2,1.76,-6.1,alt);
         walkTo(1.76,-3.1,0);
         scene.walker=start;
         scene.ground(world);
     }
-    scene.interact(world,camera);
+    scene.interact(world,camera,true);
     check(scene.driver()==&s,"board bridge");
     run(180);
+    if(bridgeTest){
+        auto controls=j.u;
+        auto lever=j.lever;
+        bool parking=j.rig->parking;
+        scene.interact(world,camera,true);
+        auto helmAisle=scene.walker;
+        scene.walker=scene.door(j,1);
+        scene.ground(world);
+        check(scene.walkingOn==&s,"aircraft entry on deck");
+        scene.interact(world,camera,true);
+        check(!scene.driver(),"U cannot board parked aircraft");
+        scene.interact(world,camera);
+        check(scene.driver()==&j && !scene.walkingOn,"Tab to board parked aircraft");
+        scene.interact(world,camera);
+        check(!scene.driver() && scene.walkingOn==&s,"Tab returns to flight deck");
+        j.u=controls;j.lever=lever;j.rig->parking=parking;
+        scene.walker=helmAisle;
+        scene.ground(world);
+        scene.interact(world,camera,true);
+        check(scene.driver()==&s && s.atHelm(),"return to helm after aircraft");
+    }
     check(abs(s.origin.alt+4)<.5&&s.immersion>.45&&s.vehicle.externalThrust>0,"displacement and propulsion");
     check(scene.stopped(j,world),"deck parking");
     auto target=gpu.make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,1440,900,1,1,gpu.format,{1,0},
@@ -171,16 +305,23 @@ if(mode=="--carrier-test"){
         s.helmInput(helm,{},false,false);
         s.holdYaw=s.holdPower=s.panelPulse=false;
         s.u=saved;s.lever=saved.throttle;
-        for(int i=0;i<8;i++){
-            double rise=(40.492-25.323)/8;
+        for(int i=0;i<14;i++){
+            int j=14-i;
+            double rise=alt(j-1)-alt(j);
             for(int k=0;k<=30;k++){
-                double t=k/30.,z=25.323+(i+t)*rise;
+                double t=k/30.,z=40.492+alt(j)+t*rise;
                 V p={-34.83864-6.93-3.12*(i%2?1-t:t),-35.38057-(i%2?2.45:1.07),z+.12};
                 check(abs(height(p)-z)<.14,"companionway flight "+to_string(i));
             }
         }
+#include "tests/vehicles/carrier_visibility.inl"
         auto capture=[&](string name,double yaw,double pitch){
             scene.azimuth=yaw;scene.elevation=.28-pitch;
+            if(profiling && (name=="helm" || name=="night-helm" || name=="hangar" || name=="hangar-night" ||
+                             name=="passage" || name=="descent" || name=="ops" || name=="flag" ||
+                             name=="ready" || name=="aft-passage" || name=="aft-turn" ||
+                             name=="lookout" || name=="handler" || name=="island" || name=="lod0"))
+                sampleVisibility(name);
             scene.draw(camera,gpu,world,false);
             gpu.render(target.Get(),camera.frame(world,1.6f,0));
             if(name=="helm" || name=="night-helm" || name=="hangar-night"){
@@ -254,6 +395,56 @@ if(mode=="--carrier-test"){
             check(bands<1350 && cast>30,"walking shadow quality");
         }
         capture("helm",0,.25);
+        check(gpu.operations.size()==4*640*400,"island repeaters");
+        s.bridgeKey('D');check(s.rig->deckDark,"deck lights");s.bridgeKey('D');
+        s.bridgeKey('F');check(s.orders.flagRange==2 && s.orders.range==1,"flag range");s.orders={};
+        if(GetEnvironmentVariableW(L"TRUMAN_LEVELS",nullptr,0)){
+            double h=scene.hours;scene.hours=22.5;
+            auto aftView=[&](string name,double x,double y,double z,double yaw,double pitch){
+                s.rig->seat={-34.83864+y,-35.38057-x,42.124+z};capture(name,yaw,pitch);
+            };
+            for(auto [id,z]:vector<pair<string,double>>{{"signal-office",2.66},{"ready",0},{"conference",-2.72},{"analysis",-6.08},{"planning",-9.13},{"central",-12.15},{"services",-15.169}}){
+                aftView(id,2.87,-18.76,z,-.43,.23);
+                aftView(id+"-entry",2.82,-14.24,z,-2.78,.22);
+            }
+            aftView("aft-passage",4.37,-6.55,0,pi,.12);
+            aftView("cross-aisle",5.44,-14.68,0,-pi/2,.12);
+            aftView("switchboard",5.49,-20.58,0,-2.72,.14);
+            aftView("aft-port",-2.38,-18.29,0,.05,.18);
+            aftView("aft-starboard",7.65,-14.91,-2.72,-2.97,.14);
+            aftView("aft-turn",.05,-30.27,0,1.74,.11);
+            aftView("aft-upper",7.61,-30.96,2.66,-1.28,.17);
+            aftView("aft-gate",-1.91,-21,-2.72,2.78,.18);
+            aftView("aft-radio",2.94,-15.42,-12.15,-2.13,.2);
+            aftView("aft-brief",2.92,-15.04,-9.13,-2.57,.15);
+            aftView("aft-fire",4.27,-24.91,-15.169,-.67,.22);
+            aftView("aft-landing",1.65,-6.03,-6.08,pi/2,.06);
+            aftView("aft-access",-6.3,-18.6,-15.169,1.56,.08);
+            scene.hours=9;aftView("ready-night",2.87,-18.76,0,-.43,.23);scene.hours=22.5;
+            for(auto [id,z]:vector<pair<string,double>>{{"fly",2.66},{"flag",-2.72},{"weather",-6.08},{"ops",-9.13},{"radio",-12.15},{"handler",-15.169}}){
+                s.rig->seat={-39.16,-37.14,42.10+z};
+                capture(id,id=="fly"?-.65:0,.15);
+                scene.hours=9;capture(id+"-night",0,.12);scene.hours=22.5;
+            }
+            s.rig->seat={-36.04,-34.57,36.04};capture("weather-entry",-pi/2,.05);
+            s.rig->seat={-35.7,-32.72,36.04};capture("lookout",-1.24,.12);
+            scene.hours=9;capture("lookout-night",-1.24,.12);scene.hours=22.5;
+            s.rig->seat={-35.03,-32.76,39.36};capture("flag-corner",-.78,.16);
+            scene.hours=19;capture("flag-morning",-.78,.16);scene.hours=22.5;
+            s.rig->seat={-38.46,-42.51,42.08};capture("office",1.59,.035);
+            s.rig->seat={-38.08,-44.53,42.08};capture("office-aft",3.05,.08);
+            s.rig->seat={-40.94,-34,23.91};capture("passage",-pi/2,.09);
+            s.rig->seat={-40.77,-35.78,26.93};capture("vestibule",-pi/2,.11);
+            s.rig->seat={-43.86,-15.58,23.90};capture("threshold",-pi/2,.61);
+            s.rig->seat={-45.8,-14.07,20.79};capture("landing-light",0,-.24);
+            s.rig->seat={-43.92,-14.07,23.90};capture("descent",pi,.49);
+            s.rig->seat={-44,-7,11.42};capture("hangar-access",pi/2,.05);
+            s.rig->seat={-47.49,-34.65,47.33};capture("signal",-.78,.18);
+            s.rig->seat={-35.57,-31.93,44.74};capture("boss",0,.14);
+            s.rig->seat={-35.11,-35.10,39.36};capture("admiral",0,.15);
+            s.rig->seat={-38.8,-39.91,26.92};capture("board",0,.61);
+            scene.hours=h;s.rig->seat=helm;
+        }
         if(GetEnvironmentVariableW(L"TRUMAN_ISLAND",nullptr,0)){
             double hour=scene.hours;
             auto exterior=[&](string name,double x,double y,double z,double zoom){
@@ -264,6 +455,11 @@ if(mode=="--carrier-test"){
             scene.hours=22.5;
             exterior("island",-15,21,-7,2.35);
             exterior("island-side",-30,-3,-5,2.6);
+            for(auto [label,z]:{pair{"lookout-rail",-5.45},pair{"flag-rail",-2.12},pair{"bridge-rail",.64},pair{"fly-rail",3.23},pair{"signal-rail",5.87}}){
+                s.rig->seat={-35.1,-24.38,40.492+z};
+                scene.zoom=1.7;
+                capture(label,pi/2,0);
+            }
             exterior("island-bow",5,30,-11,2.3);
             exterior("island-starboard",31,-2,-4,2.45);
             exterior("island-stern",-23,-24,2,2.44);
@@ -299,6 +495,19 @@ if(mode=="--carrier-test"){
                 check(node.shift.x< -1.02,"gallery door open");
                 scene.walkingOn=nullptr;
             }
+            int testedHatches=0;
+            for(auto &node:s.rig->nodes)if(node.name.starts_with("AftHatch")){
+                auto p=node.pivot+Z*scene.eyeHeight+Y*(node.pivot.y> -35?-.78:.78);
+                auto pos=s.vehicle.body.attitude.rotate(p);
+                scene.walker.lon=s.origin.lon;scene.walker.lat=s.origin.lat;scene.walker.alt=s.origin.alt;
+                scene.walker.translate(pos.x,pos.y);scene.walker.alt+=pos.z;
+                scene.walkingOn=&s;s.rig->seat=p;
+                capture(node.name,node.pivot.y> -35?-pi/2:pi/2,.18);
+                check(node.shift.x< -1.13,"open "+node.name);
+                scene.walkingOn=nullptr;
+                ++testedHatches;
+            }
+            check(testedHatches==13,"aft access hatch count");
             scene.walker=savedWalker;
             scene.hours=9;
             exterior("island-night",-15,21,-7,2.35);

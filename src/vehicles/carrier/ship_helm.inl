@@ -2,7 +2,7 @@
 struct BridgeOrders {
     bool course=false,speed=false,wipers=false,wet=false;
     double heading=0,knots=0,baseThrottle=0,integral=0,manual=0;
-    int range=1,light=0,dim=0,page=0;
+    int flagRange=1,range=1,light=0,dim=0,page=0;
     double refresh=-1;
     double brightness()const{return array<double,3>{1,.55,.25}[dim];}
     double rangeNM()const{return array<double,3>{2,8,24}[range];}
@@ -17,6 +17,8 @@ void bridgeKey(int key){
     auto &a=orders;
     a.refresh=-1;
     switch(key){
+    case 'D':rig->deckDark=!rig->deckDark;break;
+    case 'F':a.flagRange=(a.flagRange+1)%3;break;
     case 'G':
         a.course=!a.course;a.heading=trueHeading();
         if(a.course)holdYaw=false;

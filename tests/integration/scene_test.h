@@ -64,11 +64,11 @@ inline int testScene()
           "hull and boarding clearance");
     frame(VK_F1);
     check(scene.mode == "Normal", "cockpit mode");
-    scene.update({},.02,w,camera,false,.08,0);
-    check(scene.azimuth<0&&scene.azimuth>-.08,"cockpit mouse reversal and acceleration");
+    scene.update({},.02,w,camera,false,.08,.08);
+    check(scene.azimuth>0&&scene.azimuth<.08&&scene.elevation<.28,"cockpit mouse reversal and acceleration");
     double first=scene.azimuth;
     scene.update({},.02,w,camera,false,0,0);
-    check(scene.azimuth<first,"cockpit inertia");
+    check(scene.azimuth>first,"cockpit inertia");
     Actions forwardHat;forwardHat.hatY=1;
     scene.update(forwardHat,.02,w,camera,false,0,0);
     check(abs(scene.azimuth)>.001,"inertial recenter");
@@ -103,14 +103,19 @@ inline int testScene()
     frame(VK_F2);
     scene.azimuth=-.65;scene.distanceScale=.84;
     frame(VK_F4);
+    check(scene.zoom==1 && scene.distanceScale==1,"first F4 from orbit uses normal optics");
     auto anchor=scene.fixed;
+    frame(VK_F1);
+    camera.alt+=10;
+    frame(VK_F4);
+    check(scene.fixed.alt==anchor.alt,"F1 preserves F4 location");
     scene.zoom=3;
     frame(VK_F3);
     check(scene.azimuth==.75&&scene.distanceScale==.71,"F3 recall");
     frame(VK_F2);
     check(scene.azimuth==-.65&&scene.distanceScale==.84,"F2 recall");
     frame(VK_F4);
-    check(scene.zoom==3&&scene.fixed.alt==anchor.alt&&scene.fixed.lon==anchor.lon,"F4 recall");
+    check(scene.zoom==3&&scene.fixed.alt==camera.alt&&scene.fixed.lon==camera.lon,"F2 replaces F4 location");
     frame(VK_F3);
     scene.azimuth=externalYaw;scene.distanceScale=1;
     input::wheel = -20;
@@ -130,6 +135,23 @@ inline int testScene()
     frame(VK_F3);
     frame(VK_TAB);
     check(!scene.driver(), "exit");
+    frame(VK_F4);
+    check(delta(scene.fixed,scene.walker).length()>1,"initial walking observer has clearance");
+    frame(VK_F1);
+    for(int key:{VK_F2,VK_F3}){
+        frame(key);
+        check(scene.mode==(key==VK_F2?"Follow":"External"),"walking external mode");
+        double yaw=scene.azimuth;
+        input::wheel=1;
+        scene.update({},.02,w,camera,false,.08,.08);
+        input::wheel=0;
+        scene.positionOrbit(camera,w);
+        check(scene.azimuth>yaw && scene.distanceScale<1 && delta(camera,scene.walker).length()>1,"walking pan and zoom");
+        frame(VK_F4);
+        check(scene.mode=="Fixed" && scene.fixed.alt==camera.alt,"walking fixed");
+        frame(VK_F1);
+        check(scene.mode=="Normal" && scene.viewed<0,"walking first person");
+    }
     auto jet = scene.units.back().sim->origin;
     for (int i = 0; i < 135; i++)
         frame(VK_UP);

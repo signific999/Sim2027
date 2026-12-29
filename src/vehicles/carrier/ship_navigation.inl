@@ -141,6 +141,77 @@ void navigationDisplay(World &w,GPU &gpu,Session &s){
     }
     GdiFlush();
     gpu.navScreen.assign(bits,bits+W*H);gpu.navDirty=true;
+    // Four repeaters share the chart's 8 Hz update and both eyes.
+    gpu.operations.resize(4*W*H);
+    for(int page=0;page<4;page++){
+        rect(0,0,W,H,RGB(5,19,27));rect(0,0,W,42,navy);
+        text(14,7,cyan,page==0?"CVN 75   /   AIR OPERATIONS":page==1?"01   /   FLIGHT DECK":"02   /   HANGAR",true);
+        text(515,11,white,clock);
+        if(page==3){
+            double nm=array<double,3>{1,4,16}[a.flagRange];
+            rect(0,0,507,41,navy);
+            text(12,6,cyan,"FLAG   /   "+num(nm,0)+" NM   NORTH UP",true);
+            SelectObject(dc,GetStockObject(NULL_BRUSH));SetDCPenColor(dc,grid);
+            for(int radius:{54,108,162})Ellipse(dc,320-radius,215-radius,320+radius,215+radius);
+            SelectObject(dc,GetStockObject(DC_BRUSH));
+            line(25,215,610,215,grid);line(320,47,320,383,grid);
+            line(320,215,320+int(28*sin(heading*rad)),215-int(28*cos(heading*rad)),amber);
+            text(9,59,amber,"HDG "+deg(heading));text(9,85,white,num(s.shipKnots())+" KT");
+            for(auto &u:units){
+                if(u.sim.get()==&s)continue;
+                auto v=delta(s.origin,u.sim->origin);double scale=162/(nm*1852);
+                if(hypot(v.x,v.y)*scale>162)continue;
+                int x=320+int(v.x*scale),y=215-int(v.y*scale);
+                V speed=u.sim->vehicle.body.velocity-b.velocity;
+                line(x,y,x+int(speed.x*scale*6),y-int(speed.y*scale*6),amber);
+                rect(x-4,y-4,x+4,y+4,green);text(x+6,y,white,u.id);
+            }
+            text(8,365,cyan,"RANGE +");
+        }else if(!page){
+            V relative=q.inverse().rotate(flow);
+            text(16,53,white,"WIND  "+deg(atan2(-relative.y,relative.x)/rad)+" REL   "+num(flow.length()*1.944)+" KT");
+            text(385,53,white,"SHIP  "+deg(heading)+"   "+num(s.shipKnots())+" KT");
+            text(16,87,cyan,"ROLL "+num(heel)+"    PITCH "+num(pitch)+"    HEAVE "+num(s.origin.alt+4,2)+" M");
+            for(int k=0;k<4;k++){
+                int x=12+156*k;
+                rect(x,127,x+148,264,navy);
+                string id=to_string(k+1);
+                text(x+6,139,white,"CAT "+id);
+                text(x+6,165,green,s.occupiedRails.count(k)?"CONNECTED":"FREE");
+                text(x+6,201,amber,"WIRE "+id+(s.occupiedWires.count(k)?" LOAD":" FREE"));
+                text(x+6,231,cyan,"LIFT "+id+" "+num(100*s.rig->amount("Elevator-"+id),0)+"%");
+            }
+            text(15,282,cyan,"FINAL APPROACH    /    FLOLS");
+            text(15,365,amber,string("DECK ")+(s.rig->deckDark?"OFF":"ON")+"    LIGHTS   DIM    FLOLS "+to_string(int(s.rig->landingLights.mode)));
+        }else{
+            rect(23,115,615,284,RGB(36,68,77));
+            for(int x=25;x<605;x+=30)line(x,200,x+17,200,white);
+            if(page==1){
+                line(31,174,439,239,amber);line(31,113,439,178,amber);
+                rect(208,253,278,281,navy);text(211,256,white,"ISLAND");
+                for(int k=0;k<4;k++)line(136+k*17,140,136+k*17,207,white);
+            }
+            text(27,68,cyan,"STERN");text(560,68,cyan,"BOW");
+            text(24,347,amber,"LIVE POSITION    /    SHIP RELATIVE");
+        }
+        int row=0;
+        for(auto &u:units){
+            if(u.sim.get()==&s)continue;
+            V rel=delta(s.origin,u.sim->origin),p=q.inverse().rotate(rel);
+            if(page==0){
+                auto signal=s.rig->landingLights.sample(rel,q);
+                if(signal.visible && row<2)
+                    text(16,310+25*row++,white,u.id+"   "+num(rel.length(),0)+" M     BALL "+num(signal.ball)+" CELLS");
+            }else if(p.x> -190 && p.x<160 && abs(p.y)<42 && p.z>7 && p.z<35 && (p.z>21)==(page==1)){
+                int x=int(23+(p.x+190)*1.69),y=int(200-p.y*2);
+                V dir=q.inverse().rotate(u.sim->vehicle.body.attitude.rotate(X));
+                line(x,y,x+int(18*dir.x),y-int(18*dir.y),amber);
+                rect(x-7,y-3,x+7,y+3,green);rect(x-2,y-9,x+2,y+9,green);
+                text(x-18,y+10,white,u.id.substr(0,10));
+            }
+        }
+        GdiFlush();copy_n(bits,W*H,gpu.operations.begin()+page*W*H);
+    }
     SelectObject(dc,prior);SelectObject(dc,brush);SelectObject(dc,pen);SelectObject(dc,old);
     DeleteObject(big);DeleteObject(labelFace);DeleteObject(dib);DeleteDC(dc);
 }

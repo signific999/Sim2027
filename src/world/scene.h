@@ -152,7 +152,8 @@ struct Scene
     double seatAdjust = 0;
     double azimuth = 0, elevation = .28, distanceScale = 1;
     struct ViewState {
-        double yaw, height, magnification, distance, eye;
+        // Leaving an orbit can create the fixed view before its first use.
+        double yaw=0, height=.28, magnification=1, distance=1, eye=0;
         Camera anchor;
     };
     map<pair<int,string>,ViewState> savedViews;
@@ -430,7 +431,6 @@ struct Scene
         Camera c = s.origin;
         auto &b = s.vehicle.body;
         V point = b.attitude.rotate({s.rig ? s.rig->seat.x : 0, side * (s.rig ? 2.5 : 2.), 0});
-        if(s.isDeck())point=b.attitude.rotate(s.rig->seat+Y*(side*2.));
         if(s.model.raceta)point=b.attitude.rotate({-18.5,side*.55,-2.8});
         c.alt+=point.z;
         c.translate(point.x, point.y);
@@ -446,6 +446,7 @@ struct Scene
         for (int i = 0; i < int(units.size()); ++i)
         {
             auto &s = *units[i].sim;
+            if (s.isDeck())continue; // Stations are selected with U, never vehicle boarding.
             if (!units[i].parked && !stopped(s, w))
                 continue;
             for (double side : {-1., 1.})
@@ -464,8 +465,10 @@ struct Scene
     }
     void setView(string next, const Camera &current, int source=-2)
     {
-        if(viewed>=0)
-            savedViews[{viewed,mode}]={azimuth,elevation,zoom,distanceScale,seatAdjust,mode=="Fixed"?fixed:current};
+        savedViews[{viewed,mode}]={azimuth,elevation,zoom,distanceScale,seatAdjust,mode=="Fixed"?fixed:current};
+        // Remember the last rendered orbit even when F1 intervenes before F4.
+        if(mode=="Follow" || mode=="External")
+            savedViews[{viewed,"Fixed"}].anchor=current;
         if(source!=-2)viewed=source;
         mode=next;
         walkingSpeed={};
@@ -483,14 +486,14 @@ struct Scene
         if (next == "Fixed")
         {
             fixed = current;
-            if (current.mounted || fixed.alt < .01)
+            if (viewed<0 || current.mounted || fixed.alt < .01)
             {
                 fixed.translate(-25 * sin(current.yaw), -25 * cos(current.yaw));
                 fixed.alt += 5;
             }
         }
-        if (next == "External" && viewed >= 0)
-            azimuth = units[viewed].sim->heading;
+        if (next == "External")
+            azimuth = viewed<0 ? walker.yaw : units[viewed].sim->heading;
     }
     // A 2-D capsule around the hull keeps a walking pilot clear while
     // leaving space to approach the cockpit or walk under a high wing.
@@ -514,24 +517,80 @@ struct Scene
         }
         return true;
     }
-    void interact(World &w, Camera &camera)
+    bool stationHeld=false;
+    int nearbyStation() const
+    {
+        if(occupied>=0 || !walkingOn || !walkingOn->rig)return -1;
+        auto &s=*walkingOn;
+        V p=shipLocal(s,walker);
+        int chosen=-1;
+        double best=2.15;
+        for(int i=0;i<int(s.rig->views.size());++i){
+            V d=s.rig->views[i].eye-p;
+            if(abs(d.z)>.56)continue;
+            d.z=0;
+            double distance=d.length();
+            if(distance>best || (abs(distance-best)<.001 && size_t(i)!=s.rig->view))continue;
+            // Stop at the chair edge. A wall or console across the aisle
+            // prevents taking the station through it.
+            V step=d*max(0.,1.-.58/max(distance,.01));
+            if((deckStep(s,p,step,eyeHeight)-step).length()>.003)continue;
+            best=distance;
+            chosen=i;
+        }
+        return chosen;
+    }
+    void interact(World &w, Camera &camera, bool station=false)
     {
         if (auto s = driver())
         {
+            if(station!=s->isDeck()){
+                if(s->isDeck())message="U to stand up";
+                return;
+            }
             if (!stopped(*s, w))
             {
                 message = "Stop on the ground to exit";
                 return;
             }
             if(s->model.raceta){message="Walk through the aft lock  B / P / C";return;}
-            auto outside = door(*s, 1);
+            auto outside = s->isDeck()?s->origin:door(*s, 1);
             auto clearExit=[&](const Camera &c){
                 if(!clearOfHulls(c) || lunar::blocked(c,hub.hangar) || meridian::solid(c))return false;
                 if(!lunar::onSite(c))return true;
                 auto p=lunar::sitePoint(c);
                 return !(abs(p.x)<12.65 && abs(p.y)<12.65) && !(abs(p.x)<2.8 && abs(p.y+15)<3.5);
             };
-            if (!clearExit(outside))
+            if(s->isDeck()){
+                // Stay on this station's level. Test the aisle beyond the seat
+                // cushion with the same swept footprint used during walking.
+                auto q=s->vehicle.body.attitude;
+                V seat=s->rig->seat;
+                auto tryAisle=[&](V offset){
+                    V p=seat+offset;
+                    Ground g;
+                    if(!s->support(q.rotate(p)-Z*eyeHeight,g,.55) || abs(g.height)>.55)return false;
+                    p=p+q.inverse().rotate(Z*g.height);
+                    V step=offset*max(0.,1.-.58/max(.01,offset.length()));
+                    if((deckStep(*s,p-step,step,eyeHeight)-step).length()>.001)return false;
+                    for(auto dir:{X,X*(-1.),Y,Y*(-1.)}){
+                        Ground edge;
+                        if(!s->support(q.rotate(p+dir*.23)-Z*eyeHeight,edge,.22) || abs(edge.height)>.22)return false;
+                    }
+                    auto v=q.rotate(p);
+                    Camera c=s->origin;
+                    c.alt+=v.z;c.translate(v.x,v.y);c.pitch=0;c.yaw=bearingOf(*s);
+                    if(!clearExit(c))return false;
+                    outside=c;
+                    return true;
+                };
+                bool found=s->atHelm() && tryAisle(Y*2.);
+                for(auto offset:{X*(-.96),Y*.87,Y*(-.87),X*.85,X*(-.68),Y*.59,Y*(-.59),V{}}){
+                    if(found)break;
+                    found=tryAisle(offset);
+                }
+                if(!found){message="No clear standing space at this station";return;}
+            }else if (!clearExit(outside))
                 outside = door(*s, -1);
             if (!clearExit(outside))
             {
@@ -554,6 +613,17 @@ struct Scene
             occupied = viewed = -1;
             camera = walker;
         }
+        else if(station){
+            int index=nearbyStation();
+            if(index<0){message="Move closer to an operator station";return;}
+            for(int i=0;i<int(units.size());++i)if(units[i].sim.get()==walkingOn){
+                walkingOn->rig->selectView(index);
+                occupied=viewed=i;
+                units[i].parked=false;
+                break;
+            }
+            if(occupied<0)return;
+        }
         else
         {
             double d;
@@ -567,6 +637,7 @@ struct Scene
             occupied = viewed = target;
             units[target].parked = false;
         }
+        if(occupied>=0)walkingOn=nullptr;
         message.clear();
         walkingSpeed={};
         // Boarding is a change of location, not an F1 recall.
@@ -600,9 +671,16 @@ struct Scene
             hub.driveDoor(dt,obstructed,occupied<0 && lunar::onSite(walker) && lunar::Hub::atShutter(lunar::sitePoint(walker),.78));
             for(auto &unit:units)unit.sim->hangarOpening=hub.hangar;
         }
-        if ((a.has("EnterExitVehicle") || (down && !button)) &&
+        bool stand=focused && (GetAsyncKeyState('U')&0x8000) && !(GetAsyncKeyState(VK_CONTROL)&0x8000);
+        bool onCarrier=driver()?driver()->isDeck():walkingOn!=nullptr;
+        bool xrPress=vr && down && !button && !a.has("EnterExitVehicle");
+        double range;
+        if(onCarrier && ((stand && !stationHeld) || (xrPress && (driver() || nearest(w,range)<0))))
+            interact(w,camera,true);
+        else if ((a.has("EnterExitVehicle") || (down && !button)) &&
             !(occupied<0 && !w.local.empty() && hub.operate(walker)))
             interact(w, camera);
+        stationHeld=stand;
         button = down;
         if (a.has("ViewNormal"))
         {
@@ -620,14 +698,14 @@ struct Scene
         {
             setView("Follow", camera,(viewed + 1) % int(units.size()));
         }
-        if (viewed >= 0)
-            for (auto name : {"Follow", "External", "Fixed"})
-                if (a.has(string("View") + name))
-                    setView(name, camera);
+        for (auto name : {"Follow", "External", "Fixed"})
+            if (a.has(string("View") + name))
+                setView(name, camera);
         bool orbit = mode == "Follow" || mode == "External";
         bool cockpit=mode=="Normal"&&occupied>=0;
         bool onFoot=normalWalking();
-        if(cockpit||onFoot)mouseX=-mouseX;
+        if(onFoot)mouseX=-mouseX;
+        else if(cockpit)mouseY=-mouseY;
         for(int j=0;j<3;j++){
             char k="BPC"[j];
             bool pressed=focused&&(GetAsyncKeyState(k)&0x8000)&&!(GetAsyncKeyState(VK_CONTROL)&0x8000);
@@ -694,6 +772,8 @@ struct Scene
             azimuth+=turn;
             elevation=clamp(elevation+tilt,-1.55,1.55);
         }
+        if(viewed<0 && !normal)
+            groundTravel(travelStep(a,dt,a.fast?5.:1.7),w);
         if (auto s = driver())
         {
             if(s->model.raceta){
@@ -709,6 +789,23 @@ struct Scene
                 s->controls(dt);
                 if(vr && s->isDeck()){
                     auto rot=Q::rotation(Z*(-azimuth))*Q::rotation(Y*(.28-elevation));
+                    auto eye=s->rig->vrSeat+Z*seatAdjust+rot.rotate(s->aimOffset);
+                    auto aim=rot.rotate(s->aimDirection);
+                    if(normal && focused && s->aimValid && !s->triggerHeld && xrValues[5]>.68f && s->rig->view<s->rig->views.size()){
+                        auto &name=s->rig->views[s->rig->view].name;
+                        if(name=="Air Boss" || name=="Flag Bridge"){
+                            bool flag=name=="Flag Bridge";
+                            V center={-34.83864+(flag?.86:.73),-35.38057+(flag?.28:3.45),40.492+(flag?-2.72+1.34:2.66+1.21)};
+                            if(aim.x>.25){
+                                V hit=eye+aim*((center.x-eye.x)/aim.x)-center;
+                                if(!flag)hit=hit*(1./.68);
+                                if(abs(hit.y)<.635 && hit.z<-.292 && hit.z>-.397){
+                                    if(flag)s->bridgeKey('F');
+                                    else if(hit.y>-.12)s->bridgeKey(hit.y>.31?'D':hit.y>.04?'L':'I');
+                                }
+                            }
+                        }
+                    }
                     s->helmInput(s->rig->vrSeat+Z*seatAdjust+rot.rotate(s->aimOffset),
                                  rot.rotate(s->aimDirection),normal && s->atHelm() && s->aimValid && focused,
                                  xrValues[5]>(s->triggerHeld?.30f:.68f));
@@ -752,18 +849,23 @@ struct Scene
         }
         effects.update(units,w,camera,dt);
     }
+    const Camera &viewOrigin() const {
+        return viewed<0 ? walker : units[viewed].sim->origin;
+    }
     double orbitRange() const {
+        if(viewed<0)return 4.;
         auto &s=*units.at(viewed).sim;
         return max(8.,s.model.spec.bodyRadius*(s.rig?2.:2.65));
     }
     void positionOrbit(Camera &camera,World &w){
-        auto &s=*units[viewed].sim;
+        const auto &target=viewOrigin();
+        double heading=viewed<0 ? walker.yaw : units[viewed].sim->heading;
         double distance=orbitRange()*distanceScale;
-        double bearing=azimuth+(mode=="Follow"?s.heading:0);
-        double radius=bodyRadius(s.origin.planet),r=radius+s.origin.alt;
+        double bearing=azimuth+(mode=="Follow"?heading:0);
+        double radius=bodyRadius(target.planet),r=radius+target.alt;
         // Reproject the constrained angle so no below-ground travel is banked.
         for(int pass=0;pass<3;pass++){
-            camera=s.origin;
+            camera=target;
             camera.mounted=false;camera.orbitPitch=true;camera.clearance=.12;
             double range=distance*cos(elevation),radial=r+distance*sin(elevation);
             double arc=r*atan2(range,radial);
@@ -772,18 +874,27 @@ struct Scene
             double floorAlt=w.surfaceAt(camera.lon,camera.lat,camera.alt)+camera.clearance;
             if(camera.alt>=floorAlt-1e-6){camera.alt=max(camera.alt,floorAlt);break;}
             camera.alt=floorAlt;
-            double rise=(floorAlt-s.origin.alt)*(2*radius+floorAlt+s.origin.alt);
+            double rise=(floorAlt-target.alt)*(2*radius+floorAlt+target.alt);
             elevation=asin(clamp((rise-distance*distance)/(2*r*distance),-1.,1.));
         }
-        V ray=delta(camera,s.origin);
+        V ray=delta(camera,target);
         camera.yaw=atan2(ray.x,ray.y);
         camera.pitch=atan2(ray.z,hypot(ray.x,ray.y));
     }
     void draw(Camera &camera, GPU &gpu, World &w, bool vr)
     {
         gpu.beginObjects();
-        if (viewed < 0)
-            {camera = walker;camera.orbitPitch=true;}
+        if(mode=="Fixed"){
+            camera=fixed;
+            camera.mounted=false;
+            V ray=delta(camera,viewOrigin());
+            camera.yaw=atan2(ray.x,ray.y);
+            camera.pitch=atan2(ray.z,hypot(ray.x,ray.y));
+        }
+        else if(viewed<0){
+            if(mode=="Normal"){camera=walker;camera.orbitPitch=true;}
+            else positionOrbit(camera,w);
+        }
         else
         {
             auto &s = *units[viewed].sim;
@@ -798,6 +909,8 @@ struct Scene
                 int mast=viewed==occupied?expedition.mast:0;
                 if(mast)seat=mast==1?V{-1.28,0,2.92}:V{-2.12,0,2.92};
                 double stationYaw=0;
+                if(s.isDeck() && s.rig->view<s.rig->views.size() && s.rig->views[s.rig->view].name=="Weather Lookout")
+                    stationYaw=pi*.5;
                 if(s.model.raceta && !s.walking && (s.rig->view==4||s.rig->view==5||s.rig->view==8||s.rig->view==9))
                     stationYaw=copysign(pi*.5,seat.y);
                 V offset = body.attitude.rotate(seat + Z * (mast?0:seatAdjust));
@@ -809,21 +922,13 @@ struct Scene
                     body.attitude * Q::rotation(Z * ((mast==2?pi:stationYaw)-azimuth)) * Q::rotation(Y * ((vr?0.:(mast?.25:pitch)) + .28 - elevation));
                 camera.mounted = true;
             }
-            else if (mode == "Fixed")
-            {
-                camera = fixed;
-                camera.mounted = false;
-                V ray = delta(camera, s.origin);
-                camera.yaw = atan2(ray.x, ray.y);
-                camera.pitch = atan2(ray.z, hypot(ray.x, ray.y));
-            }
             else
             {
                 positionOrbit(camera,w);
             }
         }
         camera.hour = hours;
-        gpu.binoculars=mode=="Normal" && driver() && driver()->atHelm() && input::focused &&
+        gpu.binoculars=mode=="Normal" && driver() && driver()->isDeck() && input::focused &&
             (GetAsyncKeyState(VK_CONTROL)&GetAsyncKeyState(VK_SHIFT)&GetAsyncKeyState('B')&0x8000);
         camera.viewZoom = gpu.binoculars ? 3. : zoom;
         double magnification = gpu.binoculars ? 3. : vr ? 1. : max(1., zoom);
@@ -845,13 +950,34 @@ struct Scene
                     for(auto &node:s.rig->nodes)if(node.name.starts_with("Wiper"))
                         node.rotation=Q::rotation(V{.833,0,-.553}*(-.66*sweep));
                 }
-                for(auto &node:s.rig->nodes)if(node.name=="GalleryPort" || node.name=="GalleryStarboard"){
+                for(auto &node:s.rig->nodes)if(node.name.starts_with("AftHatch") || node.name=="GalleryPort" || node.name=="GalleryStarboard" || node.name=="HangarHatch" || node.name=="FlightHatch" || node.name=="FlagHatch"){
                     double open=0;
                     if(walkingOn==&s){
                         V d=shipLocal(s,walker)-node.pivot-Z*eyeHeight;
                         open=clamp((1.92-d.length())/.98,0.,1.);
                     }
-                    node.shift=X*(-1.045*open*open*(3-2*open));
+                    node.shift=X*((node.name.starts_with("Gallery")?-1.045:-1.145)*open*open*(3-2*open));
+                }else if(node.name.starts_with("DeckToken")){
+                    // Same ship-relative projection as the deck and hangar displays.
+                    node.shift=Z*(-.25);
+                    int slot=node.name.back()-'0';
+                    auto inv=s.vehicle.body.attitude.inverse();
+                    for(auto &contact:units){
+                        auto &target=*contact.sim;
+                        if(&target==&s)continue;
+                        V p=inv.rotate(delta(s.origin,target.origin));
+                        if(p.x<=-190 || p.x>=160 || abs(p.y)>=42 || p.z<=7 || p.z>=35)continue;
+                        if(slot--!=0)continue;
+                        double dx=1.88*((23+(p.x+190)*1.69)/640-.5)-(p.z>21?0:4.84);
+                        node.shift={1.174*p.y/200,-dx,0};
+                        V nose=inv.rotate(target.vehicle.body.attitude.rotate(X));
+                        node.rotation=Q::rotation(Z*(atan2(nose.y,nose.x)-90*rad));
+                        break;
+                    }
+                }else if(node.name=="SignalLid"){
+                    V d=walkingOn==&s?shipLocal(s,walker)-node.pivot:V{50,50,50};
+                    double open=clamp((4.3-abs(d.x))/.98,0.,1.)*clamp((2.-abs(d.y))/.99,0.,1.)*clamp((2.8-abs(d.z-.4))/.75,0.,1.);
+                    node.shift=Y*(-1.49*open);
                 }else if(node.name=="IslandHatch"){
                     double open=0;
                     if(walkingOn==&s){
@@ -868,7 +994,7 @@ struct Scene
                 auto f=body.attitude.rotate(X);
                 auto &a=s.orders;
                 auto local=body.attitude.inverse().rotate(offset);
-                bool visible=(local-s.rig->vrSeat).length()<28;
+                bool visible=(local-V{-40,-33,30}).length()<40;
                 int count=0;
                 if(visible)
                 for(auto &other:units){
@@ -918,6 +1044,7 @@ struct Scene
         string text = message;
         if (viewed != occupied)
             text = "Viewing " + units[viewed].id + "  F1 return";
+        else if (occupied>=0 && driver()->isDeck() && text.empty())text="U to stand up";
         else if (occupied < 0)
         {
             int aft=aftShip(walker);
@@ -931,8 +1058,13 @@ struct Scene
             int i = nearest(w, d);
             if (i >= 0)
                 text = (boardingKey.empty() ? "Near " : boardingKey + " to enter ") + units[i].id;
-            else if (text.empty())
-                text = "On foot";
+            int station=nearbyStation();
+            if(station>=0){
+                if(i>=0)text+="  /  ";
+                else text.clear();
+                text+="U to take "+walkingOn->rig->views[station].name;
+            }
+            if(text.empty())text="On foot";
         }
         if (!text.empty())
             text = " | " + text;

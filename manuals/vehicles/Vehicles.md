@@ -244,12 +244,49 @@ Run [desktop](../../scripts/launch/Run-Truman-Bridge.cmd) or [VR](../../scripts/
 
 * Use the normal ship controls. The compact dials show gyro heading and shaft RPM as a percentage of maximum. The amber digits show true heading and speed over ground in knots. The three scales show rudder order, turn rate in degrees per minute and shaft order. The two circular faces measure 71 mm in diameter in the simulator.
 * At Helm in the normal view, aim the right controller at the rim and hold the trigger. Sweep the pointer around the axle to turn. Aim at the power handle, squeeze and move the controller forward or aft. Full travel is 24 cm. A pulse confirms pickup. Release to leave the command set. Hardware axis movement takes over. No drawn pointer is required for pickup.
-* With Actor1, press Tab to stand to port of the helm. Face aft and use the doorway between the chart desks. Follow the eight flights inside the island, then exit to port through the short passage. From the deck, approach the rounded hatch labelled CVN 75 / BRIDGE just forward of the locker. The hatch opens automatically from either side. Return to the helm area and press Tab to board. Use F1 to return to the first station and Shift+F1 to cycle views.
+* With Actor1, press U to stand to port of the helm. Face aft and use the doorway between the chart desks. Descend ten flights (five levels) inside the island, then exit to port through the short passage. From the deck, approach the rounded hatch labelled CVN 75 / BRIDGE just forward of the locker. The hatch opens automatically from either side. Approach a station on the same level and press U to take it. The desktop title identifies the nearest reachable station. Use F1 to return to the first station and Shift+F1 to cycle views.
 * The port gallery door is forward of the helm on the left wall. The starboard door is just aft of the command chairs on the right wall. Both slide aft automatically on approach. Follow the narrow passage around the forward windows to cross between them. The gates at the aft ends are fixed. The original high sill limits the downward view from Helm. Step onto the gallery for a clear view of the deck.
 * The overhead panel repeats heading, speed and rudder order. The port plot shows up to 16 other scene vehicles heading-up with six-second relative velocity vectors. It uses simulator positions and velocities without radar propagation or terrain masking. The bridge lighting turns red automatically at dusk. Bridge and stair lights use a second baked grid with half-metre spacing.
 * The Blender build loads tools/vehicles/truman/truman_equipment.py and truman_ao.py. Preserve the ShipAO layer for baked contact shading. Six workshop stations line the hangar sides. On deck, the four modeled arresting cables dip between supports. During capture the simulator switches to two moving spans. The physics sweep uses the straight line between the anchors at 10 cm above the deck.
 * The prototype uses the existing ship scale and a simulated room layout. Static walk barriers protect the stairs, boundaries and large fittings. Avoid walking through moving equipment. Use an aircraft lift for hangar access. The radios, paper chart tables and physical pushbuttons are decorative.
 * [Night VR](../../scripts/launch/Run-Truman-Bridge-Night-VR.cmd) starts off Oahu at 09:00 UTC. Running lights use viewing sectors. The deck perimeter, angled landing area, bow, stern, mast and island lamps fade in daylight. The island uses nearby work lights. The 63 fixed hangar and bay spots marked `Bake="Hangar"` share a warm tint and bake at vehicle load into a 133 × 27 × 9 lighting grid. The nearest equipped ship supplies the grid to all meshes inside its hangar bounds. It follows ship motion, uses approximate ambient fill and does not cast dynamic shadows. The optical landing aid is independent.
+
+#### Island directory
+
+Use Shift+F1 to cycle stations and F1 to return to Helm. U checks for a clear place to stand on the same level. If the view has no safe footing, switch to an operator station first. On Truman, CatchOperator and RearObservation are observation views without a verified walking exit. The levels are a simulator interpretation of the island. The numbers match the signs at the landings.
+
+| Level | Station and route |
+|---|---|
+| 09 | Signal Watch on the exposed platform. Take the separate stairs aft from Pri-Fly. The overhead hatch slides open automatically. |
+| 08 | Primary Flight Control. Air Boss monitors deck status, elevator travel and approaching traffic. Mini Boss has a traffic plot. |
+| 07 | Navigation Bridge. Helm, chart desks, forward walk-around gallery and a seven-window starboard office. |
+| 06 | Flag Bridge. Use the independent north-up plot and port lookout. |
+| 05 | Aviation Weather. Walk through the port doorway to the curved Weather Lookout. Press U by the binocular stand to face outboard and hold Ctrl+Shift+B for magnification. |
+| 04 | Air Operations briefing room. |
+| 03 | Communications watch and equipment racks. |
+| 02 | Flight Deck Control. The two tables track scene vehicles on deck and in the hangar. Up to eight physical counters follow the position marks. |
+| 01 | Take the passage to port, turn aft and continue to the second stairwell. |
+| 00 | Descend eight more flights and leave through the port hatch at Hangar Control. |
+
+#### Aft island
+
+From any landing on 02 through 08, take the starboard opening and turn aft. Follow the overhead pipes past the first cross passage. The signed room opens on your port side. Both doorways lead into the same room. Follow the main passage farther aft for the fire station and electrical panels. Press **U** alongside a station to sit down or stand up.
+
+| Level | Aft station | Outdoor route |
+|---|---|---|
+| 08 | Signal Office with communications racks and traffic repeater | Use either aft hatch to walk around the stern-facing end of the island. The forward port door stays closed to clear the Signal Watch stairs. |
+| 07 | Captain’s Ready Room with navigation desk, traffic repeater and settee | Two port hatches and one starboard hatch connect to a continuous aft gallery. The forward walk-around has separate entrances. |
+| 06 | Flag Conference with plotting table and staff briefing board | Two port hatches and one starboard hatch lead to separate gated galleries. |
+| 05 | Weather Analysis with observation board and navigation display | Interior only. The Weather Lookout is forward. |
+| 04 | Air Wing Planning with chart table and briefing cards | Interior only |
+| 03 | Radio Central with communications racks | Interior only |
+| 02 | Deck Services with air operations repeater | Three port and two starboard exits in addition to the forward vestibule |
+
+The hatches slide automatically as you approach. Red watch illumination applies in the aft rooms on 03 and 06 through 08. The passages retain white lighting. The displays repeat existing ship data. Rack controls, electrical panels and briefing cards are visual details.
+
+Hold Ctrl+Shift and press D to switch deck lamps, F to cycle Flag Bridge range, L to change watch lighting or I to adjust brightness. In VR use the right trigger on the lower display keys at Air Boss or the range strip at Flag Bridge. The deck lamp switch leaves running lights and FLOLS active.
+
+The island fit-out is generated by `tools/vehicles/truman/truman_levels.py` and `tools/vehicles/truman/truman_aft.py` during the bridge export. Use the source scene for regeneration. The finished scene is vehicles/Truman/Bridge.blend.
 
 #### Starboard navigation console
 
@@ -295,10 +332,20 @@ Truman switches visual meshes based on distance to the ship origin divided by ma
 
 | Tier | Nominal start | Triangles | Batches |
 |---|---:|---:|---:|
-| Close | 0 m | 224,979 | 68 |
-| Approach | 320 m | 68,008 | 35 |
-| Distant | 1,150 m | 19,112 | 6 |
-| Horizon | 3,200 m | 5,999 | 6 |
+| Close | 0 m | 335,917 | 141 |
+| Approach | 320 m | 104,383 | 57 |
+| Distant | 1,150 m | 27,594 | 6 |
+| Horizon | 3,200 m | 8,803 | 6 |
+
+#### Interior visibility and profiling
+
+The Blender export uses `tools/vehicles/truman/truman_visibility.py` to write the render groups, compartment boxes and portals in `ShipDetail/Visibility`. One compartment can have several boxes. Keep the hull, supporting decks and dynamic equipment independent of furniture. For a new room, add a box, link its openings to adjacent rooms and assign the fittings to a named group. Give small controls a separate group with a range in metres. An untagged mesh keeps its parent group's settings. Geometry outside every group still follows the original four distance tiers.
+
+Visibility is evaluated in ship coordinates before stereo rendering. The viewer can see adjoining rooms through aligned openings. Windows remain open to the visibility calculation. A portal with a positive `Near` distance is traversed only within that distance plus eye padding. The solid aft hatches use 3.5 m, so the passage appears before the door starts sliding. The renderer allows 24 cm around openings on desktop and 75 cm in VR. Interior detail uses an 8% switching margin and responds to magnification. Small console fittings, moving deck counters and instrument graphics do not cast sunlight shadows. The baked hangar lighting and walk barriers remain active independently of mesh visibility.
+
+For a paired desktop measurement, set `TRUMAN_PROFILE=1`, `TRUMAN_LEVELS=1` and `TRUMAN_ISLAND=1` before running the bridge test. It writes `build/truman-visibility.csv`. Filter 0 submits all eligible compartments at the selected distance tier. Filter 1 applies the new visibility, detail and caster rules. The test alternates the order, discards six warm-up pairs and measures 30 pairs per view. Mesh calls include auxiliary views and shadow passes. Shadow calls are a subset. Preparation time measures scene submission on the CPU. GPU timings cover one 1440 × 900 render.
+
+For live desktop or headset traces, set `SIM2027_PROFILE=1`. Join `ships.csv` and `passes.csv` by frame under `build/profiles`. Ship counts are per shared submission. Shadow batches and triangles are eligible casters before pass selection. The GPU pass log includes per-eye timings.
 
 Run `build\Release\Sim2027.exe --carrier-test --bridge` for the two-way route, controller input, support, optical response, synthetic swell, LOD transitions, flight operations and lift tests. Diagnostic images are raw 1440 × 900 RGBA8 files in `build/bridge-*.rgba`. Run `--carrier-test` alone to exercise the shorter carrier test.
 
@@ -310,7 +357,7 @@ The simulator combines the baked island lights and contact shading with a ship-r
 
 The Phase 8 refit uses the source bridge floor, upper slab, roof edges and antenna housings. `tools/vehicles/truman/truman_layout.py` supplies the measured wall, rail, doorway and light positions to both generators. Run `python tools/vehicles/truman/truman_variant.py` followed by `blender -b build/TrumanSource.blend --python-exit-code 1 -P tools/vehicles/truman/truman_bridge.py` from the repository root. The latter loads `tools/vehicles/truman/truman_shell.py` to replace the original opaque window faces, build the gallery and export the simulator meshes. The build saves the editable model as Bridge.blend and exports Bridge.fbx for the simulator. Regenerating replaces both files. Keep manual edits in a separate copy or incorporate them into the generator. The build inputs live under art/truman/source outside the vehicle catalog. The simulator uses the Glass_Bridge material and outward normals to distinguish the exterior coating from the clear interior view. Blender's viewport does not reproduce the simulator shader.
 
-Run `blender -b build/TrumanSource.blend --python-exit-code 1 -P tools/vehicles/truman/truman_shell_test.py` to compare five orthographic projections, sample the original deck heights outside the stair cut and check the gallery centerline through 1.70 m. Use the simulator bridge test to check the walk barriers, door travel and visibility tiers.
+Run `blender -b build/TrumanSource.blend --python-exit-code 1 -P tools/vehicles/truman/truman_shell_test.py` to compare five orthographic projections, sample the original deck heights outside the stair cut and check the forward gallery centerline through 1.70 m. The same test checks the aft passage, cross aisles, new hatches and gallery routes against legacy geometry at five heights. Use the simulator bridge test to check the walk barriers, door travel and visibility tiers.
 
 The editable source, FBX and textures are local vehicle art excluded from Git. Keep the whole Truman folder together. To regenerate from the original model, use the following commands from the project root. This replaces the generated carrier, including manual edits in Bridge.blend. The first script uses Python with Pillow, NumPy and Windows Arial Bold. The initial build used a copy of the live Blender scene saved at build/TrumanSource.blend.
 
@@ -331,7 +378,7 @@ Choose a scenario in the launcher or run one of the following from the simulator
 | `Run-Sim2027.cmd --scenario TrumanLaunch.xml` | F-14B aligned with Cat1. The carrier maintains a constant power setting. |
 | `Run-Sim2027.cmd --scenario TrumanElevator.xml` | Bavaria on elevator 1, facing inboard. |
 
-**Ship.** Use the throttle axis or W for power and the rudder controls to steer. The shaft drive spools over several seconds. Use F1 to cycle operator positions. Tab with Actor1 lets you walk from the initial OnDeck station and board a nearby stopped aircraft. Stopping is relative to the deck. The ship retains its last power and helm settings when you leave.
+**Ship.** Use the throttle axis or W for power and the rudder controls to steer. The shaft drive spools over several seconds. Use Shift+F1 to cycle operator positions while seated. Press U to stand or take a nearby station. With Actor1, use Tab to board a nearby stopped aircraft or return to the deck from it. In VR the left thumbstick click handles both actions, giving nearby vehicles priority while walking. Stopping is relative to the deck. The ship retains its last power and helm settings when you leave.
 
 **Catapult.** Start with the parking brake set and throttle idle. Press J to extend the launch bar. Wait for the title bar to show the connected station. Let the blast deflector rise where fitted. Throttle up, then press the backslash key (`\`) to launch. The shuttle releases the parking brake and accelerates to the configured deck-relative speed. Fly away and press J to retract the bar. J also disconnects before firing. For another rail change `catapult="Cat1"` in a scenario copy to Cat2, Cat3 or Cat4.
 

@@ -21,7 +21,7 @@ inline fs::path cachePath(const Assets &a, const Rig &rig)
     add(rig.optic.surface);
     add(to_string(rig.optic.material));
     add(a.normalFormat);
-    if(a.companionORM)add("companion-orm-7");
+    if(a.companionORM)add("companion-orm-8");
     add(a.inspect ? "hierarchy-1" : "native-7");
     add(to_string(a.exterior));
     for(auto &t:a.transforms){

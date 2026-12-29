@@ -6,6 +6,59 @@ inline bool platformSurfaces(const E &root){
     bool carrier=!extra.child("Catapults").children.empty()||!extra.child("ArresterWires").children.empty();
     return root.child("SurfaceHandler").attr("Platform",carrier?"true":"false")=="true";
 }
+inline void loadVisibility(const E &graph,Rig &r,Assets &assets){
+    if(graph.children.empty())return;
+    using Mask=ShipVisibility::Mask;
+    auto &v=r.shipDetail.visibility;
+    map<string,Mask> cells{{"Outside",ShipVisibility::outside}};
+    auto box=[](const E &e){
+        V size{attr(e,"Length"),attr(e,"Width"),attr(e,"Height")};
+        if(min({size.x,size.y,size.z})<=0)throw runtime_error("Invalid visibility volume");
+        return ShipVisibility::Box{{attr(e,"Forward"),attr(e,"Port"),attr(e,"Up")},size*.5};
+    };
+    for(auto &e:graph.children)if(e.tag=="Box"){
+        auto id=e.attr("Name");
+        if(!cells.count(id)){
+            if(cells.size()>=64 || id.empty())throw runtime_error("Invalid ship compartment");
+            cells.emplace(id,Mask{1}<<cells.size());
+            v.names.push_back(id);
+        }
+        v.volumes.push_back({box(e),cells.at(id)});
+    }
+    auto cell=[&](string name){
+        if(!cells.count(name))throw runtime_error("Unknown ship compartment "+name);
+        return cells.at(name);
+    };
+    if(cells.count("Hangar"))v.hangar=cell("Hangar");
+    if(cells.count("Stairs"))v.stairs=cell("Stairs");
+    if(cells.count("Lower"))v.lower=cell("Lower");
+    v.groups.emplace_back(); // untagged hull, structural decks and animated equipment
+    map<int,unsigned> owners;
+    for(auto &e:graph.children){
+        if(e.tag=="Portal"){
+            auto a=cell(e.attr("A")),b=cell(e.attr("B"));
+            if(a==b)throw runtime_error("Self-linked ship portal");
+            v.portals.push_back({box(e),a|b,number(e.attr("Near","0"),"Near")});
+        }else if(e.tag=="Group"){
+            auto name=e.attr("Name");
+            auto id=assets.ids.find({assets.exterior,name});
+            if(id==assets.ids.end() || !owners.emplace(id->second,unsigned(v.groups.size())).second)
+                throw runtime_error("Missing or duplicate visibility group "+name);
+            istringstream list(e.attr("Cells"));
+            Mask bits=0;
+            for(string token;list>>token;)bits|=cell(token);
+            double range=attr(e,"Metres");
+            if(!bits || range<0)throw runtime_error("Invalid ship group "+name);
+            v.groups.push_back({bits,range,e.attr("Shadow","true")=="true"});
+        }else if(e.tag!="Box")throw runtime_error("Unknown visibility entry "+e.tag);
+    }
+    for(auto &batch:r.batches){
+        unsigned group=0;
+        for(int node=batch.node;node>=0;node=r.nodes.at(node).parent)
+            if(auto it=owners.find(node);it!=owners.end()){group=it->second;break;}
+        v.batchGroups.push_back(group);
+    }
+}
 inline void loadDeck(const E &root,Rig &r,Assets &assets)
 {
     auto &extra=root.child("Extras");
@@ -51,6 +104,7 @@ inline void loadDeck(const E &root,Rig &r,Assets &assets)
     auto &detail=root.child("ShipDetail");
     if(!detail.tag.empty()){
         auto &lod=r.shipDetail;
+        loadVisibility(detail.child("Visibility"),r,assets);
         for(auto &t:detail.child("Transitions").children){
             double d=attr(t,"Metres");
             if(d<1 || (!lod.thresholds.empty() && d<=lod.thresholds.back()) || lod.thresholds.size()>=30)
@@ -71,7 +125,9 @@ inline void loadDeck(const E &root,Rig &r,Assets &assets)
             unsigned char zone=0;
             for(int n=b.node;n>=0;n=r.nodes.at(n).parent){
                 auto &name=r.nodes.at(n).name;
-                if(name=="HangarHidden")zone=1;
+                if(name=="HangarHidden" || name=="LowerCompanion")zone=1;
+                if(name.starts_with("DeckToken"))zone=12;
+                if(name.starts_with("IslandRoom") && name.size()==11)zone=10+name.back()-'0';
                 if(name=="BridgeHidden" || name.starts_with("BridgeDigit") || name.starts_with("Wiper") ||
                     name=="HelmWheel" || name=="OrderLever" || name=="CompassCard" || name=="ShaftNeedle" ||
                     name=="HelmIndex" || name=="OrderIndex" || name=="TurnIndex" || name=="RudderRepeater")zone=2;
@@ -85,6 +141,8 @@ inline void loadDeck(const E &root,Rig &r,Assets &assets)
             attr(e,"Bearing")*rad,attr(e,"Sector")*.5*rad};
         if(lamp.size<=0 || lamp.size>1 || lamp.halfSector<=0 || lamp.halfSector>pi)
             throw runtime_error("Invalid ship lamp");
+        auto circuit=e.attr("Circuit");
+        lamp.flight=circuit=="LandingEdges" || circuit=="LandingCenter" || circuit=="Perimeter" || circuit=="Ramp" || circuit=="Bow";
         r.shipLamps.push_back(lamp);
     }
     // Static ship-local boxes in metres, independent of aircraft ground contacts.

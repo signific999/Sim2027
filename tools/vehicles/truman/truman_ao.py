@@ -34,7 +34,7 @@ def bake_contact(names,radius):
         mesh.uv_layers.active=mesh.uv_layers[first]
         mesh.uv_layers[first].active_render=True
     print('AO',len(pts),len(faces))
-bake_contact(['BridgeStructure','BridgeFloor','HelmPedestal','TrafficConsole','NavigationConsole','BridgeFittings','BridgeRepeaters','WatchStation','Companionway','StairLandings'],.38)
+bake_contact(['BridgeStructure','BridgeFloor','HelmPedestal','TrafficConsole','NavigationConsole','BridgeFittings','BridgeRepeaters','WatchStation','Companionway','StairLandings','SignalAccess','LowerCompanion','HangarPassage','HangarTrim','LookoutFit']+[prefix+str(i) for prefix in ('IslandRoom','ConsoleTrim') for i in (2,3,4,5,6,8)]+[prefix+str(i) for prefix in ('AftPass','AftRoom','AftTrim') for i in range(2,9)],.38)
 bake_contact(['HangarShops','HangarOutfit','OverheadServices','Hangar-Walls','Hangar-Deckhead','Hangar-Deck-Floor'],.93)
 bake_contact(['WireFittings','CatTracks'],.15)
 

@@ -57,7 +57,17 @@ for name in ['bridge','island','island_details','island_details_2','island_detai
 for o in O:
     if o.name.startswith('crew_') and o.type=='MESH':
         p=local(o.matrix_world@sum((V(v) for v in o.bound_box),V())/8)
-        if -5<p.x<-2 and -6.9<p.y<-4.2 and p.z<deck+2:
+        if -5<p.x<-2 and -11.9<p.y<-10.05 and p.z<deck+2:
+            # This figure's armature compensates for object transforms.
+            # Freeze its existing pose before moving it off the threshold.
+            evaluated=o.evaluated_get(bpy.context.evaluated_depsgraph_get())
+            posed=bpy.data.meshes.new_from_object(evaluated)
+            o.modifiers.clear()
+            o.data=posed
+            matrix=o.matrix_world.copy()
+            matrix.translation.y-=2.2/K
+            o.matrix_world=matrix
+        elif -5<p.x<-2 and -6.9<p.y<-4.2 and p.z<deck+2:
             matrix=o.matrix_world.copy()
             matrix.translation.y+=2.6/K
             o.matrix_world=matrix
@@ -172,8 +182,22 @@ def build(name,items):
     mesh=bpy.data.meshes.new(name)
     points=[];indices=[];keys=[];uvs=[];face_keys=[]
     for m,pts,uv in items:
+        if m.startswith('level'):
+            row=int(m[5:])
+            m='directory'
+            uv=[((row//10+x)/3,1-(row%10+1-y)/10) for x,y in [(.003,.01),(.997,.01),(.997,.99),(.003,.99)]]
         if m=='IslandShell' and uv is None:
-            uv=[((1320+24*(p.x+p.y-2))/2048,1-(1605-24*p.z)/2048) for p in pts]
+            # Project each generated steel face inside the solid paint swatch.
+            # World-position UVs can cross alpha cutouts elsewhere on this atlas.
+            normal=(pts[1]-pts[0]).cross(pts[2]-pts[0])
+            axes=sorted(range(3),key=lambda i:abs(normal[i]))[:2]
+            spans=[max(p[i] for p in pts)-min(p[i] for p in pts) for i in axes]
+            if spans[1]>spans[0]:axes.reverse();spans.reverse()
+            i,j=axes
+            scale=min(24,200/max(spans[0],.001),36/max(spans[1],.001))
+            x0=min(p[i] for p in pts)+spans[0]*.5
+            y0=min(p[j] for p in pts)+spans[1]*.5
+            uv=[((1275+scale*(p[i]-x0))/2048,1-(1585-scale*(p[j]-y0))/2048) for p in pts]
         face_keys.append(m)
         if m not in keys:keys.append(m)
         indices.append(tuple(range(len(points),len(points)+len(pts))))
@@ -282,10 +306,11 @@ rod(lever,'edge',(.493,.185,1.174),(.5,.185,1.174),.024)
 # Aft lockers, chart desk, command chair and grab handles.
 n='WatchStation'
 for x in [6.45,7.17,7.89,8.61,9.33,10.05]:
-    box(n,'frame',(x,-4.955,1),(.7,.47,2))
-    box(n,'enamel',(x,-4.705,1),(.65,.035,1.95))
+    box(n,'frame',(x,-4.955,.54),(.7,.47,1.08))
+    box(n,'enamel',(x,-4.705,.54),(.65,.035,1.03))
     rod(n,'trim',(x+.22,-4.64,.85),(x+.22,-4.64,1.08),.017)
-    for j in range(5):box(n,'trim',(x,-4.682,1.7+j*.032),(.32,.015,.01))
+    for j in range(5):box(n,'trim',(x,-4.682,.35+j*.032),(.32,.015,.01))
+box(n,'trim',(8.25,-4.945,1.106),(4.36,.58,.052))
 for x in [-.52,4.14]:
     box(n,'frame',(x,-4.76,.46),(2.32,.82,.92))
     soft(n,'trim',(x,-4.74,.93),(2.37,.9,.07),.024)
@@ -301,6 +326,7 @@ box(n,'trim',(-.52,-5.12,1.83),(2.26,.08,.89))
 panel(n,'diagram',-.52,-5.075,1.83,2.18,.73,1)
 panel(n,'watch',4.14,-5.15,1.92,1.44,.36,1)
 panel(n,'locker',7.17,-4.68,1.33,.53,.135,1)
+box(n,'trim',(8.25,-4.945,1.106),(4.36,.58,.052))
 for x in [-.52,4.14]:
     # Rack radios, shallow stowage, handset and coiled lead.
     box(n,'trim',(x,-4.996,1.237),(.84,.33,.52))
@@ -315,59 +341,9 @@ for x in [-.52,4.14]:
     for z in [1.13,1.43]:rod(n,'black',(x-.52,-4.87,z),(x-.52,-4.77,z),.057,16)
     desk_details(x)
 for x in (3.5,7.3):chair(x)
-# Eight switchback flights. Support ramps run just below tread nosings.
-rise=-deck/8
-a,b=-7.05,-3.93
 n='Companionway'
-# Dimensions below use the port jamb as X zero. The whole stair lies
-# between the island skins at X -1.94 and +6.4 relative to the helm.
-for i in range(9):
-    z=deck+i*rise
-    y1,y2=(b,-2.4) if i%2==0 else (-8.48,a)
-    floor('StairLandings',-8.4,-5.5,y1,y2,z)
-    box(n,'frame',(-6.95,(y1+y2)/2,z-.075),(2.9,y2-y1,.14))
-    if i==8:
-        floor('StairLandings',-7.75,-6.15,-2.4,-2.3,0)
-        break
-    if i%2==0:
-        panel(n,'entry' if i==0 else 'stairs',-6.9,-2.473,z+1.52,1.22,.46)
-    else:
-        panel(n,'stairs',-6.9,-8.405,z+1.52,1.22,.46,1)
-    box(n,'worklight',(-6.93,(y1+y2)/2,z+2.23),(1.4,.19,.043))
-    if i==8:break
-    x=-7.64 if i%2==0 else -6.26
-    start,end=(b,a) if i%2==0 else (a,b)
-    floor('StairRamps',x-.65,x+.65,start,end,z,z+rise)
-    for j in range(11):
-        y=start+(end-start)*(j+.5)/11
-        top=z+rise*(j+1)/11
-        box(n,'frame',(x,y,top-.088),(1.304,abs(end-start)/11,.174))
-        box(n,'edge',(x,y-(end-start)/24,top+.003),(1.305,.028,.006))
-    for side in [-.61,.61]:
-        for j in range(4):
-            y=start+(end-start)*j/3
-            h=z+rise*j/3
-            rod(n,'steel',(x+side,y,h),(x+side,y,h+1.05),.021)
-        for h in [.55,1.05]:
-            rod(n,'brass' if h>1 else 'steel',(x+side,start,z+h),(x+side,end,z+rise+h),.025)
-box(n,'enamel',(-6.95,-8.48,(deck+2.4)/2),(3.04,.13,2.4-deck))
-box(n,'enamel',(-6.95,-2.4,deck/2),(3.04,.13,-deck))
-for x in [-8.06,-5.84]:box(n,'enamel',(x,-2.4,1.2),(.72,.13,2.4))
-box(n,'frame',(-6.95,-2.4,2.26),(1.55,.13,.28))
-box(n,'enamel',(-8.4,-6.21,(deck+2.4)/2),(.13,4.54,2.4-deck))
-box(n,'enamel',(-8.4,-3.165,(deck+4.6)/2),(.13,1.53,2.4-deck-2.2))
-box(n,'enamel',(-5.5,-5.44,(deck+2.4)/2),(.13,6.08,2.4-deck))
-box(n,'frame',(-6.95,-5.44,2.4),(3.04,6.26,.15))
-for y in [-3.93,-2.4]:box(n,'edge',(-8.44,y,deck+1.1),(.16,.09,2.2))
-
-for x,z in [(-7.64,0),(-6.26,deck)]:
-    for end in [x-.59,x+.59]:
-        rod(n,'steel',(end,-3.94,z),(end,-3.94,z+1.06),.027)
-    for h in [.53,1.06]:
-        rod(n,'brass',(x-.59,-3.94,z+h),(x+.59,-3.94,z+h),.026)
-for name in ['Companionway','StairLandings','StairRamps']:
-    for _,points,_ in sets[name]:
-        for p in points:p+=V((8.71,-3,0))
+# Return the interior liner to the coaming without changing the outer skin.
+box(n,'enamel',(-1.875,-6.55,deck+1.14),(.065,.79,2.28))
 # Recessed vestibule at the original forward rounded door. The locker stays aft.
 for x,y,w,d in [(-.77,-6.93,2.21,.10),(-.77,-4.88,2.21,.10),(.30,-5.14,.13,.52)]:
     box(n,'enamel',(x,y,deck+1.14),(w,d,2.28))
@@ -425,6 +401,9 @@ exec(compile(Path('tools/vehicles/truman/truman_hangar.py').read_text(encoding='
 import xml.etree.ElementTree as ET
 from mathutils.bvhtree import BVHTree
 config=ET.parse(out/'Truman.veh')
+exec(compile(Path('tools/vehicles/truman/truman_wings.py').read_text(encoding='utf-8-sig'),'truman_wings.py','exec'))
+exec(compile(Path('tools/vehicles/truman/truman_aft.py').read_text(encoding='utf-8-sig'),'truman_aft.py','exec'))
+exec(compile(Path('tools/vehicles/truman/truman_levels.py').read_text(encoding='utf-8-sig'),'truman_levels.py','exec'))
 lights=config.find('Lights')
 for prior in lights.findall('ShipLamps'):lights.remove(prior)
 lamps=ET.SubElement(lights,'ShipLamps')
@@ -571,19 +550,22 @@ for y in (-49,-62,-75):
     box('IslandFloods','worklight',c,(.34,.69,.02))
     lamp('Work','navWhite',(32.37,y,30.68),.2,-90,155)
 print('Ship lights',len(lamps))
+exec(compile(Path('tools/vehicles/truman/truman_visibility.py').read_text(encoding='utf-8-sig'),'truman_visibility.py','exec'))
 ET.indent(config)
 config.write(out/'Truman.veh',encoding='utf-8',xml_declaration=True)
 close=bpy.data.objects.new('ShipClose',None)
 collection.objects.link(close)
 zones={}
-for name in ['HangarHidden','BridgeHidden']:
+for name in ['HangarHidden','BridgeHidden','DeckOutfit']:
     zones[name]=bpy.data.objects.new(name,None)
     collection.objects.link(zones[name])
     zones[name].parent=close
 for name,items in sets.items():
     obj=build(name,items)
-    if name not in ('BridgeStructure','BridgeGlass','BridgeFloor','LensHousing','Running','Obstruction'):
+    if name not in ('IslandFrames','AftFrames','IslandWindows','BridgeStructure','BridgeGlass','BridgeFloor','LensHousing','Running','Obstruction'):
         obj.parent=close
+    if name in ('LandingEdges','LandingCenter','Perimeter','CatTracks','WireFittings'):
+        obj.parent=zones['DeckOutfit']
     if name in ('HangarShops','HangarOutfit','OverheadServices'):
         obj.parent=zones['HangarHidden']
     if name in ('TrafficConsole','NavigationConsole','HelmPedestal','WatchStation','BridgeRepeaters','BridgeFittings'):
@@ -628,7 +610,7 @@ def proxy(stem,objects,ratio):
         clones.append(clone)
         clone.select_set(True)
         # Preserve complete sheets of glazing on the distant silhouettes.
-        factor=1 if obj.name in ('BridgeGlass','GalleryPort','GalleryStarboard') else ratio(obj.name)
+        factor=1 if obj.name in ('IslandWindows','BridgeGlass','GalleryPort','GalleryStarboard','AftCovers') else ratio(obj.name)
         if factor<1 and len(clone.data.polygons)>24:
             bm=bmesh.new()
             bm.from_mesh(clone.data)
@@ -642,11 +624,23 @@ def proxy(stem,objects,ratio):
     export_mesh(stem,True)
     for clone in clones:bpy.data.objects.remove(clone,do_unlink=True)
 proxy('Approach',list(O['crew'].children_recursive),lambda _: .115)
-core=['Flightdeck','deck_n','deck_c','deck_t','hull_1','hull_2','hull_3','island','bridge','BridgeStructure','BridgeFloor','BridgeGlass','GalleryPort','GalleryStarboard',
+core=['Flightdeck','deck_n','deck_c','deck_t','hull_1','hull_2','hull_3','island','bridge','IslandFrames','IslandWindows','BridgeStructure','BridgeFloor','BridgeGlass','GalleryPort','GalleryStarboard',
       'mast_main','mast_fore','radomes','Hangar-Walls','Hangar-Deck-Floor','Hangar-Deckhead']
 def ratio(name):
     if name in ('Flightdeck','Hangar-Deck-Floor','Hangar-Deckhead'):return 1.
     if name.startswith(('deck_','hull_','island','Hangar-Walls')):return .8
     return .33
+# Opaque door inserts at long range, without the moving hardware and frames.
+covers=[]
+for name,(x,y,z) in pivots.items():
+    if name.startswith('AftHatch'):
+        for side in (-1,1):
+            covers.append(('IslandShell',[V((x,y+side*u,z+v)) for u,v in
+                          [(-.66,-.04),(.66,-.04),(.66,2.22),(-.66,2.22)]],None))
+cover=build('AftCovers',covers)
+bpy.context.view_layer.update()
+cover.matrix_world=rot@cover.matrix_world
+bpy.context.view_layer.update()
+core.append(cover.name)
 proxy('Distant',[O[k] for k in core+['island_details','LensHousing','FLOLS_PLAT','vehicles']+['doorframe_'+str(i) for i in range(1,5)]],ratio)
 proxy('Horizon',[O[k] for k in core],lambda name:1 if name=='Flightdeck' else .24 if name.startswith(('hull_','deck_','island')) else .105)

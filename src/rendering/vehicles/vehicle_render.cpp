@@ -3,6 +3,7 @@
 namespace fleet
 {
 #include "spin_render.inl"
+#include "ship_visibility.inl"
 void Rig::illuminate(GPU &gpu,const Vehicle &v,size_t first,double altitudeM,V wind)
 {
     if(!optic.style)return;
@@ -72,6 +73,9 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
     auto &lod=shipDetail;
     int tier=lod.masks.empty()?0:lod.choose(offset.length()/max(.01,magnification));
     auto observer=body.q.inverse().rotate(offset);
+    auto &visibility=lod.visibility;
+    bool compartments=isolatedLevel<0 && !visibility.batchGroups.empty() && visibility.enabled;
+    if(compartments)visibility.update(observer,vr,magnification);
     bool aboard=abs(observer.y)<45 && observer.x> -188 && observer.x<220;
     bool below=aboard && observer.z<23 && abs(observer.y)<22 && observer.x> -145 && observer.x<106;
     bool above=aboard && observer.z>25.3 && observer.z<60;
@@ -101,6 +105,7 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
     // Shared by both eyes. Running light bearings are clockwise from the bow.
     if(!below && !shipLamps.empty() && offset.length()<6500){
         for(auto &lamp:shipLamps){
+            if(lamp.flight && deckDark)continue;
             if(gpu.sprites.size()>=GPU::particleLimit)break;
             V d=observer-lamp.at;
             if(lamp.halfSector<pi && abs(remainder(atan2(-d.y,d.x)-lamp.azimuth,2*pi))>lamp.halfSector)continue;
@@ -138,6 +143,7 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
                                   {float(f.bloom),float(f.spread),float(f.glare),float(f.diffraction)}});
         }
     }
+    bool castsShadow=true;
     auto submit = [&](const Batch &d, Pose p, V scale, V uv) {
         auto basis = [&](V axis) { return p.q.rotate(axis); };
         V x = X * scale.x, y = Y * scale.y, z = Z * scale.z;
@@ -165,6 +171,13 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
                               d.count,
                               d.glass});
         gpu.meshes.back().combiner=d.combiner;
+        gpu.meshes.back().castsShadow=castsShadow;
+        if(compartments){
+            auto &stats=visibility.stats;
+            ++stats.batches;
+            stats.triangles+=d.count/3;
+            if(castsShadow && !d.glass){++stats.casters;stats.shadowTriangles+=d.count/3;}
+        }
         gpu.meshes.back().vertices = {model.vertices->GetGPUVirtualAddress(), UINT(model.vertices->GetDesc().Width),
                                       48};
         if (gpu.studio) gpu.meshes.back().node = d.node;
@@ -274,8 +287,16 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
         if(isolatedLevel>=0){
             if(!levels.at(isolatedLevel).owns(d.node))continue;
         }else if(!lod.masks.empty() && !(lod.masks.at(&d-batches.data()) & (1u<<tier)))continue;
-        if(isolatedLevel<0 && !lod.zones.empty()){
+        castsShadow=true;
+        if(compartments){
+            if(!visibility.include(size_t(&d-batches.data()),castsShadow))continue;
+        }else if(isolatedLevel<0 && visibility.batchGroups.empty() && !lod.zones.empty()){
             auto zone=lod.zones[&d-batches.data()];
+            if(zone>=12 && zone<=18){
+                static constexpr double floors[]={-15.169,-12.15,-9.13,-6.08,-2.72,0,2.66};
+                if(abs(observer.z-41.7-floors[zone-12])>3.6 && zone<16)continue;
+                if(zone>=16 && (below || (aboard && observer.z<35)))continue;
+            }
             if((above && zone==1) || (below && zone==2))continue;
         }
         if (offset.length() > d.range * magnification)
@@ -307,6 +328,15 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
             if (!n.hidden && !blur(d,n,size_t(&d-batches.data())))
                 submit(d, n.pose, {1, 1, 1}, n.uv);
         }
+    }
+    if(compartments && gpu.trace){
+        auto &out=gpu.trace->ships;
+        const auto &c=visibility.stats;
+        out<<gpu.trace->frame<<','<<tier<<','<<observer.x<<','<<observer.y<<','<<observer.z
+           <<','<<c.batches<<','<<c.triangles<<','<<c.casters<<','<<c.shadowTriangles
+           <<','<<c.culled<<','<<c.reduced<<','<<popcount(c.visible)<<',';
+        for(auto bits=c.visible;bits;bits&=bits-1)out<<visibility.names[countr_zero(bits)]<<' ';
+        out<<'\n';
     }
 }
 } // namespace fleet

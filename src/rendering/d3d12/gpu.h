@@ -104,9 +104,12 @@ struct GPU
         int node = -1;
         bool combiner=false;
         bool cabinPane=false;
+        bool castsShadow=true;
         XMFLOAT4 optics[2]{};
     };
     vector<MeshDraw> meshes;
+    // Actual mesh draw calls for the last rendered eye, including cascades.
+    unsigned meshCalls=0,shadowCalls=0;
     double waterTime=0;
     // Keep cloud drift and weather evolution running in a still ocean preview.
     bool freezeWaves=false;
@@ -234,7 +237,7 @@ struct GPU
     static constexpr UINT navBase=hangarBase+5+hangarSize+19,navPixels=640*400;
     XMFLOAT4 shipPlot[19]{};
     bool binoculars=false;
-    vector<unsigned> navScreen;
+    vector<unsigned> navScreen,operations;
     bool navDirty=false;
     XMFLOAT4 hangarPose[5]{};
     shared_ptr<vector<XMFLOAT4>> hangarGrid, uploadedHangar;
@@ -787,7 +790,7 @@ struct GPU
         fineHandle.ptr += descriptorStride;
         dev->CreateShaderResourceView(cockpitDepth.Get(), &resource, fineHandle);
         static_assert(mirrorBase == 237 + 3*particleLimit + 33);
-        lighting = buffer((navBase+navPixels/4)*sizeof(XMFLOAT4));
+        lighting = buffer((navBase+5*navPixels/4)*sizeof(XMFLOAT4));
         {
             static constexpr unsigned baked[]={
 #include "src/vehicles/raceta/raceta_bake.h"
@@ -803,7 +806,7 @@ struct GPU
         resource.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         resource.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
         resource.Buffer = {};
-        resource.Buffer.NumElements = navBase+navPixels/4;
+        resource.Buffer.NumElements = navBase+5*navPixels/4;
         dev->CreateShaderResourceView(lighting.Get(), &resource, handle);
         // Initialize t77-78 even on a clear day and t79-84 for inactive cameras.
         auto placeholder = srv->GetCPUDescriptorHandleForHeapStart();
@@ -1187,6 +1190,8 @@ struct GPU
         memcpy(hangarData+5+hangarSize,shipPlot,sizeof(shipPlot));
         if(navDirty && navScreen.size()==navPixels){
             memcpy(static_cast<XMFLOAT4*>(data)+navBase,navScreen.data(),navPixels*4);
+            if(operations.size()==4*navPixels)
+                memcpy(static_cast<XMFLOAT4*>(data)+navBase+navPixels/4,operations.data(),operations.size()*4);
             navDirty=false;
         }
         if(hangarGrid && uploadedHangar!=hangarGrid){
@@ -1208,7 +1213,9 @@ struct GPU
             list->DrawInstanced(size, 1, first, 0);
         };
         auto drawPart = [&](const DrawPart &p) { submit(p, p.origin.w == 2 || p.origin.w==6 || (p.origin.w == 4 && p.volume.w==0) ? 6 : p.origin.w == 1 ? 192 : p.origin.w == 5 ? 72 : 36, 0); };
+        meshCalls=shadowCalls=0;
         auto submitMesh=[&](const MeshDraw &m){
+            ++meshCalls;
             list->IASetVertexBuffers(0,1,&m.vertices);
             if(m.combiner && m.transform.color.w>1)
                 list->SetGraphicsRoot32BitConstants(0,8,m.optics,offsetof(Frame,bodies)/4+20);
@@ -1239,8 +1246,11 @@ struct GPU
             }
             list->SetPipelineState(cascade >= 4 ? vehicleMesh.Get() : cascade ? shadowMesh.Get() : meshPSO.Get());
             for (auto &m : meshes)
-                if (!m.glass && !(auxiliary && m.transform.x.w > 0) && (!cascade || m.focused == (cascade >= 4)))
+                if (!m.glass && !(auxiliary && m.transform.x.w > 0) && (!cascade || (m.castsShadow && m.focused == (cascade >= 4))))
+                {
+                    if(cascade)++shadowCalls;
                     submitMesh(m);
+                }
             list->SetPipelineState(cascade >= 4 ? vehiclePart.Get() : cascade ? shadowPart.Get() : part.Get());
             for (size_t i = 0; i < parts.size(); ++i)
             {

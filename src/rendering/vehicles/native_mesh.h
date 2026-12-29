@@ -134,6 +134,10 @@ struct Baker
     array<float, 4> material(ufbx_material *m, fs::path file,int meshIndex)
     {
         if(assets.companionORM && string_view(m->name.data)=="ShipTrafficPlot")return {0,0,0,-46};
+        if(assets.companionORM && string_view(m->name.data)=="FlagPlot")return {0,0,0,-51};
+        if(assets.companionORM && string_view(m->name.data)=="IslandOps")return {0,0,0,-48};
+        if(assets.companionORM && string_view(m->name.data)=="DeckBoard")return {0,0,0,-49};
+        if(assets.companionORM && string_view(m->name.data)=="HangarBoard")return {0,0,0,-50};
         if(assets.companionORM && string_view(m->name.data)=="ShipNavDisplay")return {0,0,0,-47};
         if(auto it=assets.cruiserPanels.find(m->name.data);it!=assets.cruiserPanels.end())
             return {0,0,0,float(-40-it->second)};

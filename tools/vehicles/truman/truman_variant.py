@@ -317,8 +317,6 @@ from truman_layout import doors,sill,rails,gates,rows
 for y,xs in rows:
     for x in xs:
         spot(xyz(x,y,2.245),3.75,2.15,Bake='Island')
-for i in range(9):
-    spot(xyz(1.78,-10.77 if i%2 else -6.17,2.17-15.169*(8-i)/8),3.65,2.5,Bake='Island')
 spot(xyz(-.9,-6.16,-13.09),3,2.1,Bake='Island')
 for y,x in [(55,-16),(-6.55,-16),(-108.7,-16),(-117,19)]:
     for dy in [-10,0,10]:spot((y+dy,x,20.15),16,155,Bake='Hangar')
@@ -357,16 +355,12 @@ wall(9.61,-5.78,1.2,2.65,.06,2.4)
 wall(.21,.33,.62,1.2,.77,1.24)
 
 for x in (3.5,7.3):wall(x,.36,.77,.69,.68,1.54)
-wall(1.76,-11.48,-6.4,3.04,.135,17.6)
-wall(1.76,-5.4,-7.59,3.04,.135,15.17)
-wall(.31,-9.21,-6.4,.13,4.54,17.6)
-wall(.31,-6.165,-5.3,.13,1.53,15.4)
-wall(3.21,-8.44,-6.4,.13,6.08,17.6)
 for x,y,w,d in [(-.84,-6.93,2.4,.10),(-.84,-4.88,2.4,.10),(.30,-5.14,.13,.52),(-1.93,-6.52,.14,.81),(-2.2,-7.935,.57,1.39)]:
     wall(x,y,-14.05,w,d,2.24)
-wall(1.76,-8.49,-6.4,.06,3.12,17.6)
-wall(1.07,-6.94,1.,1.36,.06,2)
-wall(2.45,-6.94,-14.17,1.36,.06,2)
+for i,label in enumerate(['HANGAR CONTROL','HANGAR PASSAGE','FLIGHT DECK CONTROL','COMMUNICATIONS','AIR OPERATIONS','WEATHER OFFICE','FLAG BRIDGE','NAVIGATION BRIDGE','PRIMARY FLIGHT CONTROL','SIGNAL WATCH']):
+    sign('level'+str(i),[('%02d   /   '%i if i>=3 else 'CVN 75   /   ')+label,'USS HARRY S. TRUMAN'],['#17404a','#944129','#875119'][i%3],ivory,(1024,320))
+from truman_directory import pack_directory
+pack_directory(out)
 for edge,stations in [(17.65,[-137,-80,-49,-30,18,29,83]),(-20.68,[-90,-60,-28,0,32,57,86])]:
     for station in stations:
         ET.SubElement(walls,'Box',Forward=str(station),Port=str(-edge+math.copysign(.6,edge)),Up='11.4',

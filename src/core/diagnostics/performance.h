@@ -14,7 +14,7 @@ inline double mib(UINT64 n) { return double(n)/1048576.; }
 struct Trace {
     static constexpr UINT queries=11;
     std::filesystem::path dir;
-    std::ofstream memory,passes,frames,uploads,system;
+    std::ofstream memory,passes,frames,uploads,system,ships;
     Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;
     Time start=Clock::now(), last=start, frameStart{}, updateEnd{}, streamEnd{}, renderStart{};
     unsigned long long frame=0;
@@ -35,6 +35,8 @@ struct Trace {
             s<<std::fixed<<std::setprecision(5);
         };
         open(system,"system.txt");open(memory,"memory.csv");open(uploads,"uploads.csv");
+        open(ships,"ships.csv");
+        ships<<"frame,tier,forward,port,up,ship_batches,ship_triangles,shadow_batches,shadow_triangles,portal_rejects,detail_rejects,visible_count,visible_cells\n";
         open(passes,"passes.csv");open(frames,"frames.csv");
         std::cerr<<"Performance log: "<<std::filesystem::absolute(dir)<<std::endl;
         MEMORYSTATUSEX ram{sizeof(ram)};

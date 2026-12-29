@@ -201,6 +201,8 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
     {
         for(auto &node:root.child("ShipDetail").child("Nodes").children)
             assets.animated.emplace(assets.exterior,node.attr("Name"));
+        for(auto &entry:root.child("ShipDetail").child("Visibility").children)
+            if(entry.tag=="Group")assets.animated.emplace(assets.exterior,entry.attr("Name"));
         auto &handler = root.child("SurfaceHandler");
         for (auto &f : handler.child("Surfaces").children)
             assets.animated.emplace(assets.exterior, f.attr("SubmeshNodeName"));

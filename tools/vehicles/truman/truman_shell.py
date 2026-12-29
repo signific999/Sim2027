@@ -199,16 +199,14 @@ def refit():
     from mathutils.geometry import tessellate_polygon
     for tri in tessellate_polygon([list(map(V,path))]):
         face(room,'linen',[path[j] for j in tri])
-    for x1,x2 in [(-1.74,1.02),(2.5,10.9)]:
+    for x1,x2 in [(-1.74,1.02),(2.5,6.37)]:
         box(room,'enamel',((x1+x2)/2,-5.27,1.2),(x2-x1,.12,2.4))
         box(room,'trim',((x1+x2)/2,-5.19,.08),(x2-x1,.05,.16))
     box(room,'enamel',(-1.74,-3.69,1.2),(.07,3.15,2.4))
-    box(room,'enamel',(10.87,-3.81,1.2),(.07,2.94,2.4))
-    box(room,'enamel',(9.9,-2.40,1.2),(2,.06,2.4))
     for x in [1.02,2.5]:box(room,'frame',(x,-5.27,1.1),(.1,.28,2.2))
     box(room,'frame',(1.76,-5.27,2.26),(1.58,.28,.28))
     panel(room,'stairs',1.76,-5.12,2.26,.72,.24,1)
-    for x in [-1.66,.92,2.62,3.6,4.68,5.76,6.84,7.92,9,10.08]:
+    for x in [-1.66,.92,2.62,3.6,4.68,5.76]:
         box(room,'steel',(x,-5.193,1.16),(.025,.025,2.28))
     for y,xs in rows:
         l,r=(-1.69,10.81) if y<-2.4 else ((-4.18,9.31) if y<-1 or y>2.5 else (-5.12,9.31))
