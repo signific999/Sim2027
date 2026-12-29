@@ -3,7 +3,7 @@ from pathlib import Path
 from html import escape
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
-release=repo+'-Content/releases/tag/aircraft-001'
+release=repo+'-Content/releases/tag/hawaii-001'
 # Slug, category, title, type, description, second paragraph, field exercise, screenshots
 fleet=[
 ('f14b','Air','F-14B Tomcat','Variable-sweep fighter',
@@ -61,10 +61,10 @@ fleet=[
 'The hull samples the water across a grid of buoyancy points. Waves lift the bow and stern at different times, and a change of heading alters how the carrier rolls in the swell.',
 'Choose the standard Truman scenario with Hawaii and the F-14B installed. Watch the wake and deck edge against the horizon as the ship moves.',
 'ship:Under way|deck:Landing area|island:Carrier island|hangar:Hangar deck'),
-('truman-bridge','Sea','Truman Bridge','Aircraft carrier · TrumanVR',
+('truman-bridge','Sea','Truman Bridge','Aircraft carrier · Truman',
 'Move from the flight deck to the helm. This carrier configuration opens up the bridge for both desktop and headset users.',
 'Look through the forward windows past the instruments to the deck. The night view makes the contrast between illuminated controls and the dark sea particularly clear.',
-'Select TrumanVR with Hawaii and the F-14B installed. Compare the heading readout with the line of the deck and the horizon outside.',
+'Choose MauiCarrier with Hawaii, Truman and the F-14B installed. Compare the heading readout with the line of the deck and the horizon outside.',
 'helm:Helm station|rain:Forward windows|night-watch:Night watch|island:Bridge exterior'),
 ('raceta','Space','Raceta','Hover and orbital spacecraft',
 'Raceta can lift vertically, translate sideways and transition to forward flight. Try the same short hop on Earth, the Moon and Mars.',
@@ -122,9 +122,9 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/aircraft-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
+<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/hawaii-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
 <main>{content}</main>
-<footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose aircraft, Truman, Demo Vehicles and tools during setup.</div>
+<footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose Hawaii, aircraft, Truman and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>
 <dialog aria-label="Screenshot viewer"><button id="close" aria-label="Close viewer">×</button><img alt=""><div class="tools"><button id="prev" aria-label="Previous image">←</button><div aria-live="polite"><strong></strong><p></p></div><button id="next" aria-label="Next image">→</button></div></dialog>
 </body></html>"""
@@ -155,8 +155,8 @@ page('index.html','Overview',f"""
 <p>Explore the detailed simulator models and variants. Each guide includes simulator features, several camera views and a short exercise.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
 <section id="content"><small>Content and tools</small><h2>What comes with RC2?</h2>
-<p>Earth Starter pairs the Trainer with Utah scenery and global elevation data. Choose Marine / USS Harry S. Truman in setup and start TrumanPacific to command the carrier. Demo Vehicles groups Trainer and six optional samples. Choose F-14B, F-15D, F-16, P-51 or R44 individually. Select both F-14B and Truman for the TomcatPacific catapult start. Other detailed vehicles and regions are still in preparation. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
-<p>Download the unsigned Windows installer and allow 11 GiB free. Choose Install / verify, then open Run-Sim2027.cmd. Select the tools pack to run FlightLab experiments with these five aircraft.</p>
+<p>Earth Starter pairs the Trainer with Utah scenery and global elevation data. Choose Marine / USS Harry S. Truman in setup and start TrumanPacific to command the carrier. Demo Vehicles groups Trainer and six optional samples. Choose F-14B, F-15D, F-16, P-51 or R44 individually. Select both F-14B and Truman for the TomcatPacific catapult start. Select Scenery / Hawaii together with Truman and the F-14B for four carrier scenarios off Oahu and Maui. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
+<p>Download the unsigned Windows installer and allow 14 GiB free for a full installation. Choose Install / verify, then open Run-Sim2027.cmd. Select the tools pack to run FlightLab experiments with these five aircraft.</p>
 <a class="textlink" href="{release}">Read the release notes ↗</a></section></div>""",'Overview')
 page('gallery.html','Gallery',f"""
 <div class="wrap"><section><small>{len(gallery)} simulator captures</small><h1>Screenshot gallery</h1>
