@@ -97,7 +97,7 @@ gallery=[
 ('plumes','Space','Plumes of Enceladus','Jets of ice rise against the dark sky with Saturn on the horizon.'),
 ('ship','Water','Wake off Oʻahu','Sunlight catches the disturbed water behind the Truman.'),
 ('flyby','Flight','A pass overhead','The Mustang crosses the sunlit sky above the mountains.'),
-('valley','Atmosphere','Salt Lake after dark','A grid of streetlights follows the valley between the ridges.'),
+('valley','Atmosphere','Salt Lake after dark','Lit windows rise above the streetlights of downtown Salt Lake City.'),
 ('kestrel-mars','Space','Into the channel','Shadows trace the six wheels of the Kestrel on the channel floor.'),
 ('oahu','Water','Reef runway','The runway at Honolulu stretches away from the shoreline.'),
 ('cloud-day','Atmosphere','Under the cloud base','Cloud shadows interrupt the bright ground beyond the runway.'),
@@ -107,7 +107,7 @@ gallery=[
 ('titan','Space','Amber horizon','The haze over Titan softens the outlines of the distant hills.'),
 ('dusk','Atmosphere','Last light','The underside of the clouds warms as the runway falls into shadow.'),
 ('falcon-seat','Flight','Over the ridge','The flight display sits between the pilot and the approaching mountains.'),
-('earth','Space','The whole Earth','The atmosphere traces a thin blue edge around the planet.')]
+('earth','Space','The whole Earth','Clouds sweep across sunlit Africa as city lights trace India after dark. The Moon hangs to the right.')]
 def image(key,alt):
     assert (root/'views'/(key+'.webp')).is_file()
     return f'<img loading="lazy" src="views/{key}.webp" alt="{escape(alt)}">'
