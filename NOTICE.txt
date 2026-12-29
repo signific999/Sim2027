@@ -1,0 +1,84 @@
+Sim2027 local prototype
+Contains modified Copernicus Sentinel data (2024), Sentinel-2 L2A visual bands,
+24, 27 and 29 August. Earth Search / Element 84 Sentinel COGs on AWS.
+https://earth-search.aws.element84.com/v1/
+USGS 3D Elevation Program, 1/3 arc-second DEM, n41w112 and n41w113.
+https://www.usgs.gov/3d-elevation-program
+NOAA National Centers for Environmental Information (2022). ETOPO 2022
+15 Arc-Second Global Relief Model. NOAA NCEI. https://doi.org/10.25921/fd45-gt74
+Surface data at 15 and 60 arc seconds, rounded and resampled.
+NASA Earth Observatory, Blue Marble Next Generation, August 2004.
+Imagery by Reto Stockli, NASA Earth Observatory. Modified and resampled.
+https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-map/
+USDA National Agriculture Imagery Program (NAIP) Utah, July 7, 2024.
+60 cm tiles m_4011109_sw_12_060_20240707 and m_4011109_se_12_060_20240707,
+retrieved through Microsoft Planetary Computer, resampled and color adjusted.
+https://planetarycomputer.microsoft.com/dataset/naip
+
+NASA Planetary Data System, Geosciences Node
+Lunar Reconnaissance Orbiter, Lunar Orbiter Laser Altimeter, LDEM_16
+https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/cylindrical/img/ldem_16.lbl
+Mars Global Surveyor, Mars Orbiter Laser Altimeter, MEGT90N000EB
+https://pds-geosciences.wustl.edu/mgs/mgs-m-mola-5-megdr-l3-v1/mgsl_300x/meg016/megt90n000eb.lbl
+
+OpenXR Loader, Khronos Group, 1.1.65
+https://github.com/KhronosGroup/OpenXR-SDK-Source
+MIT License
+Copyright 2017-2026 The Khronos Group Inc.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+/*
+    Astronomy Engine for C/C++.
+    https://github.com/cosinekitty/astronomy
+
+    MIT License
+
+    Copyright (c) 2019-2023 Don Cross <cosinekitty@gmail.com>
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+*/
+
+HeliSharp, https://github.com/minsulander/helisharp
+Apache License, Version 2.0. See third_party/helisharp/LICENSE.
+Sim2027 adapts the PCFS HeliSharpLib rotor and inflow equations to C++
+with fixed-size linear algebra, state guards and native integration.
+
+HydroLAKES v1.0, Messager et al. (2016), Nature Communications 7, 13603.
+https://doi.org/10.1038/ncomms13603 | https://www.hydrosheds.org/products/hydrolakes
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+Sim2027 rasterized polygons, adjusted elevations using ETOPO and 3DEP,
+refined Utah shorelines and added local names. Derived depths are estimates.
+
+Clouds: modified NASA Blue Marble MODIS cloud mosaic, NASA Goddard Space Flight Center, Reto Stockli and the MODIS team. NASA EOSDIS GIBS Terra MODIS Cloud Fraction Day, sampled 2023-2024. Sources and processing in Weather.md.

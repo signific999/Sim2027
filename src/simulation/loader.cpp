@@ -1,0 +1,261 @@
+#include "src/vehicles/pcfs.h"
+namespace fleet
+{
+namespace legacy
+{
+#include "src/vehicles/carrier/deck_mesh.inl"
+Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool car, bool collectContacts, bool inspect,
+                      const string &livery, bool physicsOnly)
+{
+    const auto &motors = root.child("Motors").child("Motors").children;
+    const auto &wheels = root.child("Chassis").child("Wheels").children;
+    const auto &meshes = root.child("MeshList").children;
+    const auto &seats = root.child("Interior").child("OperatorPositions").children;
+    if (meshes.empty())
+        throw runtime_error("Empty MeshList");
+    auto &r = *model.native;
+    auto &s = model.spec;
+    Assets assets;
+    assets.inspect = inspect;
+    auto setting=[&](string key,float fallback,float high){
+        string value=root.attr(key);
+        if(value.empty())return fallback;
+        size_t used=0;
+        float x=stof(value,&used);
+        if(used!=value.size() || !(x>=0 && x<=high))throw runtime_error("Invalid "+key);
+        return x;
+    };
+    assets.glassReflection=setting("GlassReflection",1,2);
+    assets.companionORM=root.attr("CompanionORM")=="true";
+    assets.glassRoughness=setting("GlassRoughness",1,4);
+    assets.glassAbsorption=setting("GlassAbsorption",.009f,1);
+    assets.gaugeReflection=setting("GaugeReflection",1,2);
+    auto surfaces=[&](string key,int profile){
+        istringstream list(root.attr(key));
+        for(string node;getline(list,node,';');)
+            if(!node.empty() && !assets.glazing.emplace(node,profile).second)
+                throw runtime_error("Duplicate glass node "+node);
+    };
+    surfaces("OuterGlassNodes",2);
+    surfaces("InnerGlassNodes",3);
+    surfaces("GaugeGlassNodes",4);
+    surfaces("LensGlassNodes",5);
+    surfaces("CoatedLampNodes",6);
+    surfaces("ShellGlassNodes",7);
+    assets.normalFormat = root.attr("NormalMapFormat", "Auto");
+    if (assets.normalFormat != "Auto" && assets.normalFormat != "DirectX" && assets.normalFormat != "OpenGL")
+        throw runtime_error("Expected NormalMapFormat Auto, OpenGL or DirectX");
+    auto local = [&](string name) {
+        auto p = fs::u8path(name);
+        if (name.empty() || p.has_parent_path() || p.has_root_path() || name.find(':') != string::npos)
+            throw runtime_error("Expected local mesh " + name);
+        p.replace_extension(".fbx");
+        p = file.parent_path() / p;
+        if (!fs::is_regular_file(p))
+            throw runtime_error("Missing FBX " + p.string());
+        return p;
+    };
+    // Older exports identify the exterior by its longer viewing range.
+    assets.exterior = meshes.size() > 1 ? 1 : 0;
+    double longest = 0;
+    for (int i = 0; i < int(meshes.size()); i++)
+    {
+        double range = number(meshes[i].attr("ViewRange", "0"), "ViewRange");
+        if (range > longest)
+        {
+            assets.exterior = i;
+            longest = range;
+        }
+    }
+    for (auto &m : meshes)
+    {
+        if (m.attr("Role") == "Exterior" || m.attr("Role") == "Combined")
+            assets.exterior = int(assets.files.size());
+        auto &t = assets.transforms.emplace_back();
+        auto mode = m.child("CoordinateSystem").attr("ScaleMode", "LegacyMeshScale");
+        if (mode != "Meters" && mode != "Explicit" && mode != "LegacyMeshScale")
+            throw runtime_error("Unknown mesh ScaleMode: " + mode);
+        if (mode != "Meters" && !m.attr("MeshScale").empty())
+            t.scale = attr(m, "MeshScale") * (mode == "Explicit" ? 1. : .3048);
+        if (t.scale <= 0)
+            throw runtime_error("Invalid MeshScale");
+        if (!m.child("Offset").children.empty())
+            t.offset = position(m.child("Offset"));
+        auto &rot = m.child("Rotation");
+        auto angle = [&](string axis) { return number(rot.attr(axis, "0"), axis) * rad; };
+        t.rotation = Q::rotation(Z * angle("Z")) * Q::rotation(Y * angle("Y")) * Q::rotation(X * angle("X"));
+        assets.files.push_back(local(m.attr("Filename")));
+        auto &folder = assets.liveryFolders.emplace_back();
+        auto &list = m.child("Liveries");
+        auto &choices = list.child("Liveries").children;
+        if (!choices.empty())
+        {
+            auto findName = [&](const string &name) {
+                return find_if(choices.begin(), choices.end(),
+                               [&](const E &choice) { return !_stricmp(choice.attr("Name").c_str(), name.c_str()); });
+            };
+            auto pick = livery.empty() ? choices.end() : findName(livery);
+            if (pick == choices.end())
+                pick = findName(list.attr("Default"));
+            if (pick == choices.end())
+                pick = choices.begin();
+            auto rel = fs::u8path(pick->child("SourcePath").text);
+            if (rel.empty() || rel.has_root_path() || find(rel.begin(), rel.end(), fs::path("..")) != rel.end())
+                throw runtime_error("Invalid livery folder " + rel.string());
+            auto path = file.parent_path() / rel;
+            if (fs::is_directory(path))
+            {
+                folder = path;
+                clog << "Livery " << pick->attr("Name") << " (" << pick->child("Description").text << ") " << path
+                     << endl;
+            }
+            else
+                cerr << "Missing livery folder " << path << ", using base textures" << endl;
+        }
+    }
+    r.bodyCount = assets.bodyCount = int(meshes.size());
+    r.parent.resize(wheels.size());
+    r.width.resize(wheels.size());
+    r.wheelMesh.clear();
+
+    // Some legacy auxiliary exports retain +Y forward. Use the declared stations
+    // to disambiguate the orientation of canopy and exhaust assemblies only.
+    V nozzleCenter;
+    int nozzleCount = 0;
+    for (auto &m : motors)
+        for (auto &n : m.child("Nozzles").children)
+            if (!n.child("Position").tag.empty())
+            {
+                nozzleCenter = nozzleCenter + position(n.child("Position"));
+                nozzleCount++;
+            }
+    for (int i = 2; i < assets.bodyCount; i++)
+    {
+        if (!meshes[i].child("Rotation").tag.empty())
+            continue;
+        auto name = assets.files[i].stem().wstring();
+        transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
+        if (name.find(L"nozzle") != wstring::npos && nozzleCount)
+            assets.anchors[i] = nozzleCenter * (1. / nozzleCount);
+        if ((name.find(L"windscreen") != wstring::npos || name.find(L"windshield") != wstring::npos) && !seats.empty())
+            assets.anchors[i] = position(seats.front().child("Location"));
+    }
+    int exterior = assets.exterior;
+    for (auto &w : wheels)
+    {
+        auto tire = local(w.attr("MeshFile"));
+        auto it = find(assets.files.begin() + assets.bodyCount, assets.files.end(), tire);
+        r.wheelMesh.push_back(int(it - assets.files.begin()));
+        if (it == assets.files.end())
+            assets.files.push_back(tire);
+        if (!w.attr("ParentObject").empty())
+            assets.animated.emplace(exterior, w.attr("ParentObject"));
+    }
+    for (auto &motor : motors)
+    {
+        auto &t = motor.child("Transmission");
+        if (t.attr("Type") == "PropTransmission")
+            for (auto &n : t.child("VisualNodes").children)
+                assets.animated.emplace(index(num(t, "VisualMeshIndex")), n.text);
+    }
+    for (auto &e : root.child("Controls").child("Sections").children)
+        for (auto &n : e.child("NodeNames").children)
+            assets.animated.emplace(e.child("MeshIndex").text.empty() ? 0 : index(num(e, "MeshIndex")), n.attr("Name"));
+    for (auto &e : root.child("MaterialsAlphaEmissive").children)
+        assets.emissive.insert(e.text.substr(0, e.text.find('=')));
+    if (collectContacts)
+        for (auto &point : root.child("GroundPoints").child("Points").children)
+            if (!point.attr("SubmeshName").empty())
+                assets.contacts[{point.attr("SubmeshName"), vertexIndex(point)}] = {};
+    r.wheelRimsOutward = assets.isCar = car;
+
+    auto &av=root.child("Avionics");
+    for(auto [key,id]:{pair{"RotorFlightScreen",4},pair{"RotorPowerScreen",5}}){
+        auto label=av.attr(key);
+        if(!label.empty())assets.cruiserPanels.emplace(label,id);
+    }
+    if(r.flcs.installed){
+        for(auto &action:av.child("Actions").children)
+            if(action.child("Name").text=="MFD" && action.child("Active").text=="true"){
+                int side=index(num(action,"ID"));
+                if(side>1)throw runtime_error("Invalid MFD ID");
+                for(auto &material:action.child("Materials").children)
+                    assets.cruiserPanels.emplace(material.text,4+side);
+            }
+    }
+    if(model.raceta){
+        for(auto name:{"AirlockDoorLeft","AirlockDoorRight","RearDoor","RearDoorRamp"})
+            assets.animated.emplace(0,name);
+        assets.cruiser=true;
+        for(auto &action:root.child("Avionics").child("Actions").children){
+            if(action.child("Active").text!="true")continue;
+            auto &name=action.child("Name").text;
+            int slot=name=="RacetaMFD"?0:name=="RacetaNavMFD"?1:name=="AirlockController"?2:-1;
+            if(slot<0)continue;
+            for(auto &material:action.child("Materials").children)
+                if(!assets.cruiserPanels.emplace(material.text,slot).second)
+                    throw runtime_error("Duplicate Raceta display material "+material.text);
+        }
+    }else readEquipment(root, r, assets);
+    if (platformSurfaces(root))
+    {
+        for(auto &node:root.child("ShipDetail").child("Nodes").children)
+            assets.animated.emplace(assets.exterior,node.attr("Name"));
+        auto &handler = root.child("SurfaceHandler");
+        for (auto &f : handler.child("Surfaces").children)
+            assets.animated.emplace(assets.exterior, f.attr("SubmeshNodeName"));
+        for (auto &g : handler.child("Groups").children)
+            assets.animated.emplace(assets.exterior, g.child("SubmeshNodeName").text);
+    }
+    if (physicsOnly)
+    {
+        Baker geometry{r, assets};
+        for (int i = 0; i < assets.bodyCount; i++)
+            geometry.mesh(i, assets.files[i], true);
+    }
+    else
+        prepare(r, assets);
+    loadDeck(root, r, assets);
+    for (auto &b : r.batches)
+        b.range =
+            b.mesh >= r.bodyCount ? 200 : .3048 * number(meshes.at(b.mesh).attr("ViewRange", "10000"), "ViewRange");
+    for (size_t i = 0; i < wheels.size(); i++)
+    {
+        auto &w = wheels[i];
+        bool fixed = w.attr("ParentObject").empty();
+        if (!fixed && !assets.ids.count({exterior, w.attr("ParentObject")}))
+            throw runtime_error("Missing wheel parent " + w.attr("ParentObject"));
+        r.parent[i] = fixed ? -1 : assets.ids.at({exterior, w.attr("ParentObject")});
+        r.width[i] = attr(w, "Width") * .0254;
+        auto &wheel = s.wheels.emplace_back();
+        wheel.axleOffset = -number(w.attr("Offset", "0"), "Offset") * .3048;
+        wheel.mount =
+            (fixed ? V{} : r.nodes.at(r.parent[i]).pivot) + position(w.child("Position")) + Y * wheel.axleOffset;
+        if (car)
+        {
+            wheel.maxBrake = num(w, "BrakeMainMax");
+            wheel.rolling = num(w, "RollingResistance");
+        }
+        wheel.radius = attr(w, "Radius") * .0254;
+        const auto &rotation = w.child("Alignment");
+        auto degrees = [&](string axis) { return number(rotation.attr(axis, "0"), axis) * rad; };
+        wheel.alignment = Q::rotation(Z * degrees("Z")) * Q::rotation(Y * degrees("Y")) * Q::rotation(X * degrees("X"));
+        wheel.steers = w.attr("Steer") == "true";
+        wheel.coordinated=!w.attr("SteerRatio").empty();
+        if(wheel.coordinated){
+            wheel.axleRatio=attr(w,"SteerRatio");
+            if(abs(wheel.axleRatio)>1)throw runtime_error("Invalid wheel steering ratio");
+        }
+        wheel.driven = w.attr("Drive") == "true";
+        wheel.corneringSlope=number(w.attr("CorneringSlope","7"),"CorneringSlope");
+        if (wheel.corneringSlope<=0) throw runtime_error("Invalid tire cornering slope");
+        wheel.spring = num(w, "SuspensionStiffness");
+        wheel.damper = num(w, "SuspensionDamping");
+        if (min(wheel.radius, r.width[i]) <= 0)
+            throw runtime_error("Invalid wheel dimensions");
+    }
+    s.bodyRadius = max(.1, assets.radius);
+    return assets;
+}
+} // namespace legacy
+} // namespace fleet

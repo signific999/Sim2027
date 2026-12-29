@@ -1,0 +1,1622 @@
+#include "src/core/display_units.h"
+#include "src/core/diagnostics/live_telemetry.h"
+#include "src/vehicles/drive.h"
+#include "src/world/planetary/planet_site.h"
+#include "src/world/scene.h"
+#include "src/input/water_controls.h"
+#include "src/rendering/vehicles/vehicle_viewport.h"
+#include <dwmapi.h>
+#include <functional>
+#pragma comment(lib, "dwmapi.lib")
+#include <shellapi.h>
+#include <windowsx.h>
+namespace editor
+{
+using dyn::V;
+using Clock = chrono::steady_clock;
+struct Chart
+{
+    V up, east, north;
+    Chart(double lon, double lat)
+    {
+        double a = lon * rad, b = lat * rad;
+        up = {cos(a) * cos(b), sin(a) * cos(b), sin(b)};
+        east = {-sin(a), cos(a), 0};
+        north = up.cross(east);
+    }
+};
+double longitude(V p)
+{
+    return atan2(p.y, p.x) / rad;
+}
+double latitude(V p)
+{
+    return atan2(p.z, hypot(p.x, p.y)) / rad;
+}
+struct Ray
+{
+    V origin, dir;
+};
+struct View
+{
+    Camera c;
+    bool map = false, fly = false;
+    double span = 1000, zoom = 0;
+    POINT cursor{}, last{};
+    int drag = 0;
+    optional<V> anchor, focus;
+    double radius()
+    {
+        return bodyRadius(c.planet);
+    }
+    V eye()
+    {
+        return Chart(c.lon, c.lat).up * (radius() + c.alt);
+    }
+    void position(V p)
+    {
+        c.lon = longitude(p);
+        c.lat = latitude(p);
+        c.alt = p.length() - radius();
+    }
+    Ray ray(double x, double y)
+    {
+        Chart b(c.lon, c.lat);
+        V right = b.east * cos(c.yaw) - b.north * sin(c.yaw);
+        V ahead = b.east * sin(c.yaw) + b.north * cos(c.yaw);
+        if (map)
+            return {eye() + (right * x + ahead * y) * span, b.up * (-1)};
+        V up = b.up * cos(c.pitch) - ahead * sin(c.pitch);
+        V forward = ahead * cos(c.pitch) + b.up * sin(c.pitch);
+        return {eye(), (forward + (right * x + up * y) * .62).unit()};
+    }
+    static double hit(Ray r, double radius)
+    {
+        double along = -r.origin.dot(r.dir);
+        double disc = radius * radius - r.origin.cross(r.dir).dot(r.origin.cross(r.dir));
+        return disc < 0 ? -1 : along - sqrt(disc);
+    }
+    optional<V> pick(World &w, double x, double y, double offset = 0)
+    {
+        Ray r = ray(x, y);
+        // March from the highest possible terrain shell, then bisect the first crossing.
+        double start = max(0., hit(r, radius() + 30000));
+        double end = -r.origin.dot(r.dir);
+        if (end <= 0 || hit(r, radius() + 30000) < 0 && r.origin.length() > radius() + 30000)
+            return {};
+        int steps = 0;
+        double prev = start;
+        auto gap = [&](double t) {
+            V p = r.origin + r.dir * t;
+            return p.length() - radius() - w.surfaceAt(longitude(p), latitude(p), c.alt) - offset;
+        };
+        for (double t = start; t < end;)
+        {
+            double h = gap(t);
+            if (h <= 0)
+            {
+                for (int i = 0; i < 28; i++)
+                {
+                    double m = (prev + t) * .5;
+                    if (gap(m) > 0)
+                        prev = m;
+                    else
+                        t = m;
+                }
+                return r.origin + r.dir * t;
+            }
+            prev = t;
+            t += max(.05, h * .65);
+
+            if (t == prev)
+                break;
+            if (++steps > 512)
+                break;
+        }
+        return {};
+    }
+    // Rotate the camera's local frame so the same surface point stays under the pointer.
+    void lock(V target, double x, double y)
+    {
+        Ray r = ray(x, y);
+        double t = hit(r, target.length());
+        if (t < 0)
+            return;
+        alignPivot(r.origin + r.dir * t, target);
+    }
+    void alignPivot(V point, V target)
+    {
+        V a = point.unit(), b = target.unit();
+        V axis = a.cross(b);
+        auto q = dyn::Q::rotation(axis.unit() * atan2(axis.length(), a.dot(b)));
+        Chart old(c.lon, c.lat);
+        V north = q.rotate(old.north);
+        position(q.rotate(eye()));
+        Chart now(c.lon, c.lat);
+        c.yaw += atan2(north.dot(now.east), north.dot(now.north));
+    }
+    void toggle(World &w)
+    {
+        zoom = 0;
+        fly = false;
+        if (!map)
+        {
+            auto p = pick(w, 0, 0);
+            if (!p)
+                p = Chart(c.lon, c.lat).up * (radius() + w.ground(c.lon, c.lat));
+            span = clamp((eye() - *p).length() * .62, .1, 3 * radius());
+            position(p->unit() * (p->length() + span / .62));
+            oldYaw = c.yaw;
+            oldPitch = c.pitch;
+            c.pitch = -90 * rad;
+            c.yaw = 0;
+            map = true;
+        }
+        else
+        {
+            auto p = pick(w, 0, 0);
+            map = false;
+            c.yaw = oldYaw;
+            c.pitch = oldPitch;
+            if (p)
+                orbit(*p, span / .62);
+        }
+    }
+    double oldYaw = 0, oldPitch = -.7;
+    // Rotate the camera and its entire sight line together. Keep the pivot's
+    // screen coordinates and range even when it is away from the view centre.
+    void orbitDrag(World &w, V target, double dx, double dy)
+    {
+        if (dx == 0 && dy == 0)
+            return;
+        Chart b(c.lon, c.lat);
+        V right = b.east * cos(c.yaw) - b.north * sin(c.yaw);
+        double pitch = clamp(c.pitch - dy, -90 * rad, 90 * rad);
+        V offset = dyn::Q::rotation(right * (pitch - c.pitch)).rotate(target - eye());
+        offset = dyn::Q::rotation(b.up * (-dx)).rotate(offset);
+        V tangent = offset - b.up * offset.dot(b.up);
+        double r2 = target.dot(target) - tangent.dot(tangent);
+        if (r2 <= 0)
+            return;
+        double height = sqrt(r2) - offset.dot(b.up) - radius();
+        Camera before = c;
+        c.alt = height;
+        c.yaw += dx;
+        c.pitch = pitch;
+        alignPivot(eye() + offset, target);
+        if (c.alt < w.surfaceAt(c.lon, c.lat, c.alt) + c.clearance)
+            c = before;
+    }
+    void orbit(V p, double distance)
+    {
+        Chart b(longitude(p), latitude(p));
+        V ahead = b.north * cos(c.yaw) + b.east * sin(c.yaw);
+        V at = p - (ahead * cos(c.pitch) + b.up * sin(c.pitch)) * distance;
+        position(at);
+        V d = (p - at).unit();
+        Chart local(c.lon, c.lat);
+        c.pitch = asin(clamp(d.dot(local.up), -1., 1.));
+        if (abs(cos(c.pitch)) > 1e-7)
+            c.yaw = atan2(d.dot(local.east), d.dot(local.north));
+    }
+    void wheel(World &w, double x, double y, double factor)
+    {
+        auto p = pick(w, x, y);
+        if (!p)
+        {
+            p = pick(w, 0, 0);
+            x = y = 0;
+        }
+        if (map)
+        {
+            span = clamp(span * factor, .1, 3 * radius());
+            c.alt = w.ground(c.lon, c.lat) + span / .62;
+        }
+        else if (p)
+        {
+            V d = eye() - *p;
+            position(*p + d.unit() * clamp(d.length() * factor, .2, 8 * radius()));
+        }
+        else
+            c.alt = w.ground(c.lon, c.lat) + max(.2, (c.alt - w.ground(c.lon, c.lat)) * factor);
+        c.alt = max(c.alt, w.ground(c.lon, c.lat) + .15);
+        if (p)
+            lock(*p, x, y);
+    }
+} v;
+
+unique_ptr<World> world;
+unique_ptr<GPU> gpu;
+unique_ptr<fleet::PlanetSite> site;
+int pending = 0;
+bool running = true;
+struct Bookmark
+{
+    View view;
+    string id;
+};
+Bookmark history[worldCount];
+bool showEntries = false, localClock = false;
+void remember()
+{
+    if (world)
+        history[int(v.c.planet)] = {v, places[v.c.homeIndex].id};
+}
+// The optional preview overrides belong to the editor session only.
+bool previewFog=false,previewClouds=false;
+Launch environment;
+bool regionsDirty=true;
+sea::Weather scenarioWater;
+
+void updateEnvironment(Launch next,bool manual=false)
+{
+    next.weather.validate();
+    next.weather.validateAir();
+    for(auto &r:next.weather.regions) if(r.mode)r.check();
+    auto previous=sea::weather;
+    if(!manual){
+        sea::Controls controls;
+        auto sky=next.weather;
+        sky.windKts=-1;
+        controls.start(next.ignoreScenarioWeather ? "" : next.scenario,sky);
+        scenarioWater=sea::weather;
+    }
+    windField={next.weather.windMode,next.weather.seed};
+    sea::weather=scenarioWater;
+    if(next.weather.windKts>=0){
+        sea::weather.wind=next.weather.windKts;
+        sea::weather.east=float(sin(rad*next.weather.windFrom));
+        sea::weather.north=float(cos(rad*next.weather.windFrom));
+    }
+    gpu->windChanged(previous);
+    environment=move(next);
+    regionsDirty=true;
+}
+
+int previewDensity=-1, simulatorDensity=2;
+GPU::BuildingDetail previewDetail=GPU::BuildingDetail::Automatic;
+HMENU densityMenu=nullptr, detailMenu=nullptr;
+void applyBuildingPreview()
+{
+    gpu->density[1]=previewDensity<0 ? simulatorDensity : previewDensity;
+    gpu->buildingDetail=previewDetail;
+}
+void readSimulatorDensity()
+{
+    Launch settings;
+    settings.loadDensity();
+    simulatorDensity=settings.density[1];
+}
+const char *prefs = "build/world-editor-session.txt";
+void saveSession(HWND frame)
+{
+    remember();
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    if (!GetWindowPlacement(frame, &wp)) return;
+    auto a = wp.rcNormalPosition;
+    string tmp = string(prefs) + ".tmp";
+    ofstream out(tmp);
+    out.precision(17);
+    out << "WE1 " << int(v.c.planet) << ' ' << a.left << ' ' << a.top << ' ' << a.right << ' ' << a.bottom
+        << ' ' << (wp.showCmd == SW_SHOWMAXIMIZED || (wp.flags & WPF_RESTORETOMAXIMIZED))
+        << ' ' << showEntries << ' ' << localClock << '\n';
+    out << "Buildings " << previewDensity << ' ' << int(previewDetail) << '\n';
+    for (auto &b : history)
+    {
+        if (b.id.empty()) continue;
+        auto &p = b.view;
+        auto &c = p.c;
+        out << int(c.planet) << ' ' << b.id << ' ' << c.lon << ' ' << c.lat << ' ' << c.alt << ' '
+            << c.yaw << ' ' << c.pitch << ' ' << c.hour << ' ' << p.map << ' ' << p.span << ' '
+            << p.oldYaw << ' ' << p.oldPitch << ' ' << p.fly << '\n';
+    }
+    out.close();
+    if (!out || !MoveFileExA(tmp.c_str(), prefs, MOVEFILE_REPLACE_EXISTING))
+        MessageBox(frame, "Could not save WorldEditor session.", "WorldEditor", MB_ICONWARNING);
+}
+int loadSession(HWND frame)
+{
+    ifstream in(prefs);
+    string version, line;
+    RECT a{};
+    int active;
+    bool maximized, entriesOn, local;
+    if (!(in >> version >> active >> a.left >> a.top >> a.right >> a.bottom >> maximized >> entriesOn >> local)
+        || version != "WE1" || active < 0 || active >= worldCount) return -1;
+    showEntries = entriesOn;
+    localClock = local;
+    if (frame && double(a.right)-a.left >= 300 && double(a.bottom)-a.top >= 200 &&
+        double(a.right)-a.left < 32768 && double(a.bottom)-a.top < 32768 && MonitorFromRect(&a, MONITOR_DEFAULTTONULL))
+    {
+        WINDOWPLACEMENT wp{sizeof(wp)};
+        wp.rcNormalPosition = a;
+        wp.showCmd = maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        SetWindowPlacement(frame, &wp);
+    }
+    previewDensity=-1;
+    previewDetail=GPU::BuildingDetail::Automatic;
+    while (getline(in, line))
+    {
+        if(line.starts_with("Buildings ")){
+            int density,detail;
+            istringstream values(line.substr(10));
+            if(values>>density>>detail && density>=-1 && density<=3 && detail>=0 && detail<=2){
+                previewDensity=density;
+                previewDetail=GPU::BuildingDetail(detail);
+            }
+            continue;
+        }
+        istringstream row(line);
+        int i;
+        Bookmark b;
+        auto &p = b.view;
+        auto &c = p.c;
+        if (!(row >> i >> b.id >> c.lon >> c.lat >> c.alt >> c.yaw >> c.pitch >> c.hour >>
+              p.map >> p.span >> p.oldYaw >> p.oldPitch >> p.fly) || i < 0 || i >= worldCount ||
+            !(abs(c.lon)<=180 && abs(c.lat)<=90 && c.alt>=-50000 && c.alt<=1e10 &&
+              abs(c.pitch)<=1.571 && abs(c.hour)<1e8 && p.span>=.1 && p.span<=2e7 &&
+              abs(c.yaw)<1e9 && abs(p.oldYaw)<1e9 && abs(p.oldPitch)<=1.571)) continue;
+        c.planet = Body(i);
+        history[i] = b;
+    }
+    return active;
+}
+void go(int id, bool resume = false)
+{
+    auto &p = places[id];
+    if (world && world->body != p.body) remember();
+    auto &b = history[int(p.body)];
+    resume = resume && !b.id.empty();
+    if (resume)
+        for (int j = 0; j < int(places.size()); ++j)
+            if (places[j].body == p.body && places[j].id == b.id) id = j;
+    if (!world || world->body != p.body || outerWorld(p.body))
+    {
+        world = make_unique<World>(p.body);
+        site = make_unique<fleet::PlanetSite>();
+        bool cached=resume&&!outerWorld(p.body);
+        world->init(*gpu,cached?b.view.c.lon:places[id].lon,cached?b.view.c.lat:places[id].lat,!orbitEntry(places[id]));
+    }
+    double hour = world && p.body != v.c.planet && !b.id.empty() ? b.view.c.hour : v.c.hour;
+    v = View{};
+    v.c.enter(id, *world, hour);
+    if (resume)
+    {
+        auto &s = b.view;
+        v.c.lon = s.c.lon;
+        v.c.lat = s.c.lat;
+        v.c.alt = s.c.alt;
+        v.c.yaw = s.c.yaw;
+        v.c.pitch = s.c.pitch;
+        v.c.hour = v.c.startHour = s.c.hour;
+        v.map = s.map;
+        v.span = s.span;
+        v.oldYaw = s.oldYaw;
+        v.oldPitch = s.oldPitch;
+        v.fly = s.fly && !v.map;
+    }
+    v.c.clearance = .12;
+    pending = -1;
+}
+void home()
+{
+    if(world&&world->native&&world->native->surface){
+        for(int i=0;i<int(places.size());++i)
+            if(places[i].body==v.c.planet&&orbitEntry(places[i])){go(i);return;}
+    }
+    v.fly = false;
+    v.map = false;
+    v.c.pitch = -90 * rad;
+    v.c.yaw = 0;
+    v.c.alt = v.radius() * 1.2;
+    if(outerWorld(v.c.planet))v.c.pitch=0;
+    v.zoom = 0;
+    v.focus.reset();
+}
+void switchWorld(int i)
+{
+    if (world && int(v.c.planet) == i) return;
+    if(i>=3){go(firstWorldEntry(i),true);return;}
+    go(placeIndex(i == 0 ? "slc" : i == 1 ? "tycho" : "olympus"), true);
+    if (history[i].id.empty()) home();
+}
+#include "live_view.inl"
+void toggleFlight()
+{
+    live::follow = -1;
+    if (v.map) v.toggle(*world);
+    v.fly = !v.fly;
+    v.zoom = 0;
+}
+template<class Held>
+void moveFlight(double dt, Held held)
+{
+    auto &c = v.c;
+    Chart b(c.lon,c.lat);
+    V right = b.east*cos(c.yaw) - b.north*sin(c.yaw);
+    V d = v.ray(0,0).dir*(held('W')-held('S')) + right*(held('D')-held('A')) + b.up*(held('E')-held('Q'));
+    if (d.length() > .0001)
+        v.position(v.eye()+d.unit()*(dt*(held(VK_SHIFT)?15.:held('Z')?.2:1.8)));
+}
+void flyStep(HWND h, double dt)
+{
+    if (!v.fly || v.map || GetFocus()!=h || GetKeyState(VK_CONTROL)<0 || live::follow>=0) return;
+    moveFlight(dt, [](int key) { return int(GetAsyncKeyState(key)<0); });
+}
+bool orbitalViewport()
+{
+    // Above the final siteGround blend (26 km), with room for relief.
+    return world->native && world->native->surface && v.c.alt>40000 &&
+           v.c.alt-world->ground(v.c.lon,v.c.lat)>30000;
+}
+void streamViewport(bool allowOverview=true)
+{
+    auto &c=v.c;
+    if(allowOverview && orbitalViewport())return;
+    // A surface session can cross into another reconstruction without
+    // selecting its entry. Switch before the site reaches the local rings.
+    if(c.planet==Body::Titan && world->native && world->native->surface){
+        auto &a=*world->native;
+        int slot=siteNumber(c.planet,c.lat);
+        if(slot!=a.site){
+            auto spec=findSite(c.planet,slot);
+            roaming::Chart origin{spec->longitude,spec->latitude,v.radius()};
+            auto [x,z]=origin.xy(c.lon,c.lat);
+            if(max(abs(x),abs(z))<35000){
+                a.site=slot;
+                a.land(*gpu);
+                a.seekDay=false;
+            }
+        }
+    }
+    bool overview=allowOverview && world->native && world->native->surface &&
+                  c.alt-world->ground(c.lon,c.lat)>1800;
+    world->stream(*gpu,c.lon,c.lat,c.alt,overview);
+}
+Frame viewportFrame(float aspect)
+{
+    Frame f=v.c.frame(*world,aspect,0,false,!v.fly||v.map,orbitalViewport());
+    const bool earth=v.c.planet==Body::Earth;
+    const bool titan=v.c.planet==Body::Titan;
+    const bool supported=earth||titan||v.c.planet==Body::Mars;
+    bool fog=previewFog&&!v.map,cloud=previewClouds&&!v.map;
+    gpu->editorClearAir=supported&&!fog;
+    gpu->editorCloudLayer=cloud&&!earth&&supported;
+    auto &a=environment;
+    gpu->clouds=earth&&cloud?a.clouds:0;
+    gpu->planetaryWeather=earth;
+    gpu->weather=a.weather;
+    auto &site=places[v.c.homeIndex];
+    if(gpu->weatherLon!=site.lon || gpu->weatherLat!=site.lat)regionsDirty=true;
+    gpu->weatherLon=site.lon;
+    gpu->weatherLat=site.lat;
+    gpu->cloudBase=a.cloudBase; gpu->cloudTop=a.cloudTop;
+    gpu->cloudCover=a.cloudCover; gpu->cloudDensity=a.cloudDensity;
+    gpu->cloudEast=a.cloudEast; gpu->cloudNorth=a.cloudNorth;
+    gpu->seaState=world->seaState=a.seaState;
+    gpu->whitecaps=a.whitecaps;
+    if(earth && regionsDirty){
+        world->uploadRegions(*gpu);
+        regionsDirty=false;
+    }
+    if(!earth || !fog)gpu->weather.presetAir(0);
+    gpu->weatherEpoch=v.c.hour;
+    if(titan&&f.solar[17].w==43)f.solar[13].w=fog?0.f:-1.f;
+    return f;
+}
+void verifyCopernicusFlight()
+{
+    auto saved = v;
+    v.c.lon = world->siteLon();
+    v.c.lat = world->siteLat();
+    v.c.alt = -3493.2;
+    v.c.pitch = -.5;
+    v.map = v.fly = false;
+    toggleFlight();
+    double start = v.c.alt;
+    for (int key : {'Q','E'})
+    {
+        for (int i=0; i<50; ++i)
+        {
+            moveFlight(.1, [key](int k) { return int(k == key); });
+            double requested = v.c.alt;
+            auto frame = viewportFrame(1);
+            if (abs(frame.geo.z-requested)>.001 || abs(v.c.alt-requested)>.001)
+                throw runtime_error("Fly altitude clamped during frame preparation");
+        }
+        if (abs(v.c.alt - (key=='Q' ? start-9 : start))>.001)
+            throw runtime_error("Copernicus vertical flight distance");
+    }
+    v.c.alt = world->water(v.c.lon,v.c.lat).level - 7;
+    viewportFrame(1);
+    if (v.c.alt >= world->water(v.c.lon,v.c.lat).level)
+        throw runtime_error("Underground flight blocked");
+    toggleFlight();
+    viewportFrame(1);
+    if (v.c.alt < world->water(v.c.lon,v.c.lat).level)
+        throw runtime_error("Normal camera clearance not restored");
+    v = saved;
+}
+#include "scenario_editor.inl"
+HMENU menus()
+{
+    HMENU bar = CreateMenu();
+    auto menu = [](HMENU parent, const char *name) {
+        HMENU m = CreatePopupMenu();
+        AppendMenu(parent, MF_POPUP, UINT_PTR(m), name);
+        return m;
+    };
+    auto add = [](HMENU m, int id, const char *s) { AppendMenu(m, MF_STRING, id, s); };
+    HMENU views = menu(bar, "&View");
+    HMENU units = menu(views, "&Units");
+    add(units, 67, "Metric");
+    add(units, 68, "Imperial");
+    CheckMenuRadioItem(units, 67, 68, displayUnits::imperial ? 68 : 67, MF_BYCOMMAND);
+    auto air=menu(views,"&Atmosphere");
+    add(air,84,"Weather inspector");
+    add(air,81,"&Fog and haze");
+    add(air,82,"&Clouds");
+    add(air,83,"&Clear both");
+    auto buildings=menu(views,"&Buildings");
+    densityMenu=menu(buildings,"&Density");
+    add(densityMenu,73,"Match simulator");
+    add(densityMenu,74,"Off");
+    add(densityMenu,75,"Light");
+    add(densityMenu,76,"Standard");
+    add(densityMenu,77,"Dense");
+    detailMenu=menu(buildings,"&Architectural detail");
+    add(detailMenu,78,"Automatic (by density)");
+    add(detailMenu,79,"Basic (textured buildings)");
+    add(detailMenu,80,"Full (nearby 3D details)");
+    add(views, 1, "Perspective / Satellite\tTab");
+    add(views, 2, "Whole planet\tHome");
+    add(views, 3, "North up\tN");
+    add(views, 70, "Fly through walls and terrain\tG");
+    add(views, 71, "Entry markers, headings and Titan detail areas");
+    add(views, 4, "Return to entry\tR");
+    add(views, 60, "World Explorer");
+    add(views, 61, "Object Library");
+    add(views, 62, "Inspector");
+    add(views, 63, "Layers");
+    add(views, 64, "Timeline");
+    add(views, 65, "Viewport only\tF11");
+    add(views, 66, "Reset panel layout");
+    HMENU systems=menu(bar,"Solar system");
+    for (int body = 0; body < worldCount; body++)
+    {
+        HMENU m = menu(body>=3?systems:bar, bodyNames[body]);
+        int count = 0;
+        for (int i = 0; i < int(size(places)); i++)
+            if (int(places[i].body) == body)
+                AppendMenu(m, MF_STRING | (count++ % 28 == 0 && count > 1 ? MF_MENUBARBREAK : 0), 100 + i,
+                           places[i].name);
+    }
+    HMENU time = menu(bar, "&Time");
+    add(time, 72, "Toggle Earth local time / UTC");
+    add(time, 5, "Previous day\tPage Down");
+    add(time, 6, "Next day\tPage Up");
+    add(time, 7, "Previous hour\t[");
+    add(time, 8, "Next hour\t]");
+    add(time, 9, "Current UTC");
+    add(time, 10, "Back 30 days");
+    add(time, 11, "Forward 30 days");
+    HMENU entriesMenu = menu(bar, "&Entries");
+    add(entriesMenu, 20, "Save current view...");
+    add(entriesMenu, 23, "New at selected point...");
+    add(entriesMenu, 24, "Update current entry from view...");
+    add(entriesMenu, 21, "Edit current entry...");
+    add(entriesMenu, 22, "Delete current entry...");
+    scenario::menu = menu(bar, "&Scenario");
+    live::menu = menu(bar, "&Live");
+    live::populate();
+    add(bar, 12, "Controls");
+    return bar;
+}
+struct EntryDialog
+{
+    entries::Record row;
+    int index;
+};
+INT_PTR CALLBACK entryDialog(HWND h, UINT msg, WPARAM key, LPARAM l)
+{
+    if (msg == WM_INITDIALOG)
+    {
+        auto &d = *reinterpret_cast<EntryDialog *>(l);
+        SetWindowLongPtr(h, DWLP_USER, l);
+        auto &r = d.row;
+        SetWindowText(h, (string(d.index < 0 ? "New entry - " : "Edit entry - ") + bodyNames[r.body]).c_str());
+        SetDlgItemText(h, 101, r.id.c_str());
+        EnableWindow(GetDlgItem(h, 101), d.index < 0);
+        SetDlgItemText(h, 102, r.name.c_str());
+        if (displayUnits::imperial)
+            SetDlgItemText(h, 205, "Clearance (ft)");
+        int id = 103;
+        for (double n : {r.lat, r.lon, r.clearance * displayUnits::length(), r.heading, r.pitch})
+        {
+            ostringstream out;
+            out << setprecision(15) << n;
+            SetDlgItemText(h, id++, out.str().c_str());
+        }
+        SetDlgItemText(h, 108, r.zone.c_str());
+        return TRUE;
+    }
+    if (msg != WM_COMMAND)
+        return FALSE;
+    if (LOWORD(key) == IDCANCEL)
+    {
+        EndDialog(h, IDCANCEL);
+        return TRUE;
+    }
+    if (LOWORD(key) != IDOK)
+        return FALSE;
+    try
+    {
+        auto &d = *reinterpret_cast<EntryDialog *>(GetWindowLongPtr(h, DWLP_USER));
+        auto field = [&](int id) {
+            char buf[256];
+            GetDlgItemText(h, id, buf, sizeof(buf));
+            return string(buf);
+        };
+        auto number = [&](int id) {
+            istringstream in(field(id));
+            double n;
+            string extra;
+            if (!(in >> n) || in >> extra)
+                throw runtime_error("Enter a number in each coordinate and orientation field.");
+            return n;
+        };
+        entries::Record r{field(101),  field(102),  d.row.body,  number(103), number(104),
+                          number(105) / displayUnits::length(), number(106), number(107), field(108)};
+        auto rows = entries::saved;
+        if (d.index < 0)
+            rows.push_back(r);
+        else
+            rows.at(d.index) = r;
+        entries::save(rows);
+        EndDialog(h, IDOK);
+    }
+    catch (const exception &e)
+    {
+        MessageBox(h, e.what(), "Entry", MB_ICONWARNING);
+    }
+    return TRUE;
+}
+namespace ui { const Zone *viewZone(); }
+void manageEntry(HWND h, int action)
+{
+    try
+    {
+        int current = v.c.homeIndex;
+        int index = current - int(size(defaultPlaces));
+        if ((action == 21 || action == 22 || action == 24) && scenario::active() &&
+            scenario::doc.root.attr("entry") == places[current].id)
+            throw runtime_error("Close the active scenario before changing its entry.");
+        if (index < 0 && (action == 21 || action == 22 || action == 24))
+            throw runtime_error("Built-in entries are read-only. Save the view as a new entry first.");
+        auto p = places.at(current);
+        if (action == 22)
+        {
+            string prompt = string("Delete ") + p.name + " (" + p.id + ")?";
+            for (auto &file : filesystem::recursive_directory_iterator("scenarios"))
+                if (file.is_regular_file() && !_stricmp(file.path().extension().string().c_str(), ".xml"))
+                {
+                    auto root = pilot::Element::read(file.path());
+                    if (root.tag == "scenario" && root.attr("entry") == p.id)
+                        throw runtime_error("Entry used by " + file.path().string());
+                }
+            if (MessageBox(h, prompt.c_str(), "Delete entry", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES)
+                return;
+            auto rows = entries::saved;
+            rows.erase(rows.begin() + index);
+            entries::save(rows);
+            v.c.homeIndex = outerWorld(v.c.planet)?firstWorldEntry(int(v.c.planet)):placeIndex(v.c.planet == Body::Earth  ? "slc"
+                                       : v.c.planet == Body::Moon ? "tycho"
+                                                                  : "olympus");
+        }
+        else
+        {
+            EntryDialog d{};
+            d.index = (action == 21 || action == 24) ? index : -1;
+            if (action == 21)
+                d.row = entries::saved.at(index);
+            else
+            {
+                auto &c = v.c;
+                d.row = {"",
+                         "",
+                         int(c.planet),
+                         c.lat,
+                         c.lon,
+                         max(.0, c.alt - world->ground(c.lon, c.lat)),
+                         wrap(c.yaw / rad),
+                         c.pitch / rad,
+                         "UTC"};
+                if (c.planet == Body::Earth)
+                    if (auto zone = ui::viewZone()) d.row.zone = zone->name;
+                if(action==24){
+                    auto &saved=entries::saved.at(index);
+                    d.row.id=saved.id;
+                    d.row.name=saved.name;
+                    d.row.zone=saved.zone;
+                }
+                if (action == 23)
+                {
+                    if (!v.focus)
+                        throw runtime_error("Left-click a surface point first.");
+                    d.row.lat = latitude(*v.focus);
+                    d.row.lon = longitude(*v.focus);
+                    d.row.clearance = 2;
+                }
+            }
+            auto result = DialogBoxParam(GetModuleHandle(nullptr), MAKEINTRESOURCE(201), h, entryDialog, LPARAM(&d));
+            if (result == -1)
+                throw runtime_error("Cannot open entry dialog");
+            if (result != IDOK)
+                return;
+            v.c.homeIndex = d.index < 0 ? int(places.size()) - 1 : current;
+        }
+        HMENU old = GetMenu(h);
+        SetMenu(h, menus());
+        DestroyMenu(old);
+        DrawMenuBar(h);
+    }
+    catch (const exception &e)
+    {
+        MessageBox(h, e.what(), "Entry", MB_ICONWARNING);
+    }
+}
+void action(HWND h, int id)
+{
+    if ((id >= 40 && id <= 53) || (id >= 30000 && id < 40000))
+    {
+        scenario::command(h, id);
+        return;
+    }
+    if (id >= 40000)
+    {
+        live::select(id - 40000);
+        return;
+    }
+    if(id==81){previewFog=!previewFog;return;}
+    if(id==82){previewClouds=!previewClouds;return;}
+    if(id==83){previewFog=previewClouds=false;return;}
+    if(id>=73 && id<=80){
+        if(id<=77){
+            if(id==73)readSimulatorDensity();
+            previewDensity=id-74;
+        }else previewDetail=GPU::BuildingDetail(id-78);
+        applyBuildingPreview();
+        return;
+    }
+    if (id == 70 && world) { toggleFlight(); return; }
+    if (id == 71) { showEntries = !showEntries; return; }
+    if (id == 72) { localClock = !localClock; return; }
+    if (id == 30)
+    {
+        live::markers = !live::markers;
+        return;
+    }
+    if (id == 31)
+    {
+        live::clockSync = !live::clockSync;
+        return;
+    }
+    if (id == 32 || id == 1 || id == 2 || id == 4 || id >= 100)
+        live::follow = -1;
+    if (id >= 5 && id <= 11)
+        live::clockSync = false;
+    if (id >= 100)
+    {
+        pending = id - 100;
+        return;
+    }
+    if (!world)
+        return;
+    if (id >= 20 && id <= 24)
+    {
+        manageEntry(h, id);
+        return;
+    }
+    switch (id)
+    {
+    case 1:
+        v.toggle(*world);
+        break;
+    case 2:
+        home();
+        break;
+    case 3:
+        v.c.yaw = 0;
+        break;
+    case 4:
+        pending = v.c.homeIndex;
+        break;
+    case 5:
+    case 6:
+        v.c.hour += id == 5 ? -24 : 24;
+        break;
+    case 7:
+    case 8:
+        v.c.hour += id == 7 ? -1 : 1;
+        break;
+    case 9:
+        v.c.hour = (Astronomy_CurrentTime().ut - Astronomy_MakeTime(2026, 6, 21, 0, 0, 0).ut) * 24;
+        break;
+    case 10:
+    case 11:
+        v.c.hour += id == 10 ? -720 : 720;
+        break;
+    case 12:
+        MessageBox(
+            h,
+            "Left drag: grab terrain\nLeft click: select placement point\nMiddle drag: orbit clicked "
+            "terrain\nRight drag: look around\nWheel: zoom to cursor\nEsc: clear selection\nTab: satellite / "
+            "perspective\nG: fly through terrain, WASD move, Q down/E up, Shift fast, Z slow, wheel steps\nHome: whole planet\nR: return to entry\n\nScenario: Ctrl+N to start, then click terrain.\n"
+            "A: vehicle    B: box    L: point light\nDrag centre to move, ring to rotate. Shift snaps to 15 degrees.\n"
+            "Enter: properties    F: frame    Esc: cancel drag\nCtrl+Z/Y: undo/redo    Ctrl+S: save    F5: launch",
+            "World Editor", MB_OK);
+        break;
+    }
+}
+#include "world_ui.inl"
+LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
+{
+    if (msg == WM_KEYDOWN && key == VK_F11 && !scenario::gesture.mode)
+    {
+        ui::toggleFull();
+        return 0;
+    }
+    if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN)
+    {
+        ui::hideEdit();
+        SetFocus(h);
+    }
+    if (scenario::gesture.mode)
+    {
+        if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP)
+        {
+            RECT bounds;
+            GetClientRect(h, &bounds);
+            try
+            {
+                scenario::updateGesture({GET_X_LPARAM(l), GET_Y_LPARAM(l)}, bounds.right, bounds.bottom,
+                                        (key & MK_SHIFT) != 0);
+                if (msg == WM_LBUTTONUP)
+                {
+                    scenario::finish();
+                    ReleaseCapture();
+                }
+            }
+            catch (const exception &e)
+            {
+                scenario::cancelGesture();
+                ReleaseCapture();
+                MessageBox(h, e.what(), "Placement", MB_ICONWARNING);
+            }
+            return 0;
+        }
+        if (msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE || msg == WM_KILLFOCUS || msg == WM_CLOSE ||
+            (msg == WM_KEYDOWN && key == VK_ESCAPE))
+        {
+            scenario::cancelGesture();
+            if (GetCapture() == h)
+                ReleaseCapture();
+            if (msg == WM_KEYDOWN)
+                return 0;
+        }
+        else if (msg == WM_KEYDOWN || msg == WM_COMMAND || msg == WM_MOUSEWHEEL || msg == WM_RBUTTONDOWN ||
+                 msg == WM_MBUTTONDOWN)
+            return 0;
+    }
+    if (msg == WM_CLOSE)
+    {
+        if (!scenario::discard(h))
+            return 0;
+        running = false;
+        return 0;
+    }
+    if (msg == WM_INITMENUPOPUP)
+    {
+        auto mark = [&](int id, bool enabled) {
+            CheckMenuItem(HMENU(key), id, MF_BYCOMMAND | (enabled ? MF_CHECKED : MF_UNCHECKED));
+        };
+        if(HMENU(key)==densityMenu){
+            const char *names[]={"Off","Light","Standard","Dense"};
+            string label=string("Match simulator (")+names[simulatorDensity]+")";
+            ModifyMenu(densityMenu,73,MF_BYCOMMAND|MF_STRING,73,label.c_str());
+            CheckMenuRadioItem(densityMenu,73,77,74+previewDensity,MF_BYCOMMAND);
+        }
+        if(HMENU(key)==detailMenu)
+            CheckMenuRadioItem(detailMenu,78,80,78+int(previewDetail),MF_BYCOMMAND);
+        mark(81,previewFog);
+        mark(82,previewClouds);
+        mark(70, v.fly);
+        mark(71, showEntries);
+        mark(72, localClock);
+    }
+    if (msg == WM_INITMENUPOPUP && HMENU(key) == scenario::menu)
+    {
+        try
+        {
+            scenario::populate();
+        }
+        catch (const exception &e)
+        {
+            MessageBox(h, e.what(), "Scenario", MB_ICONWARNING);
+        }
+        return 0;
+    }
+    if (msg == WM_INITMENUPOPUP && HMENU(key) == live::menu)
+    {
+        live::populate();
+        return 0;
+    }
+    if (msg == WM_COMMAND)
+    {
+        ui::run(LOWORD(key));
+        return 0;
+    }
+    if (!world)
+        return DefWindowProc(h, msg, key, l);
+    RECT rc;
+    GetClientRect(h, &rc);
+    POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+    double x = (2. * pt.x - rc.right) / max(1L, rc.bottom), y = 1. - 2. * pt.y / max(1L, rc.bottom);
+    static POINT down;
+    switch (msg)
+    {
+    case WM_SETCURSOR:
+        if(LOWORD(l)==HTCLIENT){
+            POINT cursor;
+            GetCursorPos(&cursor);
+            ScreenToClient(h,&cursor);
+            auto shape=ui::placing?IDC_CROSS:IDC_ARROW;
+            if(!ui::placing){
+                if(live::draftHit(cursor,rc.right,rc.bottom)>=0)shape=IDC_HAND;
+                for(auto &marker:live::draft)if(marker.selected && !marker.fixed){
+                    POINT center;
+                    if(!live::project(marker.u,rc.right,rc.bottom,center))continue;
+                    int handle=live::handleAt(cursor,center,marker.rotate);
+                    if(handle==1 && scenario::toolMode!=2)shape=IDC_SIZEALL;
+                    if(handle==2 && scenario::toolMode!=1)shape=IDC_HAND;
+                    if(marker.altitude && abs(cursor.x-center.x-65)<=11 && abs(cursor.y-center.y)<=30 &&
+                       scenario::toolMode!=2)shape=IDC_SIZENS;
+                }
+            }
+            SetCursor(LoadCursor(nullptr,shape));
+            return TRUE;
+        }
+        break;
+    case WM_KEYDOWN:
+        if(key==VK_ESCAPE && !ui::placing && scenario::activeLevel()){scenario::leaveLayout();ui::refresh();return 0;}
+        if(key==VK_ESCAPE && ui::placing){ui::cancelPlacement();ui::refresh();return 0;}
+        if (GetKeyState(VK_CONTROL) & 0x8000)
+        {
+            if(key=='D'){
+                if(!(l&(1<<30)))try{ui::duplicateVehicle();}catch(const exception &e){ui::warn(e);}
+                return 0;
+            }
+            int id = key == 'N' ? 40 : key == 'S' ? 41 : key == 'Z' ? 50 : key == 'Y' ? 51 : 0;
+            if (id)
+            {
+                ui::run(id);
+                return 0;
+            }
+        }
+        if (key == 'G' && world)
+        {
+            if (!(l & (1 << 30))) toggleFlight();
+            return 0;
+        }
+        if (v.fly && (key == 'A' || key == 'Z')) return 0;
+        if (scenario::active())
+        {
+            int id = key == VK_F5       ? 43
+                     : key == 'B'       ? 52
+                     : key == 'L'       ? 53
+                     : key == 'A'       ? 45
+                     : key == VK_RETURN ? 46
+                     : key == 'M'       ? 47
+                     : key == VK_DELETE ? 48
+                     : key == 'F'       ? 49
+                                        : 0;
+            if (id)
+            {
+                if (!(l & (1 << 30)))
+                    ui::run(id);
+                return 0;
+            }
+        }
+        switch (key)
+        {
+        case VK_TAB:
+            action(h, 1);
+            break;
+        case VK_HOME:
+            home();
+            break;
+        case VK_ESCAPE:
+            v.focus.reset();
+            break;
+        case 'N':
+            action(h, 3);
+            break;
+        case 'R':
+            action(h, 4);
+            break;
+        case VK_PRIOR:
+            action(h, 6);
+            break;
+        case VK_NEXT:
+            action(h, 5);
+            break;
+        case VK_OEM_4:
+            action(h, 7);
+            break;
+        case VK_OEM_6:
+            action(h, 8);
+            break;
+        }
+        return 0;
+    case WM_MOUSEWHEEL:
+        ScreenToClient(h, &pt);
+        v.cursor = pt;
+        if (v.fly)
+        {
+            live::follow = -1;
+            v.position(v.eye()+v.ray(0,0).dir*(GET_WHEEL_DELTA_WPARAM(key)/120.*.25));
+            return 0;
+        }
+        v.zoom = clamp(v.zoom - GET_WHEEL_DELTA_WPARAM(key) / 120. * .24, -4., 4.);
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+        if (msg == WM_LBUTTONDOWN && !ui::placing && scenario::begin(pt, rc.right, rc.bottom))
+        {
+            v.drag = 0;
+            SetCapture(h);
+            return 0;
+        }
+        SetCapture(h);
+        v.zoom = 0;
+        down = v.last = pt;
+        if (msg == WM_LBUTTONDOWN)
+            live::follow = -1;
+        v.drag = msg;
+        // The placement selection survives navigation. A drag belongs to the current view.
+        v.anchor = v.pick(*world, x, y);
+        return 0;
+    case WM_KILLFOCUS:
+        if (GetCapture() == h)
+            ReleaseCapture();
+        return 0;
+    case WM_CAPTURECHANGED:
+        v.drag = 0;
+        return 0;
+    case WM_LBUTTONUP:
+    case WM_MBUTTONUP:
+    case WM_RBUTTONUP:
+        if (msg == WM_LBUTTONUP && abs(pt.x - down.x) + abs(pt.y - down.y) < 4)
+        {
+            v.focus = v.anchor;
+            if(ui::placing){
+                v.drag=0;
+                ReleaseCapture();
+                try{ui::insert(v.ray(x,y));}catch(const exception &e){ui::warn(e);}
+                ui::refresh();
+                return 0;
+            }
+            int hit = live::draftHit(pt, rc.right, rc.bottom);
+            if (hit >= 0 && scenario::active() && hit < int(scenario::doc.root.children.size()))
+            {
+                scenario::doc.selected = hit;
+                ui::revealSelection();
+            }
+        }
+        v.drag = 0;
+        ReleaseCapture();
+        return 0;
+    case WM_MOUSEMOVE: {
+        if (!v.drag)
+            return 0;
+        double dx = (pt.x - v.last.x) * .005, dy = (pt.y - v.last.y) * .005;
+        v.last = pt;
+        if (v.drag == WM_LBUTTONDOWN && v.anchor)
+            v.lock(*v.anchor, x, y);
+        else if (v.drag == WM_MBUTTONDOWN && v.anchor)
+        {
+            if (v.map)
+            {
+                v.c.yaw += dx;
+                v.lock(*v.anchor, (2. * down.x - rc.right) / max(1L, rc.bottom),
+                       1. - 2. * down.y / max(1L, rc.bottom));
+            }
+            else
+                v.orbitDrag(*world, *v.anchor, dx, dy);
+        }
+        else if (v.drag == WM_RBUTTONDOWN)
+        {
+            v.c.yaw += dx;
+            if (!v.map)
+                v.c.pitch = clamp(v.c.pitch - dy, -90 * rad, 90 * rad);
+        }
+        return 0;
+    }
+    }
+    return DefWindowProc(h, msg, key, l);
+}
+
+// Exercise button dispatch, including a surface selection left over from KSLC.
+void verifyTravelOrbit(HWND h)
+{
+    auto saved = v;
+    RECT rc;
+    GetClientRect(h, &rc);
+    int cx = rc.right / 2, cy = rc.bottom / 2;
+    auto mouse = [&](UINT msg, int x, int y) { SendMessage(h, msg, 0, MAKELPARAM(x, y)); };
+    v.c.pitch = -80 * rad;
+    mouse(WM_LBUTTONDOWN, cx, cy);
+    mouse(WM_LBUTTONUP, cx, cy);
+    if (!v.focus)
+        throw runtime_error("Airport selection missing");
+    V airport = *v.focus;
+    v.c.translate(6200, -36800);
+    v.c.alt = world->ground(v.c.lon, v.c.lat) + 1200;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        if (pass)
+            v.toggle(*world);
+        int px = cx + rc.bottom / 8, py = cy + rc.bottom / 10;
+        double x = (2. * px - rc.right) / rc.bottom, y = 1. - 2. * py / rc.bottom;
+        auto local = v.pick(*world, x, y);
+        if (!local || (*local - airport).length() < 30000)
+            throw runtime_error("Travel test did not reach distant terrain");
+        mouse(WM_MBUTTONDOWN, px, py);
+        if (!v.anchor || (*v.anchor - *local).length() > .01)
+            throw runtime_error("Middle drag reused a distant selection");
+        double yaw = v.c.yaw;
+        for (int i = 1; i <= 25; ++i)
+        {
+            mouse(WM_MOUSEMOVE, px + 2 * i, py + i);
+            auto r = v.ray(x, y);
+            if ((*local - r.origin).cross(r.dir).length() > .01)
+                throw runtime_error("Off-centre orbit drift after travel");
+        }
+        mouse(WM_MBUTTONUP, px + 50, py + 25);
+        if (abs(v.c.yaw - yaw) < .1 || !v.focus || (*v.focus - airport).length() > .01)
+            throw runtime_error("Orbit failed or changed placement selection");
+    }
+    v = saved;
+}
+void verify()
+{
+    auto &w = *world;
+    v.c.pitch = -65 * rad;
+    for (int i = 0; i < 2; i++)
+    {
+        auto p = v.pick(w, .1, .1);
+        if (!p)
+            throw runtime_error("No terrain hit");
+        v.lock(*p, .24, -.17);
+        auto error = [&]() {
+            Ray r = v.ray(.24, -.17);
+            if ((*p - r.origin).cross(r.dir).length() > .01)
+                throw runtime_error("Cursor drift");
+        };
+        error();
+        v.wheel(w, .24, -.17, .75);
+        error();
+        if (!v.map)
+        {
+            V start = v.eye();
+            v.orbitDrag(w, *p, 0, 0);
+            if ((v.eye() - start).length() > 1e-7)
+                throw runtime_error("Orbit snap");
+            double distance = (*p - start).length();
+            for (int step = 0; step < 20; ++step)
+            {
+                v.orbitDrag(w, *p, .005, -.002);
+                error();
+            }
+            if ((v.eye() - start).length() < 1 || abs((*p - v.eye()).length() - distance) > .001)
+                throw runtime_error("Orbit distance drift");
+        }
+        v.toggle(w);
+    }
+}
+int run(HINSTANCE instance, bool test, bool check, bool profile)
+{
+    entries::publish(entries::readText());
+    if (test)
+    {
+        auto text = entries::snapshot;
+        entries::Record sample{"orbit_test_9701", "Orbit test", 1, 10, 20, 2, 0, -30, "UTC"};
+        entries::publish(entries::encode({sample}));
+        if (places.at(placeIndex(sample.id)).lat != 10)
+            throw runtime_error("Entry round trip");
+        entries::publish(text);
+    }
+    WNDCLASS wc = {};
+    wc.lpfnWndProc = events;
+    wc.hInstance = instance;
+    wc.lpszClassName = "Sim2027WorldEditor";
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    RegisterClass(&wc);
+    WNDCLASS frameClass = wc;
+    frameClass.lpfnWndProc = ui::host;
+    frameClass.lpszClassName = "Sim2027Workbench";
+    RegisterClass(&frameClass);
+    ui::frame = CreateWindow(frameClass.lpszClassName, "Sim2027 World Editor", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                             CW_USEDEFAULT, CW_USEDEFAULT, min(1520, GetSystemMetrics(SM_CXSCREEN)),
+                             min(930, GetSystemMetrics(SM_CYSCREEN) - 50), nullptr, menus(), instance, nullptr);
+    if (!ui::frame)
+        throw runtime_error("Cannot create workbench");
+    HWND h = CreateWindow(wc.lpszClassName, "World viewport", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 800, 500,
+                          ui::frame, nullptr, instance, nullptr);
+    if (!h)
+        throw runtime_error("Cannot open editor");
+    ui::init(instance, h);
+    if (!test)
+        live::channel.open(false);
+    if (!test && !check)
+    {
+        int active = loadSession(ui::frame);
+        if (active >= 0 && !history[active].id.empty())
+            pending = active>=3?firstWorldEntry(active):placeIndex(active == 0 ? "slc" : active == 1 ? "tycho" : "olympus");
+        ShowWindow(ui::frame, SW_SHOW);
+        SetFocus(h);
+    }
+    gpu = make_unique<GPU>();
+    gpu->init();
+    gpu->freezeWaves=true;
+    environment.loadDensity();
+    environment.scenarioClouds();
+    updateEnvironment(environment);
+    readSimulatorDensity();
+    gpu->density = {1, simulatorDensity, 1};
+    applyBuildingPreview();
+    gpu->pipeline();
+    if(profile){
+        ofstream log("build/truman-editor-timing.txt");
+        scenario::open(pilot::Element::read("scenarios/TrumanLaunch.xml"));
+        auto target=gpu->make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,1920,1080,1,1,gpu->format,{1,0},
+            D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+        log<<"frame stream_ms scene_ms render_ms generation cache"<<endl;
+        for(int i=0;i<25;++i){
+            v.c.yaw+=.001;
+            auto start=Clock::now();
+            streamViewport();
+            auto a=Clock::now();
+            gpu->waterTime+=1./60;
+            auto generation=gpu->generation;
+            scenario::draw();
+            auto b=Clock::now();
+            if(gpu->generation!=generation+1 || gpu->meshCache.size()<2 || gpu->waveTime()!=0)
+                throw runtime_error("Truman preview mesh cache or wave clock regression");
+            gpu->render(target.Get(),viewportFrame(16.f/9));
+            auto end=Clock::now();
+            auto ms=[](auto d){return chrono::duration<double,milli>(d).count();};
+            log<<i<<" "<<ms(a-start)<<" "<<ms(b-a)<<" "<<ms(end-b)<<" "<<gpu->generation<<" "<<gpu->meshCache.size()<<endl;
+        }
+        DestroyWindow(ui::frame);
+        return 0;
+    }
+    ComPtr<IDXGISwapChain3> swap;
+    UINT width = 0, height = 0;
+    auto last = Clock::now();
+    int count = 0;
+    auto started = Clock::now();
+    ULONGLONG first = 0;
+    while (running)
+    {
+        MSG msg;
+        while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            TranslateMessage(&msg);
+            DispatchMessage(&msg);
+        }
+        if (!running)
+            break;
+        if (test)
+        {
+            if (count == 9)
+            {
+                if (live::draft.size() != 4 || live::draftHit({LONG(width / 2), LONG(height / 2)}, width, height) < 0)
+                    throw runtime_error("Draft vehicle marker selection failed");
+                ui::checkUI();
+                scenario::clear();
+                ofstream results("build/editor-scenarios.log");
+                for(auto name:{"MauiAirWing","Apron","CloudFlight","Copernicus","DeerCreek","Effects","Jezero","LunarOrbit",
+                               "SaltLake","Truman","TrumanElevator","TrumanLaunch","ValleyLights","Walk","Water"}){
+                    auto path=filesystem::path("scenarios")/(string(name)+".xml");
+                    if(!filesystem::exists(path))continue;
+                    results<<name<<endl;
+                    scenario::open(pilot::Element::read(path));
+                    auto generation=gpu->generation;
+                    scenario::draw();
+                    if(gpu->generation!=generation+1)
+                        throw runtime_error("Expected one object pass per scenario frame");
+                    auto target=gpu->make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,640,400,1,1,gpu->format,{1,0},
+                        D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+                    gpu->render(target.Get(),viewportFrame(1.6f));
+                    scenario::testStartControls(h,name);
+                    scenario::clear();
+                }
+                results<<"complete"<<endl;
+                for(auto id:{"slc","jezero","huygens","orbittitan"}){
+                    go(placeIndex(id));
+                    gpu->beginObjects();
+                    auto target=gpu->make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,640,400,1,1,gpu->format,{1,0},
+                        D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+                    for(int command:{83,81,82,81,83}){
+                        ui::run(command);
+                        auto f=viewportFrame(1.6f);
+                        if(gpu->editorClearAir==previewFog||bool(gpu->clouds||gpu->editorCloudLayer)!=previewClouds)
+                            throw runtime_error("Atmosphere preview state");
+                        gpu->render(target.Get(),f);
+                    }
+                }
+                // Compare synchronous and overview streaming across the same
+                // Titan perspective pan, excluding the initial teleport.
+                ofstream timing("build/titan-stream.log");
+                for(bool overview:{false,true}){
+                    go(placeIndex("huygens"));
+                    v.map=false;
+                    auto &cam=v.c;
+                    cam.lat=-13.8215680367295;cam.lon=164.158191238734;
+                    cam.alt=17394.6026265175*.3048;
+                    cam.yaw=-139.618826085043*rad;cam.pitch=-32.3724534719447*rad;
+                    streamViewport();
+                    auto image=gpu->make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,1440,900,1,1,gpu->format,{1,0},
+                        D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+                    gpu->beginObjects();
+                    gpu->render(image.Get(),viewportFrame(1.6f));
+                    double worst=0,total=0;
+                    for(int j=0;j<32;++j){
+                        cam.lon+=.006;cam.yaw+=.012;
+                        auto start=Clock::now();
+                        streamViewport(overview);
+                        auto elapsed=chrono::duration<double,milli>(Clock::now()-start).count();
+                        worst=max(worst,elapsed);
+                        auto frame=viewportFrame(1.6f);
+                        gpu->render(image.Get(),frame);
+                        total+=chrono::duration<double,milli>(Clock::now()-start).count();
+                    }
+                    timing<<overview<<" max stream ms "<<worst<<" mean frame ms "<<total/32<<endl;
+                    streamViewport(false);
+                    auto [x,z]=world->siteXY(cam.lon,cam.lat);
+                    if(max(abs(x),abs(z))>850)throw runtime_error("Titan fine terrain failed to catch up");
+                }
+                {
+                    auto &cam=v.c;
+                    cam.lat=-14.689926602012;cam.lon=172.226929047414;
+                    cam.alt=1995213.99797849*.3048;
+                    cam.yaw=-81.0703853237594*rad;cam.pitch=-55.2907652771776*rad;
+                    auto image=gpu->make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,1440,900,1,1,gpu->format,{1,0},
+                        D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+                    auto resident=world->native->page.get();
+                    double worst=0,total=0;
+                    for(int j=0;j<64;++j){
+                        auto start=Clock::now();
+                        streamViewport();
+                        auto frame=viewportFrame(1.6f);
+                        if(!frame.backdropOnly || resident!=world->native->page.get() ||
+                           abs(frame.siteSphere.z-cam.lon*rad)>1e-5 || abs(frame.siteSphere.y-cam.lat*rad)>1e-5)
+                            throw runtime_error("Orbital Titan camera or streaming regression");
+                        gpu->render(image.Get(),frame);
+                        double ms=chrono::duration<double,milli>(Clock::now()-start).count();
+                        worst=max(worst,ms);total+=ms;
+                        cam.lon=wrap(cam.lon+.55);cam.yaw+=.012;
+                    }
+                    timing<<"orbital max frame ms "<<worst<<" mean frame ms "<<total/64<<endl;
+                    cam.alt=5300;
+                    streamViewport();
+                    if(viewportFrame(1.6f).backdropOnly || world->native->page.get()==resident)
+                        throw runtime_error("Missing Titan terrain after orbital descent");
+                }
+                for(auto id:{"caloris","prokofiev","discoveryrupes","huygens","titandunes","titanshore","europaice","enceladusjets","orbitjupiter","orbitvenus","tycho"}){
+                    go(placeIndex(id));
+                    auto f=viewportFrame(1.6f);
+                    gpu->beginObjects();
+                    auto image=gpu->make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,640,400,1,1,gpu->format,{1,0},
+                        D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+                    gpu->render(image.Get(),f);
+                    if(outerWorld(v.c.planet)&&((f.solar[17].w==44)==orbitEntry(places[v.c.homeIndex])))
+                        throw runtime_error("Outer world editor preview");
+                }
+                break;
+            }
+            if (count == 8)
+                scenario::test(h);
+            else if (count % 2 == 0)
+            {
+                go(placeIndex(count == 0 ? "slc" : count == 2 ? "tycho" : count == 4 ? "olympus" : "slc"));
+                if (count == 0){
+                    if(!gpu->textures[31] || !gpu->textures[54] || gpu->density[1]!=simulatorDensity)
+                        throw runtime_error("Editor city resources or simulator default unavailable");
+                    ui::run(75);ui::run(80);
+                    if(gpu->density[1]!=1 || !gpu->showBuildingDetails())throw runtime_error("Light detail override");
+                    ui::run(74);
+                    if(gpu->showBuildingDetails())throw runtime_error("Details without buildings");
+                    ui::run(77);ui::run(79);
+                    if(gpu->density[1]!=3 || gpu->showBuildingDetails())throw runtime_error("Basic detail override");
+                    ui::run(78);ui::run(73);
+                    if(gpu->density[1]!=simulatorDensity || gpu->showBuildingDetails()!=(simulatorDensity>=2))
+                        throw runtime_error("Simulator preview restore");
+                    verifyTravelOrbit(h);
+                }
+                if (count == 2) verifyCopernicusFlight();
+                if (count == 6)
+                {
+                    auto original = v;
+                    auto normalPath = prefs;
+                    prefs = "build/world-editor-smoke-session.txt";
+                    v.c.alt = -3512.75;
+                    v.c.hour = -235.25;
+                    v.fly = true;
+                    ui::run(77);ui::run(80);
+                    saveSession(ui::frame);
+                    ui::run(73);ui::run(78);
+                    for (auto &slot : history) slot = {};
+                    int active = loadSession(nullptr);
+                    applyBuildingPreview();
+                    if(gpu->density[1]!=3 || gpu->buildingDetail!=GPU::BuildingDetail::Full)
+                        throw runtime_error("Building preview session round trip");
+                    ui::run(73);ui::run(78);
+                    DeleteFileA(prefs);
+                    prefs = normalPath;
+                    go(placeIndex("slc"), true);
+                    if (active != 0 || !v.fly || v.c.alt != -3512.75 || v.c.hour != -235.25 ||
+                        history[1].id != "tycho" || history[2].id != "olympus")
+                        throw runtime_error("Per-world session round trip");
+                    v = original;
+                }
+                verify();
+                if (count == 6)
+                    home();
+            }
+            else
+                v.toggle(*world);
+        }
+        if (pending >= 0)
+            go(pending, !world && !test && !check);
+        RECT rc;
+        GetClientRect(h, &rc);
+        if (!rc.right || !rc.bottom || IsIconic(ui::frame))
+        {
+            Sleep(50);
+            continue;
+        }
+        if (width != rc.right || height != rc.bottom)
+        {
+            width = rc.right;
+            height = rc.bottom;
+            if (swap)
+                DX(swap->ResizeBuffers(2, width, height, gpu->format, 0));
+            else
+            {
+                DXGI_SWAP_CHAIN_DESC1 desc = {width,
+                                              height,
+                                              gpu->format,
+                                              FALSE,
+                                              {1, 0},
+                                              DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                                              2,
+                                              DXGI_SCALING_STRETCH,
+                                              DXGI_SWAP_EFFECT_FLIP_DISCARD};
+                ComPtr<IDXGISwapChain1> s;
+                DX(gpu->factory->CreateSwapChainForHwnd(gpu->queue.Get(), h, &desc, nullptr, nullptr, &s));
+                DX(s.As(&swap));
+            }
+        }
+        auto now = Clock::now();
+        double dt = min(.1, chrono::duration<double>(now - last).count());
+        last = now;
+        ui::tick(dt);
+        if (!test && !check && !scenario::gesture.mode) flyStep(h, dt);
+        if (abs(v.zoom) > .0001)
+        {
+            double step = v.zoom * (1 - exp(-18 * dt));
+            v.zoom -= step;
+            v.wheel(*world, (2. * v.cursor.x - width) / height, 1. - 2. * v.cursor.y / height, exp(step));
+        }
+        auto &c = v.c;
+        if (!test)
+            live::update();
+        if (check)
+        {
+            if (Clock::now() - started > chrono::seconds(45))
+                throw runtime_error("Timed out waiting for LunarOrbit");
+            if (live::connected() && live::frame.count == 2)
+            {
+                if (!first)
+                {
+                    first = live::frame.sequence;
+                    live::select(0);
+                    live::update();
+                }
+                else if (live::frame.sequence > first + 3)
+                {
+                    POINT p;
+                    if (live::follow != 0 || c.planet != Body::Moon ||
+                        string(live::frame.vehicles[1].id) != "Companion" ||
+                        !live::project(live::frame.vehicles[0], width, height, p) || abs(p.x - int(width / 2)) > 1 ||
+                        abs(p.y - int(height / 2)) > 1)
+                        throw runtime_error("Live tracking projection failed");
+                    live::populate();
+                    live::draw(h);
+                    if (!live::overlay || GetMenuItemCount(live::menu) != 7)
+                        throw runtime_error("Vehicle overlay or menu unavailable");
+                    live::frame.timestamp = GetTickCount64() - 3000;
+                    live::draw(h);
+                    if (live::connected() || IsWindowVisible(live::overlay))
+                        throw runtime_error("Stale connection not cleared");
+                    break;
+                }
+            }
+        }
+        if (v.map && live::follow < 0)
+            c.alt = (scenario::activeLevel()?scenario::unitById(scenario::layoutHost)->origin.alt+35:world->ground(c.lon, c.lat)) + v.span / .62;
+        streamViewport();
+        gpu->waterTime+=dt;
+        scenario::draw();
+        if (c.planet != Body::Earth&&!outerWorld(c.planet))
+            site->draw(*gpu, *world, c);
+        float aspect = float(width) / height;
+        Frame f = viewportFrame(aspect);
+        gpu->ao = v.map ? 0 : 1;
+        if (v.map)
+        {
+            float half = float(v.span);
+            f.frustum = {2 * half * aspect, half * aspect, -half, half};
+        }
+        Resource back;
+        DX(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back)));
+        gpu->render(back.Get(), f);
+        DX(swap->Present(1, 0));
+        if (!test && !check)
+            live::draw(h);
+        if (count++ % 8 == 0)
+        {
+            auto name = string(v.fly ? "[FLY]  " : "") + scenario::title() + places[c.homeIndex].name + "   |   Sim2027 World Editor";
+            static string lastTitle;
+            if (lastTitle != name)
+            {
+                SetWindowText(ui::frame, name.c_str());
+                lastTitle = name;
+            }
+        }
+    }
+    if (!test && !check && world) saveSession(ui::frame);
+    DestroyWindow(ui::frame);
+    return 0;
+}
+} // namespace editor
+int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR args, int)
+try
+{
+    // The shared renderer opens build/ and data/ relative to the Sim2027 root.
+    wchar_t exe[32768];
+    DWORD length = GetModuleFileNameW(nullptr, exe, 32768);
+    if (!length || length >= 32768)
+        throw runtime_error("Cannot locate WorldEditor.exe");
+    auto root = filesystem::path(exe).parent_path();
+    for (int i = 0; i < 4; ++i, root = root.parent_path())
+    {
+        if (filesystem::is_directory(root / "data") && filesystem::is_directory(root / "build"))
+        {
+            filesystem::current_path(root);
+            return editor::run(instance, string(args) == "--smoke" || string(args) == "--truman-profile", string(args) == "--live-check", string(args) == "--truman-profile");
+        }
+    }
+    throw runtime_error("Cannot locate Sim2027 data and build folders beside or above WorldEditor.exe");
+}
+catch (const exception &e)
+{
+    if (string(args) == "--truman-profile" || string(args) == "--smoke" || string(args) == "--live-check")
+        ofstream("build/world-editor-error.txt") << e.what();
+    else
+        MessageBox(nullptr, e.what(), "World Editor", MB_ICONERROR);
+    return 1;
+}

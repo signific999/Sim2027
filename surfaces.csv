@@ -1,0 +1,4 @@
+# Earth sample rectangles in degrees. Last match wins.
+# west,south,east,north,material
+-112.00,40.75,-111.92,40.815,grass
+-111.999,40.758,-111.993,40.773,dirt

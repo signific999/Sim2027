@@ -1,0 +1,28 @@
+#include <windows.h>
+201 DIALOGEX 0,0,277,192
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_CAPTION | WS_SYSMENU
+CAPTION "FlightLab   /   Control inputs"
+FONT 9, "Segoe UI"
+BEGIN
+ LTEXT "For tunnel tests and maneuvers with Skip trim selected.",-1,10,9,259,12
+ LTEXT "Pilot input   /   -1 to +1",-1,10,27,118,11
+ LTEXT "Body rates   /   degrees per second",-1,135,27,140,11
+ LTEXT "Aileron",-1,10,46,55,12
+ EDITTEXT 301,65,43,56,16,ES_AUTOHSCROLL
+ LTEXT "Roll right",-1,135,46,67,12
+ EDITTEXT 304,206,43,60,16,ES_AUTOHSCROLL
+ LTEXT "Elevator",-1,10,67,55,12
+ EDITTEXT 302,65,64,56,16,ES_AUTOHSCROLL
+ LTEXT "Pitch up",-1,135,67,67,12
+ EDITTEXT 305,206,64,60,16,ES_AUTOHSCROLL
+ LTEXT "Rudder",-1,10,88,55,12
+ EDITTEXT 303,65,85,56,16,ES_AUTOHSCROLL
+ LTEXT "Yaw left",-1,135,88,67,12
+ EDITTEXT 306,206,85,60,16,ES_AUTOHSCROLL
+ LTEXT "Propeller settling time (seconds)",-1,10,114,180,11
+ EDITTEXT 307,206,111,60,16,ES_AUTOHSCROLL
+ LTEXT "Trimmed maneuvers begin with the solved controls and zero rates.",-1,10,135,257,22
+ PUSHBUTTON "Defaults",308,10,164,60,18
+ DEFPUSHBUTTON "Apply",IDOK,140,164,60,18
+ PUSHBUTTON "Cancel",IDCANCEL,206,164,60,18
+END

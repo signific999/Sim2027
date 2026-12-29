@@ -1,0 +1,6 @@
+chopper approach and landing.wav by clivew, Freesound 491121.
+https://freesound.org/people/clivew/sounds/491121/
+Creative Commons Zero 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+R44 landing at Giles weather station, as identified by the recordist.
+Derived from the public HQ MP3 preview at 35.2 to 40.7 seconds. Mono, EQ to reduce blade noise and emphasize motor harmonics, 250 ms crossfade, 48 kHz PCM.
+The field recording includes rotor and airframe noise. It is not an isolated engine stem.

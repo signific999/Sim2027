@@ -1,0 +1,24 @@
+Sim2027 legacy recording credits
+
+The project creator confirms personally making the recordings listed
+below over a period extending back to 1995. Individual dates are unknown.
+This statement covers 11 recordings in 14 locations, identified by SHA-256.
+PCFS directory names describe where copies were found.
+No public license is assigned by this statement.
+
+The older Corvette and Bavaria engine7.wav is included here. The current
+Corvette mix uses separate recordings sourced by Codex during Sim2027
+development. See Corvette/Source.txt for original creators and licenses.
+
+SHA-256  Local copies
+1210f01ec0b4d95e29cabbe1538689bc874d775d5b2019b5c77e3d83a3d4f579  vehicles/ArmoredCar/engine.wav
+300d23ab3e12d439cff77bb6cad8808af3fc3cd679ab35590062288c7ab14f19  vehicles/F14B/STARTER_JET.wav
+3ac2d5608e1ed1463b17e2dcbaabb157d53a5556db6b8382ad7d446119a37164  vehicles/Raceta/viper_thrust.wav
+425589cfd1deca41a80c30f1f1b7076b5f8d257d3f315fc63d0460d4745c0f6a  vehicles/AH64/ExteriorTurbineStart.wav
+4a1bd84e087b041b306080eed925d5a03b4b4db51bcea5e52fdc4c07bdb389c2  vehicles/AH64/RotorUH60.wav
+51273c96bc96cae6021ab22a132bd041d6db1f4ae208823efeec21cd6c6a4b5d  vehicles/Bavaria/Sounds/engine7.wav | vehicles/Corvette/Sounds/engine7.wav
+638effc4fc55ab94c77b2a370c67a88cb3dd707090512f3caadb56c0b2e5d910  vehicles/Raceta/viper_idle.wav
+798bf78cc2ccf1cf688aceca8e8c9dd57906a4cbd4c83b536f61b7f6c2925040  vehicles/F14B/gear_rumble.wav
+b8928697cbc2f33c7e054ff34d24f384a3f8f2db54cb10e0fe18dbb402350e84  vehicles/AH64/ExteriorTurbineIdle.wav
+c36361467e081e71305223a9e7ee3afe5837b6d686cc6caff15dcd7a4ecbd0fd  vehicles/F14B/Engine.wav | vehicles/Raceta/Engine.wav
+d8603092e2d483fe2ed6415ea25e63a768ee901758b3ca84a3703160549a2c8d  vehicles/F14B/AB_RMBL22K.wav | vehicles/F15D/AB_RMBL22K.wav

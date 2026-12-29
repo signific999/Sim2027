@@ -1,0 +1,1359 @@
+// The document contains simulator XML elements. Preview is recreated transactionally
+// with the same loader used by Sim2027, so a bad edit leaves the old scene intact.
+namespace scenario
+{
+using E = pilot::Element;
+using namespace std;
+struct Document
+{
+    E root;
+    int selected = -1;
+    E &pilotNode()
+    {
+        for (auto &e : root.children)
+            if (e.tag == "pilot")
+                return e;
+        throw runtime_error("Missing pilot");
+    }
+};
+Document doc;
+map<string,string> deckWarnings;
+void checkDeckClearance();
+string layoutHost,layoutLevel;
+void leaveLayout(){
+    layoutHost.clear();
+    layoutLevel.clear();
+    live::layoutOverlay=nullptr;
+}
+vector<size_t> pathInScene;
+bool manipulable(const E &e)
+{
+    if(e.tag=="vehicle")return true;
+    if(e.tag!="area" || e.children.size()!=1 || e.attr("id").empty())return false;
+    auto &part=e.children.front();
+    auto offset=fleet::Attributes{part.attrs}.vec("offset","0 0 0");
+    return !part.attrs.contains("texture") && offset.x==0 && offset.y==0 &&
+           (part.tag=="box" || (part.tag=="light" && part.attr("type")=="point"));
+}
+
+vector<Document> undo, redo;
+unique_ptr<pilot::Scene> preview;
+string filename, baseline;
+HMENU menu;
+vector<string> files;
+bool active()
+{
+    return !doc.root.tag.empty();
+}
+bool here()
+{
+    return active() && world && places[placeIndex(doc.root.attr("entry"))].body == v.c.planet;
+}
+string number(double x)
+{
+    ostringstream out;
+    out << setprecision(15) << x;
+    return out.str();
+}
+string escaped(const string &s)
+{
+    string out;
+    for (char ch : s)
+        switch (ch)
+        {
+        case '&':
+            out += "&amp;";
+            break;
+        case '<':
+            out += "&lt;";
+            break;
+        case '>':
+            out += "&gt;";
+            break;
+        case '"':
+            out += "&quot;";
+            break;
+        default:
+            out += ch;
+        }
+    return out;
+}
+string xml(const E &e)
+{
+    string s = "<" + e.tag;
+    for (auto &[key, value] : e.attrs)
+        s += " " + key + "=\"" + escaped(value) + "\"";
+    if (e.children.empty())
+        return s + "/>\n";
+    s += ">\n";
+    for (auto &child : e.children)
+        s += "  " + xml(child);
+    return s + "</" + e.tag + ">\n";
+}
+string content(const Document &d)
+{
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + xml(d.root);
+}
+bool dirty()
+{
+    return active() && content(doc) != baseline;
+}
+bool discard(HWND h)
+{
+    return !dirty() || MessageBox(h, "Discard unsaved scenario changes?", "Scenario",
+                                  MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+}
+optional<Launch> previousEnvironment;
+bool previousFog=false,previousClouds=false;
+void clear()
+{
+    leaveLayout();
+    if(previousEnvironment){
+        updateEnvironment(*previousEnvironment);
+        previousEnvironment.reset();
+        previewFog=previousFog;
+        previewClouds=previousClouds;
+    }
+    pathInScene.clear();
+    doc = {};
+    preview.reset();
+    undo.clear();
+    redo.clear();
+    filename.clear();
+    baseline.clear();
+}
+void write(const filesystem::path &path, const string &text)
+{
+    ofstream out(path, ios::binary);
+    out << text;
+    out.close();
+    if (!out)
+        throw runtime_error("Cannot write " + path.string());
+}
+struct Scratch
+{
+    filesystem::path path;
+    ~Scratch()
+    {
+        error_code ec;
+        filesystem::remove(path, ec);
+    }
+};
+void apply(Document next, bool remember = true, bool opening = false)
+{
+    int index = placeIndex(next.root.attr("entry"));
+    if (places[index].body != v.c.planet)
+        throw runtime_error("Return to the scenario planet before editing.");
+    Scratch tmp{filesystem::path("build") / ("editor-preview-" + to_string(GetCurrentProcessId()) + ".xml")};
+    write(tmp.path, content(next));
+    Launch config;
+    config.loadDensity();
+    config.ignoreScenarioWeather=false;
+    config.selectScenario(tmp.path.string());
+    config.scenarioClouds();
+    auto scene = make_unique<pilot::Scene>();
+    auto skyNodes=[](const Document &d){
+        string result;
+        for(auto &e:d.root.children)
+            if(e.tag=="Water" || e.tag=="cloudLayer" || e.tag=="airRegion" || e.tag=="volumetrics")result+=xml(e);
+        return result;
+    };
+    bool skyChanged=opening || skyNodes(next)!=skyNodes(doc);
+    pilot::Scene::PreviewUnits reusable;
+    if(preview && !skyChanged && next.root.attr("entry")==doc.root.attr("entry")){
+        // Use the complete authored element as the key. A profile, transform
+        // or type change invalidates the old instance, even if its ID matches.
+        map<string,shared_ptr<fleet::Session>> byElement;
+        size_t slot=0;
+        for(auto &e:doc.root.children)if(e.tag=="vehicle"){
+            auto &unit=preview->units.at(slot++);
+            if(e.attr("state")!="deck" && all_of(e.children.begin(),e.children.end(),[](auto &a){return a.tag=="platform";}))byElement.emplace(xml(e),unit.sim);
+        }
+        for(auto &e:next.root.children)if(e.tag=="vehicle"){
+            auto found=byElement.find(xml(e));
+            if(found!=byElement.end())reusable.emplace(e.attr("id"),found->second);
+        }
+    }
+    scene->init(config,*world,pilot::Actor{},&reusable);
+    if(skyChanged){
+        if(!previousEnvironment){
+            previousEnvironment=environment;
+            previousFog=previewFog;
+            previousClouds=previewClouds;
+        }
+        updateEnvironment(config);
+        environment.scenario.clear(); // scratch file expires after loading
+        if(any_of(next.root.children.begin(),next.root.children.end(),[](auto &e){return e.tag=="cloudLayer";}))
+            environment.weather.custom=true;
+        if(!skyNodes(next).empty()){
+            previewFog=previewClouds=true;
+        }
+    }
+    if (remember)
+    {
+        if (undo.size() >= 64)
+            undo.erase(undo.begin());
+        undo.push_back(doc);
+        redo.clear();
+    }
+    live::draftLabels.clear();
+    doc = move(next);
+    preview = move(scene);
+    checkDeckClearance();
+}
+void storeCloudLayer()
+{
+    auto next=doc;
+    auto &children=next.root.children;
+    auto it=find_if(children.begin(),children.end(),[](auto &e){return e.tag=="cloudLayer";});
+    if(it==children.end()){
+        children.emplace_back();
+        it=prev(children.end());
+        it->tag="cloudLayer";
+    }
+    auto &c=environment;
+    auto &a=c.weather;
+    const char *modes[]={"global","local","natural"};
+    auto &attrs=it->attrs;
+    attrs["mode"]=modes[a.mode];
+    attrs["base"]=number(c.cloudBase);
+    attrs["top"]=number(c.cloudTop);
+    attrs["coverage"]=number(c.cloudCover);
+    attrs["density"]=number(c.cloudDensity);
+    attrs["east"]=number(c.cloudEast);
+    attrs["north"]=number(c.cloudNorth);
+    attrs["radius"]=number(a.region);
+    attrs["transition"]=number(a.fade);
+    attrs["seed"]=to_string(a.seed);
+    attrs["evolution"]=number(a.rate);
+    attrs["seasonal"]=to_string(a.seasonal);
+    attrs["motion"]=to_string(a.motion);
+    attrs["layers"]=to_string(a.layers);
+    scenario::apply(move(next));
+}
+void history(bool back)
+{
+    auto &from = back ? undo : redo;
+    auto &to = back ? redo : undo;
+    if (from.empty())
+        return;
+    Document old = doc;
+    apply(from.back(), false);
+    from.pop_back();
+    to.push_back(move(old));
+}
+Camera location(const E &e);
+void place(E &e, V point);
+int toolMode = 0;
+bool visible[3] = {true, true, true}, locked[3] = {};
+int kind(const E &e)
+{
+    return e.tag == "vehicle" ? 0 : e.children[0].tag == "box" ? 1 : 2;
+}
+fleet::Session *unitById(const string &id)
+{
+    if(preview)for(auto &u:preview->units)if(u.id==id)return u.sim.get();
+    return nullptr;
+}
+bool onDeck(const E &e){return e.attr("state")=="deck";}
+bool flying(const E &e){return e.attr("state")=="airborne" || e.attr("state")=="spaceborne";}
+bool pinned(const E &e){return onDeck(e) && (!e.attr("catapult").empty() || !e.attr("station").empty());}
+string uniqueId(string base)
+{
+    base.erase(remove_if(base.begin(),base.end(),[](unsigned char c){
+        return !isalnum(c) && c!='_' && c!='-';
+    }),base.end());
+    if(base.empty())base="Vehicle";
+    base=base.substr(0,50);
+    for(int n=1;;++n){
+        string id=base+to_string(n);
+        if(none_of(doc.root.children.begin(),doc.root.children.end(),[&](auto &e){return e.attr("id")==id;}))
+            return id;
+    }
+}
+// Test the camera ray against the same walkable triangles used by the simulator.
+// The resulting coordinates remain relative to the ship when it moves.
+void checkDeckClearance()
+{
+    deckWarnings.clear();
+    for(auto &e:doc.root.children){
+        if(!onDeck(e))continue;
+        auto id=e.attr("id");
+        auto ship=unitById(e.attr("host")),guest=unitById(id);
+        if(!ship || !guest)continue;
+        auto level=ship->rig->level(e.attr("level"));
+        if(!level)continue;
+        auto q=ship->vehicle.body.attitude.inverse();
+        auto p=q.rotate(fleet::delta(ship->origin,guest->origin));
+        for(auto &wheel:guest->vehicle.spec.wheels){
+            auto contact=p+q.rotate(guest->vehicle.body.attitude.rotate(wheel.mount));
+            if(!ship->rig->floorAt(*level,contact.x,contact.y)){
+                deckWarnings[id]="Check wheel support at edge";
+                break;
+            }
+        }
+        for(auto &other:doc.root.children){
+            if(other.attr("host")!=e.attr("host") || other.attr("level")!=level->id || other.attr("id")==id)continue;
+            auto unit=unitById(other.attr("id"));
+            if(!unit)continue;
+            double radius=guest->vehicle.spec.bodyRadius+unit->vehicle.spec.bodyRadius;
+            if(fleet::delta(guest->origin,unit->origin).length()<radius){
+                deckWarnings[id]="Check spacing with "+other.attr("id");
+                break;
+            }
+        }
+    }
+}
+void releaseStation(int index)
+{
+    auto next=doc;
+    auto &e=next.root.children.at(index);
+    auto ship=unitById(e.attr("host")),guest=unitById(e.attr("id"));
+    auto q=ship->vehicle.body.attitude.inverse();
+    auto p=q.rotate(fleet::delta(ship->origin,guest->origin));
+    auto nose=q.rotate(guest->vehicle.body.attitude.rotate(dyn::X));
+    e.attrs.erase("station");
+    e.attrs.erase("catapult");
+    e.attrs["forward"]=number(p.x);
+    e.attrs["port"]=number(p.y);
+    e.attrs["heading"]=number(-atan2(nose.y,nose.x)/rad);
+    scenario::apply(move(next));
+}
+const fleet::Rig::Level *activeLevel()
+{
+    auto ship=unitById(layoutHost);
+    return ship && ship->rig ? ship->rig->level(layoutLevel):nullptr;
+}
+void drawLayout(HDC dc,int w,int h)
+{
+    auto l=activeLevel();
+    if(!l)return;
+    auto ship=unitById(layoutHost);
+    auto screen=[&](double x,double y,POINT &p){
+        auto c=ship->origin;
+        auto a=ship->vehicle.body.attitude.rotate({x,y,l->high.z});
+        c.translate(a.x,a.y);
+        telemetry::Vehicle u{};
+        u.body=int(c.planet);u.lon=c.lon;u.lat=c.lat;u.alt=c.alt+a.z;
+        return live::project(u,w,h,p);
+    };
+    auto pen=CreatePen(PS_DOT,1,RGB(72,121,134));
+    auto old=SelectObject(dc,pen);
+    int mode=SetBkMode(dc,TRANSPARENT);
+    double step=v.span>100?20:5;
+    auto line=[&](double x,double y,double dx,double dy){
+        POINT a,b;
+        if(screen(x,y,a) && screen(x+dx,y+dy,b)){
+            MoveToEx(dc,a.x,a.y,nullptr);LineTo(dc,b.x,b.y);
+        }
+    };
+    auto lo=l->low,hi=l->high;
+    for(double x=ceil(lo.x/step)*step;x<=hi.x;x+=step)line(x,lo.y,0,hi.y-lo.y);
+    for(double y=ceil(lo.y/step)*step;y<=hi.y;y+=step)line(lo.x,y,hi.x-lo.x,0);
+    SelectObject(dc,old);DeleteObject(pen);
+    SetBkMode(dc,mode);
+    SetTextColor(dc,RGB(108,241,216));
+    auto title="  "+layoutHost+"  /  "+l->name+"   |   "+to_string(int(step))+" m grid   |   Shift-drag to snap   |   Esc to exit  ";
+    TextOutA(dc,12,12,title.c_str(),int(title.size()));
+    if(doc.selected>=0){
+        auto warning=deckWarnings.find(doc.root.children.at(doc.selected).attr("id"));
+        if(warning!=deckWarnings.end()){
+            SetTextColor(dc,RGB(255,193,100));
+            TextOutA(dc,12,32,warning->second.c_str(),int(warning->second.size()));
+        }
+    }
+    for(auto &site:l->stations){
+        POINT p;
+        if(!screen(site.point.x,site.point.y,p))continue;
+        bool used=false;
+        for(auto &e:doc.root.children)if(e.attr("host")==layoutHost &&
+            ((e.attr("level")==l->id && e.attr("station")==site.id) ||
+             (!site.catapult.empty() && e.attr("catapult")==site.catapult)))used=true;
+        SetTextColor(dc,used?RGB(255,193,100):RGB(108,241,216));
+        auto text="+ "+site.name+(used?" (occupied)":"");
+        TextOutA(dc,p.x-3,p.y-7,text.c_str(),int(text.size()));
+    }
+}
+void editLevel(string host,string key)
+{
+    layoutHost=host;layoutLevel=key;
+    auto l=activeLevel();
+    if(!l){leaveLayout();return;}
+    auto ship=unitById(host);
+    live::follow=-1;
+    v.map=true;v.fly=false;v.focus.reset();v.zoom=0;
+    auto q=ship->vehicle.body.attitude;
+    auto a=q.rotate((l->low+l->high)*.5),nose=q.rotate(dyn::X);
+    v.c.lon=ship->origin.lon;v.c.lat=ship->origin.lat;
+    v.c.translate(a.x,a.y);
+    v.c.pitch=-90*rad;v.c.yaw=atan2(nose.x,nose.y)-90*rad;
+    auto size=l->high-l->low;
+    v.span=max(size.x,size.y)*.6;
+    v.c.alt=ship->origin.alt+35+v.span/.62;
+    live::layoutOverlay=drawLayout;
+}
+bool pickDeck(E &e,Ray ray)
+{
+    if(!preview || !here() || !visible[0])return false;
+    double nearest=1e12;
+    string id,level;
+    V point{};
+    for(auto &u:preview->units){
+        auto &ship=*u.sim;
+        if(!ship.isDeck() || u.id==e.attr("id"))continue;
+        Chart b(ship.origin.lon,ship.origin.lat);
+        auto local=[&](V d){
+            return ship.vehicle.body.attitude.inverse().rotate({d.dot(b.east),d.dot(b.north),d.dot(b.up)});
+        };
+        V start=local(ray.origin-b.up*(v.radius()+ship.origin.alt)),dir=local(ray.dir);
+        for(auto &panel:ship.panels){
+            auto node=ship.rig->deckFaces.at(&panel-ship.panels.data()).node;
+            if(auto l=activeLevel();l && (u.id!=layoutHost || !l->owns(node)))continue;
+            double slope=dir.dot(panel.normal);
+            if(!panel.inv || panel.normal.z<.5 || slope>=-1e-6)continue;
+            double t=(panel.a-start).dot(panel.normal)/slope;
+            if(t<=0 || t>=nearest)continue;
+            V d=start+dir*t-panel.a;
+            double a=d.cross(panel.v).z*panel.inv,bary=panel.u.cross(d).z*panel.inv;
+            if(min({a,bary,1-a-bary})< -1e-7)continue;
+            nearest=t;
+            point=start+dir*t;
+            id=u.id;
+            level.clear();
+            for(auto &l:ship.rig->levels)if(l.owns(node)){level=l.id;break;}
+        }
+    }
+    if(id.empty())return false;
+    e.attrs["state"]="deck";
+    e.attrs["host"]=id;
+    e.attrs["forward"]=number(point.x);
+    e.attrs["port"]=number(point.y);
+    if(level.empty())e.attrs["height"]=number(point.z+.25);
+    else e.attrs["level"]=level;
+    e.attrs["heading"]="0";
+    return true;
+}
+#include "editor_gizmo.inl"
+void draw()
+{
+    live::draft.clear();
+    // Scene::draw begins its own object pass. A second pass would age out
+    // the previous frame's cached meshes before they can be reused.
+    if (!preview || !here())
+    {
+        gpu->beginObjects();
+        gpu->lights.clear();
+        return;
+    }
+    auto c = v.c;
+    TemporaryPose pose;
+    preview->walker = c;
+    preview->viewed = -1;
+    if(!v.map || !activeLevel())leaveLayout();
+    auto level=activeLevel();
+    auto included=[&](const E &e){
+        if(!level)return true;
+        if(e.attr("host")!=layoutHost)return false;
+        if(!e.attr("level").empty())return e.attr("level")==layoutLevel;
+        for(auto &s:level->stations)if(!s.catapult.empty() && s.catapult==e.attr("catapult"))return true;
+        return false;
+    };
+    if (!level && visible[0] && visible[1] && visible[2])
+        preview->draw(c, *gpu, *world, false);
+    else
+    {
+        // Filter the display copy only. Scenario data and pilot assignment remain intact.
+        auto filtered = make_unique<pilot::Scene>();
+        filtered->walker = c;
+        filtered->viewed = -1;
+        if (visible[0]){
+            size_t slot=0;
+            for(auto &e:doc.root.children)if(e.tag=="vehicle"){
+                auto &unit=preview->units.at(slot++);
+                if(included(e) || unit.id==layoutHost)filtered->units.push_back(unit);
+            }
+        }
+        struct Restore { fleet::Rig *rig=nullptr; ~Restore(){if(rig)rig->isolatedLevel=-1;} } restore;
+        if(level){
+            restore.rig=unitById(layoutHost)->rig.get();
+            restore.rig->isolatedLevel=int(level-restore.rig->levels.data());
+        }
+        for (auto &area : preview->areas)
+            if (!level && visible[area.items.front().light ? 2 : 1])
+                filtered->areas.push_back(area);
+        filtered->draw(c, *gpu, *world, false);
+    }
+    size_t j = 0, k = 0;
+    for (int i = 0; i < int(doc.root.children.size()); i++)
+    {
+        auto &e = gesture.valid && gesture.index == i ? gesture.item : doc.root.children[i];
+        if(!included(e) || !manipulable(e)){
+            j+=e.tag=="vehicle";
+            k+=e.tag=="area";
+            continue;
+        }
+        live::DraftMarker m{};
+        m.index = i;
+        m.selected = i == doc.selected;
+        auto &u = m.u;
+        u.body = int(v.c.planet);
+        u.heading = heading(e);
+        strncpy_s(u.id, e.attr("id").c_str(), _TRUNCATE);
+        if (e.tag == "area")
+        {
+            auto &area = preview->areas.at(k++);
+            u.lon = area.center.lon;
+            u.lat = area.center.lat;
+            u.alt = area.center.alt + area.items[0].offset.z;
+            m.rotate = box(e);
+            strncpy_s(u.type, m.rotate ? "Box" : "Light", _TRUNCATE);
+        }
+        else
+        {
+            auto &sim = *preview->units.at(j++).sim;
+            m.altitude=flying(e);
+            m.fixed=pinned(e);
+            if(onDeck(e)){
+                auto nose=sim.vehicle.body.attitude.rotate(dyn::X);
+                u.heading=atan2(nose.x,nose.y);
+            }
+            u.lon = sim.origin.lon;
+            u.lat = sim.origin.lat;
+            u.alt = sim.origin.alt;
+            strncpy_s(u.type, sim.type.c_str(), _TRUNCATE);
+        }
+        if (visible[kind(e)] && !locked[kind(e)])
+            live::draft.push_back(m);
+    }
+}
+void open(E root)
+{
+    leaveLayout();
+    if (root.tag != "scenario")
+        throw runtime_error("Expected a scenario.");
+    int index = placeIndex(root.attr("entry"));
+    live::follow = -1;
+    go(index);
+    apply({root}, false, true);
+    pathInScene.clear();
+    filename.clear();
+    baseline.clear();
+    undo.clear();
+    redo.clear();
+    for (int i = 0; i < int(doc.root.children.size()); i++)
+        if (manipulable(doc.root.children[i]))
+        {
+            doc.selected = i;
+            if(doc.root.children[i].tag=="vehicle"){
+                auto &sim=*preview->units.front().sim;
+                v.c.lon=sim.origin.lon;
+                v.c.lat=sim.origin.lat;
+                v.c.alt=sim.origin.alt;
+                double distance=sim.type=="Truman"?370:52;
+                v.c.translate(0,-distance);
+                v.c.alt+=distance*.65;
+                v.c.pitch=-atan(.65);
+                v.c.yaw=0;
+                v.focus.reset();
+            }
+            break;
+        }
+}
+Camera location(const E &e)
+{
+    if(onDeck(e)){
+        if(auto unit=unitById(e.attr("id")))return unit->origin;
+    }
+    auto &p = places[placeIndex(doc.root.attr("entry"))];
+    Camera c;
+    c.planet = p.body;
+    c.lat = p.lat;
+    c.lon = p.lon;
+    c.yaw = p.heading * rad;
+    return pilot::Scene::location(e, c);
+}
+void place(E &e, V point)
+{
+    e.attrs.erase("east");
+    e.attrs.erase("north");
+    e.attrs["lat"] = number(latitude(point));
+    e.attrs["lon"] = number(longitude(point));
+}
+void focus()
+{
+    if (doc.selected < 0 || !here())
+        return;
+    auto &e=doc.root.children[doc.selected];
+    auto c = location(e);
+    if(e.tag=="vehicle")if(auto unit=unitById(e.attr("id")))c=unit->origin;
+    live::follow = -1;
+    v.map = true;
+    v.c.lat = c.lat;
+    v.c.lon = c.lon;
+    v.c.yaw = 0;
+    v.c.pitch = -90 * rad;
+    v.span = 120;
+    if(e.tag=="vehicle"){
+        auto unit=unitById(e.attr("id"));
+        if(unit)v.span=clamp(double(unit->model.spec.bodyRadius)*1.6,25.,500.);
+        if(flying(e)){
+            v.map=false;
+            v.c.alt=c.alt+v.span/.62;
+        }
+    }
+    if(v.map)v.c.alt=max(c.alt,world->ground(c.lon,c.lat))+v.span/.62;
+    v.zoom = 0;
+    v.focus.reset();
+}
+string field(HWND h, int id)
+{
+    char text[512];
+    GetDlgItemTextA(h, id, text, sizeof(text));
+    return text;
+}
+void requireID(const string &id)
+{
+    if (id.empty() || id.size() > 64 ||
+        id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != string::npos)
+        throw runtime_error("Use 1-64 letters, digits, underscores or hyphens.");
+}
+void persist(Document next, const string &name, filesystem::path dir = "scenarios")
+{
+    requireID(name);
+    string file = name + ".xml";
+    filesystem::path dest = dir / file;
+    auto text = content(next);
+    Scratch temp{dir / (".world-editor-" + to_string(GetCurrentProcessId()) + ".tmp")};
+    write(temp.path, text);
+    auto check = E::read(temp.path);
+    if (check.tag != "scenario" || check.children.size() != next.root.children.size())
+        throw runtime_error("Invalid scenario XML");
+    bool replace = file == filename;
+    if (replace)
+    {
+        ifstream in(dest, ios::binary);
+        if (!in || string(istreambuf_iterator<char>(in), {}) != baseline)
+            throw runtime_error("File changed externally. Use Save As.");
+    }
+    if (!MoveFileExW(temp.path.c_str(), dest.c_str(),
+                     MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0)))
+        throw runtime_error("Could not save. Choose a new file name or check write permissions.");
+    filename = file;
+    baseline = text;
+    doc = move(next);
+}
+struct Form
+{
+    bool saving, adding;
+    E item;
+};
+void choices(HWND h,int control,const vector<string> &items,string value)
+{
+    SendDlgItemMessage(h,control,CB_RESETCONTENT,0,0);
+    int selected=0;
+    for(auto &item:items){
+        auto i=SendDlgItemMessage(h,control,CB_ADDSTRING,0,LPARAM(item.c_str()));
+        if(item==value)selected=int(i);
+    }
+    SendDlgItemMessage(h,control,CB_SETCURSEL,selected,0);
+}
+void profileChoices(HWND h,string current)
+{
+    vector<string> list={"Automatic"};
+    auto info=fleet::startInfo(field(h,302));
+    list.insert(list.end(),info.names.begin(),info.names.end());
+    choices(h,311,list,current);
+    EnableWindow(GetDlgItem(h,311),list.size()>1);
+}
+const fleet::Rig::Level *chosenLevel(HWND h)
+{
+    int i=int(SendDlgItemMessage(h,319,CB_GETCURSEL,0,0))-1;
+    auto ship=unitById(field(h,315));
+    return ship && ship->rig && i>=0 ? &ship->rig->levels.at(i):nullptr;
+}
+void levelChoices(HWND h,string key,bool first)
+{
+    vector<string> list={"Automatic"};
+    int index=0;
+    if(auto ship=unitById(field(h,315)))
+        if(ship->rig)for(auto &l:ship->rig->levels){
+            list.push_back(l.name);
+            if(key==l.id || (first && list.size()==2))index=int(list.size())-1;
+        }
+    choices(h,319,list,"");
+    SendDlgItemMessage(h,319,CB_SETCURSEL,index,0);
+}
+void stationChoices(HWND h,string station,bool center=false)
+{
+    vector<string> list={"Free on deck"};
+    if(auto l=chosenLevel(h)){
+        int index=0;
+        for(auto &site:l->stations){
+            list.push_back(site.name);
+            if(site.id==station)index=int(list.size())-1;
+        }
+        choices(h,316,list,"");
+        SendDlgItemMessage(h,316,CB_SETCURSEL,index,0);
+        if(center){
+            auto p=(l->low+l->high)*.5;
+            SetDlgItemTextA(h,317,number(p.x*displayUnits::length()).c_str());
+            SetDlgItemTextA(h,318,number(p.y*displayUnits::length()).c_str());
+        }
+    }else{
+        if(auto ship=unitById(field(h,315)))
+            if(ship->rig)for(auto &rail:ship->rig->rails)list.push_back(rail.name);
+        choices(h,316,list,station);
+    }
+}
+void enableFields(HWND h)
+{
+    string state=field(h,303);
+    bool flight=state=="airborne" || state=="spaceborne", deck=state=="deck";
+    bool freeDeck=deck && SendDlgItemMessage(h,316,CB_GETCURSEL,0,0)==0;
+    for(int id:{307,309,312,313})EnableWindow(GetDlgItem(h,id),flight);
+    for(int id:{304,305})EnableWindow(GetDlgItem(h,id),!deck);
+    for(int id:{315,316,319})EnableWindow(GetDlgItem(h,id),deck);
+    for(int id:{317,318})EnableWindow(GetDlgItem(h,id),freeDeck);
+    EnableWindow(GetDlgItem(h,306),!deck || freeDeck);
+    EnableWindow(GetDlgItem(h,308),flight || state=="floating");
+    EnableWindow(GetDlgItem(h,314),state=="floating");
+    SetDlgItemText(h,206,deck?"Relative HDG (deg)":"Heading (deg)");
+    SetDlgItemText(h,320,deck?"Choose host, level and station. Free placement uses ship-relative offsets.":
+        state=="airborne"?"Altitude is above sea level. Leave speed blank for automatic speed.":
+        flight?"Altitude is above sea level. Positive climb values move up.":
+        state=="floating"?"Place a buoyant vessel on water. Speed is along its heading.":
+        "The vehicle rests on the surface. Heading is clockwise from north.");
+}
+bool exerciseDialog = false;
+string testError;
+INT_PTR CALLBACK dialog(HWND h, UINT msg, WPARAM key, LPARAM arg)
+{
+    try
+    {
+        if (msg == WM_INITDIALOG)
+        {
+            SetWindowLongPtr(h, DWLP_USER, arg);
+            auto &f = *reinterpret_cast<Form *>(arg);
+            if (f.saving)
+            {
+                SetDlgItemText(h, 301, filesystem::path(filename).stem().string().c_str());
+                SetDlgItemText(h, 302, doc.root.attr("description").c_str());
+                return TRUE;
+            }
+            auto &e = f.item;
+            auto c = location(e);
+            auto set = [&](int id, string text) { SetDlgItemText(h, id, text.c_str()); };
+            set(301, e.attr("id"));
+            set(304, number(c.lat));
+            set(305, number(c.lon));
+            set(306, number(c.yaw / rad));
+            if (displayUnits::imperial)
+            {
+                set(207, "Altitude MSL (ft)");
+                set(208, "Speed (mph)");
+            }
+            set(307, displayUnits::scaled(e.attr("altitude", number(world->ground(c.lon, c.lat) + 500)), displayUnits::length()));
+            set(308, e.attrs.contains("speed") ? displayUnits::scaled(e.attr("speed"),displayUnits::speed()) : "");
+
+            set(309, e.attr("pitch", "0"));
+            SetWindowText(h,f.adding?"Add vehicle to scenario":"Edit scenario vehicle");
+            SetDlgItemText(h,IDOK,f.adding?"Add vehicle":"Apply");
+            choices(h,302,fleet::catalog(),e.attr("type","Trainer"));
+            profileChoices(h,e.attr("profile"));
+            vector<string> hosts;
+            if(preview)for(auto &u:preview->units){
+                if(!f.adding && u.id==e.attr("id"))break;
+                if(u.sim->isDeck())hosts.push_back(u.id);
+            }
+            vector<string> states={"parked","airborne","floating","spaceborne"};
+            if(!hosts.empty())states.push_back("deck");
+            choices(h,303,states,e.attr("state","parked"));
+            choices(h,315,hosts,e.attr("host"));
+            levelChoices(h,e.attr("level"),!onDeck(e));
+            stationChoices(h,e.attr("station",e.attr("catapult")));
+            if(onDeck(e))set(306,e.attr("heading","0"));
+            if(pinned(e)){
+                auto ship=unitById(e.attr("host")),unit=unitById(e.attr("id"));
+                if(ship && unit){
+                    auto inverse=ship->vehicle.body.attitude.inverse();
+                    auto offset=inverse.rotate(fleet::delta(ship->origin,unit->origin));
+                    auto forward=inverse.rotate(unit->vehicle.body.attitude.rotate(dyn::X));
+                    set(306,number(-atan2(forward.y,forward.x)/rad));
+                    set(317,number(offset.x*displayUnits::length()));
+                    set(318,number(offset.y*displayUnits::length()));
+                }
+            }
+            set(312,displayUnits::scaled(e.attr("verticalSpeed","0"),displayUnits::speed()));
+            set(313,e.attr("bank","0"));
+            set(314,e.attr("throttle","0"));
+            if(!pinned(e))set(317,displayUnits::scaled(e.attr("forward","0"),displayUnits::length()));
+            if(!pinned(e))set(318,displayUnits::scaled(e.attr("port","0"),displayUnits::length()));
+            if(displayUnits::imperial){
+                set(212,"Climb (mph)");
+                set(217,"Forward (ft)");
+                set(218,"Port (ft)");
+            }
+            bool first=none_of(doc.root.children.begin(),doc.root.children.end(),[](auto &n){return n.tag=="vehicle";});
+            CheckDlgButton(h,310,(f.adding?first:doc.pilotNode().attr("vehicle")==e.attr("id"))?BST_CHECKED:BST_UNCHECKED);
+            enableFields(h);
+            if (exerciseDialog)
+                PostMessage(h, WM_COMMAND, IDOK, 0);
+            return TRUE;
+        }
+        if (msg != WM_COMMAND)
+            return FALSE;
+        if (LOWORD(key) == IDCANCEL)
+        {
+            EndDialog(h, IDCANCEL);
+            return TRUE;
+        }
+        if(HIWORD(key)==CBN_SELCHANGE){
+            int id=LOWORD(key);
+            if(id==302)profileChoices(h,"");
+            if(id==315)levelChoices(h,"",true);
+            if(id==315 || id==319)stationChoices(h,"",true);
+            enableFields(h);
+            return TRUE;
+        }
+        if (LOWORD(key) != IDOK)
+            return FALSE;
+        auto &f = *reinterpret_cast<Form *>(GetWindowLongPtr(h, DWLP_USER));
+        auto next = doc;
+        auto id = field(h, 301);
+        requireID(id);
+        if (f.saving)
+        {
+            next.root.attrs["description"] = field(h, 302);
+            persist(next, id);
+        }
+        else
+        {
+            auto e = f.item;
+            auto &a = e.attrs;
+            string state = field(h, 303);
+            auto num = [&](int control, double limit) {
+                double factor = control==307 || control==317 || control==318 ? displayUnits::length() :
+                                control==308 || control==312 ? displayUnits::speed() : 1.;
+                istringstream in(displayUnits::scaled(field(h, control), 1 / factor));
+                double x;
+                string extra;
+                if (!(in >> x) || in >> extra || !(abs(x) <= limit))
+                    throw runtime_error("Invalid coordinate, angle, altitude or speed.");
+                return number(x);
+            };
+            if (IsDlgButtonChecked(h, 310) == BST_CHECKED)
+                next.pilotNode().attrs["vehicle"] = id;
+            else if (!f.adding && next.pilotNode().attr("vehicle") == e.attr("id"))
+                next.pilotNode().attrs.erase("vehicle");
+            a["id"] = id;
+            a["type"] = field(h, 302);
+            a["state"] = state;
+            if(SendDlgItemMessage(h,311,CB_GETCURSEL,0,0)>0)a["profile"]=field(h,311);
+            else a.erase("profile");
+            if(!f.adding && id!=f.item.attr("id"))
+                for(auto &other:next.root.children)
+                    if(other.attr("host")==f.item.attr("id"))other.attrs["host"]=id;
+            if (state != f.item.attr("state", "parked"))
+            {
+                a.erase("verticalSpeed");
+                a.erase("bank");
+                a.erase("throttle");
+            }
+            if (!onDeck(e) && (f.adding || onDeck(f.item) || field(h, 304) != number(location(f.item).lat) ||
+                field(h, 305) != number(location(f.item).lon)))
+            {
+                a.erase("east");
+                a.erase("north");
+                a["lat"] = num(304, 90);
+                a["lon"] = num(305, 180);
+            }
+            a["heading"] = num(306, 360);
+            if (state == "spaceborne" || state == "airborne")
+            {
+                a["altitude"] = num(307, 50000000);
+                a["pitch"] = num(309, 90);
+            }
+            else
+            {
+                a.erase("altitude");
+                a.erase("pitch");
+            }
+            if(flying(e)){
+                a["verticalSpeed"]=num(312,100000);
+                a["bank"]=num(313,180);
+            }
+            if(flying(e) || state=="floating"){
+                if(field(h,308).empty()){
+                    if(state=="airborne")a.erase("speed");
+                    else a["speed"]="0";
+                }else a["speed"]=num(308,100000);
+            }else a.erase("speed");
+            if(state=="floating"){
+                a["throttle"]=num(314,1);
+                if(stod(a["throttle"])<0)throw runtime_error("Throttle must be between 0 and 1.");
+            }
+            if(onDeck(e)){
+                for(auto name:{"east","north","lat","lon"})a.erase(name);
+                a["host"]=field(h,315);
+                if(a["host"]!=f.item.attr("host"))a.erase("height");
+                auto level=chosenLevel(h);
+                for(auto key:{"catapult","station","level"})a.erase(key);
+                if(level){a["level"]=level->id;a.erase("height");}
+                int site=int(SendDlgItemMessage(h,316,CB_GETCURSEL,0,0))-1;
+                if(site>=0){
+                    if(level)a["station"]=level->stations.at(site).id;
+                    else a["catapult"]=field(h,316);
+                    for(auto name:{"forward","port","heading","height"})a.erase(name);
+                }else{
+                    a["forward"]=num(317,10000);
+                    a["port"]=num(318,10000);
+                }
+            }else for(auto name:{"host","catapult","level","station","forward","port","height"})a.erase(name);
+            if (f.adding)
+            {
+                next.selected = int(next.root.children.size());
+                next.root.children.push_back(e);
+            }
+            else
+                next.root.children[next.selected] = e;
+            apply(move(next));
+        }
+        EndDialog(h, IDOK);
+    }
+    catch (const exception &e)
+    {
+        if (exerciseDialog)
+        {
+            testError = e.what();
+            EndDialog(h, IDCANCEL);
+            return TRUE;
+        }
+        MessageBox(h, e.what(), "Scenario", MB_ICONWARNING);
+        if (msg == WM_INITDIALOG)
+            EndDialog(h, IDCANCEL);
+    }
+    return TRUE;
+}
+
+bool form(HWND h, Form f)
+{
+    auto rc = DialogBoxParam(GetModuleHandle(nullptr), MAKEINTRESOURCE(f.saving ? 203 : 202), h, dialog, LPARAM(&f));
+    if (rc == -1)
+        throw runtime_error("Cannot open scenario dialog.");
+    return rc == IDOK;
+}
+bool save(HWND h, bool as = false)
+{
+    if (as || filename.empty())
+        return form(h, {true, false, {}});
+    if (dirty())
+        persist(doc, filesystem::path(filename).stem().string());
+    return true;
+}
+void launch(HWND h)
+{
+    if (!save(h))
+        return;
+    auto date =
+        Astronomy_UtcFromTime(Astronomy_AddDays(Astronomy_MakeTime(2026, 6, 21, 0, 0, 0), v.c.hour / 24 + .000000001));
+    char args[256];
+    sprintf_s(args, "--scenario %s --zone UTC --date %04d-%02d-%02d --time %02d:%02d", filename.c_str(), date.year,
+              date.month, date.day, date.hour, date.minute);
+    auto exe = filesystem::absolute("build/Release/Sim2027.exe");
+    if (INT_PTR(ShellExecuteA(h, "open", exe.string().c_str(), args, filesystem::current_path().string().c_str(),
+                              SW_SHOWNORMAL)) <= 32)
+        throw runtime_error("Unable to start Sim2027.");
+}
+#include "editor_scenery.inl"
+void populate()
+{
+    while (GetMenuItemCount(menu) > 0)
+        DeleteMenu(menu, 0, MF_BYPOSITION);
+    auto add = [](int id, string text, bool enabled = true) {
+        AppendMenu(menu, enabled ? MF_STRING : MF_GRAYED, id, text.c_str());
+    };
+    add(40, "New at current entry\tCtrl+N");
+    auto sub = CreatePopupMenu();
+    files = pilot::scenarios();
+    for (unsigned i = 0; i < files.size() && i < 5000; i++)
+        AppendMenu(sub, MF_STRING, 30000 + i, files[i].c_str());
+    AppendMenu(menu, MF_POPUP, UINT_PTR(sub), "Open as copy");
+    if (!active())
+        return;
+    add(41, "Save\tCtrl+S");
+    add(42, "Save as...");
+    add(43, "Launch at editor UTC\tF5");
+    add(44, "Close scenario");
+    AppendMenu(menu, MF_SEPARATOR, 0, nullptr);
+    add(45, "Add vehicle at selected point...\tA", here() && v.focus.has_value());
+    add(52, "Add scenery box...\tB", here() && v.focus.has_value());
+    add(53, "Add point light...\tL", here() && v.focus.has_value());
+    bool ok = here() && doc.selected >= 0;
+    add(46, "Edit selection...\tEnter", ok);
+    add(47, "Move selection to point\tM", ok && v.focus.has_value());
+    add(48, "Remove selection\tDel", ok);
+    add(49, "Frame selection\tF", ok);
+    add(50, "Undo\tCtrl+Z", here() && !undo.empty());
+    add(51, "Redo\tCtrl+Y", here() && !redo.empty());
+    AppendMenu(menu, MF_SEPARATOR, 0, nullptr);
+    for (int i = 0; i < int(doc.root.children.size()); i++)
+    {
+        auto &e = doc.root.children[i];
+        if (manipulable(e))
+        {
+            add(35000 + i,
+                e.attr("id") + "   /   " + (e.tag == "area" ? e.children[0].tag : e.attr("type")) +
+                    (doc.pilotNode().attr("vehicle") == e.attr("id") ? "   (pilot)" : ""),
+                here());
+            if (i == doc.selected)
+                CheckMenuItem(menu, 35000 + i, MF_CHECKED);
+        }
+    }
+}
+string title()
+{
+    if (!active())
+        return {};
+    string t = filename.empty() ? "Untitled" : filename;
+    if (dirty())
+        t += " *";
+    if (gesture.valid && gesture.mode == 2)
+        t += "  " + number(round(heading(gesture.item) / rad * 10) / 10) + " deg";
+    if (doc.selected >= 0)
+        t += " / " + doc.root.children[doc.selected].attr("id");
+    return t + "   |   ";
+}
+void command(HWND h, int id)
+{
+    try
+    {
+        if (!world)
+            return;
+        if (id >= 35000)
+        {
+            auto &item = doc.root.children.at(id - 35000);
+            if (!visible[kind(item)] || locked[kind(item)])
+                return;
+            toolMode = 0;
+            doc.selected = id - 35000;
+            return;
+        }
+        if (id >= 30000)
+        {
+            if (discard(h))
+                open(E::read(filesystem::path("scenarios") / files.at(id - 30000)));
+            return;
+        }
+        if (id == 40)
+        {
+            if (!discard(h))
+                return;
+            clear();
+            doc.root.tag = "scenario";
+            doc.root.attrs["entry"] = places[v.c.homeIndex].id;
+            E pilot;
+            pilot.tag = "pilot";
+            doc.root.children.push_back(pilot);
+            live::follow = -1;
+            return;
+        }
+        if (!active())
+            return;
+        if (id == 41 || id == 42)
+        {
+            save(h, id == 42);
+            return;
+        }
+        if (id == 43)
+        {
+            launch(h);
+            return;
+        }
+        if (id == 44)
+        {
+            if (discard(h))
+                clear();
+            return;
+        }
+        if (!here())
+            throw runtime_error("Return to the scenario planet to edit vehicles.");
+        if (id == 50 || id == 51)
+        {
+            history(id == 50);
+            return;
+        }
+        if (id == 45 || id == 47 || id == 52 || id == 53)
+            if (!v.focus)
+                throw runtime_error("Left-click the ground first.");
+        if (id == 52 || id == 53)
+        {
+            sceneryForm(h, sceneryItem(id == 53, *v.focus), true);
+            return;
+        }
+        if (id == 45)
+        {
+            E e;
+            e.tag = "vehicle";
+            e.attrs["id"]=uniqueId("Vehicle");
+            place(e, *v.focus);
+            form(h, {false, true, e});
+            return;
+        }
+        if (doc.selected < 0)
+            return;
+        auto next = doc;
+        auto &e = next.root.children[next.selected];
+        if (!visible[kind(e)] || locked[kind(e)])
+            throw runtime_error("Show and unlock the object layer first.");
+        if (id == 46 && e.tag == "area")
+        {
+            sceneryForm(h, e, false);
+            return;
+        }
+        if (id == 46)
+            form(h, {false, false, e});
+        if (id == 47)
+        {
+            if(onDeck(e))throw runtime_error("Use the deck handles or choose a station in Edit vehicle.");
+            place(e, *v.focus);
+            apply(move(next));
+        }
+        if (id == 48)
+        {
+            if(e.tag=="vehicle")
+                for(auto &child:next.root.children)if(child.attr("host")==e.attr("id"))
+                    throw runtime_error("Move or remove "+child.attr("id")+" before removing its host ship.");
+            if (e.tag == "vehicle" && next.pilotNode().attr("vehicle") == e.attr("id"))
+                next.pilotNode().attrs.erase("vehicle");
+            next.root.children.erase(next.root.children.begin() + next.selected);
+            next.selected = -1;
+            apply(move(next));
+        }
+        if (id == 49)
+            focus();
+    }
+    catch (const exception &e)
+    {
+        MessageBox(h, e.what(), "Scenario", MB_ICONWARNING);
+    }
+}
+void testHandles(HWND h)
+{
+    RECT rc;
+    GetClientRect(h, &rc);
+    auto cursor = [&]() {
+        v.c.alt = world->ground(v.c.lon, v.c.lat) + v.span / .62;
+        draw();
+        for (auto &m : live::draft)
+            if (m.selected)
+            {
+                POINT p;
+                if (live::project(m.u, rc.right, rc.bottom, p))
+                    return p;
+            }
+        throw runtime_error("No projected handle");
+    };
+    auto p = cursor();
+    auto mouse = [&](UINT type, int x, int y, bool snap = false) {
+        SendMessage(h, type, snap ? MK_SHIFT : 0, MAKELPARAM(p.x + x, p.y + y));
+    };
+    auto start = content(doc);
+    auto count = undo.size();
+    mouse(WM_LBUTTONDOWN, 0, 0);
+    mouse(WM_MOUSEMOVE, 60, 20);
+    if (!gesture.valid)
+        throw runtime_error("No translation preview");
+    POINT moved = cursor();
+    if (abs(moved.x - p.x - 60) > 2 || abs(moved.y - p.y - 20) > 2)
+        throw runtime_error("Preview drift");
+    SendMessage(h, WM_KEYDOWN, VK_ESCAPE, 0);
+    if (gesture.mode || content(doc) != start || undo.size() != count)
+        throw runtime_error("Gesture cancellation");
+    mouse(WM_LBUTTONDOWN, 0, 0);
+    mouse(WM_MOUSEMOVE, 30, 10);
+    mouse(WM_LBUTTONUP, 60, 20);
+    if (undo.size() != count + 1 || content(doc) == start)
+        throw runtime_error("Drag commit");
+    history(true);
+    if (content(doc) != start)
+        throw runtime_error("Drag undo");
+    p = cursor();
+    mouse(WM_LBUTTONDOWN, 0, -43);
+    mouse(WM_MOUSEMOVE, 43, 0, true);
+    mouse(WM_LBUTTONUP, 43, 0, true);
+    double angle = heading(doc.root.children[doc.selected]) / rad;
+    if (undo.size() != count + 1 || abs(angle - 90) > 1e-5)
+        throw runtime_error("Heading snap: " + number(angle));
+    history(true);
+    if (content(doc) != start)
+        throw runtime_error("Rotation undo");
+}
+void testStartControls(HWND h,string name)
+{
+    if(name=="TrumanElevator"){
+        double upper=unitById("Sedan")->origin.alt;
+        auto next=doc;
+        E platform;
+        platform.tag="platform";
+        platform.attrs={{"level","Elevator1"},{"position","lower"}};
+        next.root.children.at(2).children.push_back(platform);
+        next.root.children.at(3).attrs["level"]="Elevator1";
+        apply(move(next));
+        double drop=upper-unitById("Sedan")->origin.alt;
+        if(abs(drop-15.545)>.2)throw runtime_error("Elevator drop "+number(drop));
+        history(true);
+    }
+    if(name=="MauiAirWing"){
+        auto saved=v;
+        editLevel("Truman","Hangar");
+        draw();
+        if(live::draft.size()!=1 || live::draft.front().index!=3)throw runtime_error("Hangar isolation");
+        leaveLayout();v=saved;
+        releaseStation(3);
+        if(pinned(doc.root.children.at(3)) || abs(stod(doc.root.children.at(3).attr("forward"))+60)>.1)
+            throw runtime_error("Releasing a hangar station moved the aircraft");
+        history(true);
+        auto ship=unitById("Truman");
+        for(int i:{2,3}){
+            doc.selected=i;
+            auto e=doc.root.children.at(i);
+            double z=unitById(e.attr("id"))->origin.alt-ship->origin.alt;
+            if(abs(z-(i==2?25.32:9.81))>4 || preview->occupied!=1)throw runtime_error("Maui start height "+number(z));
+            exerciseDialog=true;
+            bool ok=form(h,{false,false,e});
+            exerciseDialog=false;
+            if(!ok || doc.root.children.at(i).attr("station")!=e.attr("station"))throw runtime_error("Maui station "+testError);
+        }
+    }
+    if(name=="TrumanLaunch"){
+        doc.selected=int(doc.root.children.size())-1;
+        auto e=doc.root.children.at(doc.selected);
+        if(!pinned(e))throw runtime_error("Expected a catapult start");
+        auto camera=unitById(e.attr("id"))->origin;
+        auto up=Chart(camera.lon,camera.lat).up;
+        E picked;
+        if(!pickDeck(picked,{up*(v.radius()+camera.alt+100),up*(-1)}) ||
+           picked.attr("host")!=e.attr("host"))throw runtime_error("Picking the carrier deck failed");
+        auto carrier=preview->units.front().sim;
+        e.attrs["profile"]="Ready for Takeoff";
+        exerciseDialog=true;
+        bool ok=form(h,{false,false,e});
+        exerciseDialog=false;
+        if(!ok || preview->units.front().sim!=carrier || doc.root.children.at(doc.selected).attr("profile")!="Ready for Takeoff" ||
+           !pinned(doc.root.children.at(doc.selected)))
+            throw runtime_error("Carrier profile and station: "+testError);
+        history(true);
+    }
+    if(name=="SaltLake"){
+        auto saved=v;
+        doc.selected=int(doc.root.children.size())-1;
+        auto original=content(doc);
+        focus();
+        draw();
+        auto &m=live::draft.back();
+        POINT p{};
+        if(!m.altitude || !live::project(m.u,800,600,p) || !begin({p.x+65,p.y},800,600))
+            throw runtime_error("Altitude handle unavailable");
+        double start=m.u.alt;
+        updateGesture({p.x+65,p.y-25},800,600,false);
+        draw();
+        if(live::draft.back().u.alt<=start)throw runtime_error("Altitude preview failed");
+        finish();
+        if(stod(doc.root.children.at(doc.selected).attr("altitude"))<=start)
+            throw runtime_error("Altitude commit failed");
+        history(true);
+        if(content(doc)!=original)throw runtime_error("Altitude undo failed");
+        v=saved;
+    }
+}
+void test(HWND h)
+{
+    go(placeIndex("runway"));
+    command(nullptr, 40);
+    E item;
+    item.tag = "vehicle";
+    item.attrs["id"] = "EditorTest";
+    place(item, Chart(v.c.lon, v.c.lat).up);
+    exerciseDialog = true;
+    bool added = form(nullptr, {false, true, item});
+    exerciseDialog = false;
+    if (!added || !preview || preview->units.size() != 1 || preview->occupied != 0 ||
+        preview->units[0].sim->type != "Trainer")
+        throw runtime_error("New vehicle dialog failed: " + testError);
+    focus();
+    testHandles(h);
+    command(nullptr, 48);
+    if (!preview->units.empty() || !doc.pilotNode().attr("vehicle").empty())
+        throw runtime_error("Vehicle removal failed");
+    exerciseDialog = true;
+    auto point = Chart(v.c.lon, v.c.lat).up;
+    bool made = sceneryForm(h, sceneryItem(false, point), true);
+    exerciseDialog = false;
+    if (!made || preview->areas.size() != 1)
+        throw runtime_error("Box creation " + testError);
+    testHandles(h);
+    toolMode = 3;
+    draw();
+    RECT bounds;
+    GetClientRect(h, &bounds);
+    POINT center;
+    if (!live::project(live::draft[0].u, bounds.right, bounds.bottom, center) ||
+        !begin(center, bounds.right, bounds.bottom))
+        throw runtime_error("Scale handle");
+    updateGesture({center.x + 48, center.y}, bounds.right, bounds.bottom, true);
+    finish();
+    if (abs(preview->areas[0].items[0].offset.z - 3) > 1e-5)
+        throw runtime_error("Scaled box base");
+    history(true);
+    toolMode = 0;
+    exerciseDialog = true;
+    made = sceneryForm(h, sceneryItem(true, Chart(v.c.lon + .0001, v.c.lat).up), true);
+    exerciseDialog = false;
+    if (!made || preview->areas.size() != 2)
+        throw runtime_error("Light creation " + testError);
+    Scratch sceneryFile{filesystem::path("build") / ("scenery-test-" + to_string(GetCurrentProcessId()) + ".xml")};
+    write(sceneryFile.path, content(doc));
+    open(E::read(sceneryFile.path));
+    if (preview->areas.size() != 2 || !preview->areas[1].items[0].light)
+        throw runtime_error("Scenery round trip");
+    clear();
+    open(E::read("scenarios/SaltLake.xml"));
+    if (preview->units.size() != 4 || preview->occupied != 0)
+        throw runtime_error("Pilot load failed");
+    auto next = doc;
+    auto &e = next.root.children[next.selected];
+    auto c = location(e);
+    place(e, Chart(c.lon, c.lat + .0001).up);
+    // Scene::init advances parked suspension for one second. Check exact authored
+    // coordinates separately from the settled model, which can roll on a grade.
+    auto checkPlacement = [&](double expected) {
+        double authored = location(doc.root.children.at(doc.selected)).lat;
+        double settled = preview->units[0].sim->origin.lat;
+        if (abs(authored - expected) > 1e-10 || abs(settled - expected) * rad * v.radius() > 1.)
+            throw runtime_error("Vehicle placement failed. Requested " + number(expected) + " authored " +
+                                number(authored) + " settled " + number(settled));
+    };
+    apply(next);
+    checkPlacement(c.lat + .0001);
+    history(true);
+    checkPlacement(c.lat);
+    history(false);
+    checkPlacement(c.lat + .0001);
+    string name = "testScenario" + to_string(GetCurrentProcessId());
+    Scratch saved{filesystem::path("build") / (name + ".xml")};
+    if (filesystem::exists(saved.path))
+    {
+        saved.path.clear();
+        throw runtime_error("Test file already exists");
+    }
+    persist(doc, name, "build");
+    if (content({E::read(saved.path)}) != content(doc))
+        throw runtime_error("Scenario save failed");
+    next = doc;
+    next.root.attrs["description"] = "Salt Lake & test";
+    persist(next, name, "build");
+    if (E::read(saved.path).attr("description") != "Salt Lake & test")
+        throw runtime_error("Scenario overwrite failed");
+    focus();
+}
+} // namespace scenario

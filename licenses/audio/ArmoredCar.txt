@@ -1,0 +1,14 @@
+Sim2027 Armored Car diesel layers
+Original idle and mechanical character from vehicles/ArmoredCar/engine.wav (existing simulator asset).
+The following Freesound HQ preview excerpts were converted to mono, filtered, pitch stabilized, level adjusted and looped for Sim2027.
+
+low.wav - DAVESTALKER, Diesel Start-Idle-Revs MZ000004.wav, 4.0-10.9 seconds
+https://freesound.org/people/DAVESTALKER/sounds/443319/
+CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+
+mid.wav - Soundholder, tractor Case II CX90 engine rpm ramps engine off mono.wav, 60.0-67.6 seconds
+https://freesound.org/people/Soundholder/sounds/425859/
+high.wav - Soundholder, Renault Master F3500 dCi135 Engine RPM Ramp 2 Mono.wav, 6.65-9.35 seconds
+https://freesound.org/people/Soundholder/sounds/425846/
+Both Soundholder recordings licensed CC BY 3.0 https://creativecommons.org/licenses/by/3.0/
+Retain these credits with distributed mixes and modified samples.

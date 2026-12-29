@@ -1,0 +1,11 @@
+F110-GE-100 shared field recordings
+177th Fighter Wing gas turbine engine testing, Andrew Moseley, New Jersey Air National Guard, January 31 2017.
+VIRIN 170131-Z-YH452-001. Marked public domain by DVIDS. No endorsement implied.
+https://www.dvidshub.net/video/512154/177th-fighter-wing-gas-turbine-engine-testing
+https://commons.wikimedia.org/wiki/File:General_Electric_F110-GE-100_-_177th_Fighter_Wing_gas_turbine_engine_testing.ogv
+
+Derived from the Commons 240p VP9 Opus audio track. Mono downmix, EQ, peak normalization, 48 kHz 16-bit PCM. Loop crossfade in sim_sound.h.
+idle.wav 03:35-03:46 lower steady power
+dry.wav 04:37-04:42 run-up before visible afterburner
+burn.wav 05:06-05:15 visible afterburner
+Names indicate mix roles. Actual RPM and throttle settings are unknown. These are test-cell recordings used as a common layer, not aircraft-specific recordings.

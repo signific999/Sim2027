@@ -1,0 +1,99 @@
+// One premultiplied batch. Emissive particles can add light with zero coverage.
+Texture2D<float4> heatScene:register(t29);
+struct ParticleV {
+ float4 clip:SV_Position;
+ float2 uv:TEXCOORD0;
+ nointerpolation float4 color:TEXCOORD1;
+ nointerpolation float4 params:TEXCOORD2;
+};
+ParticleV vsParticle(uint id:SV_VertexID,uint instance:SV_InstanceID){
+ ParticleV o;
+ uint base=237+instance*3;
+ float4 center=lighting[base],axis=lighting[base+1],tint=lighting[base+2];
+ float phase=frac(axis.w);
+ axis.w=floor(axis.w);
+ float3 p=center.xyz,ray=p-eyeOffset();
+ float d=max(.001,length(ray));
+ float2 uv=float2(id==1||id==2||id==4,id==2||id==4||id==5)*2-1;
+ float3 side=cross(ray/d,axis.xyz);
+ float l=length(side);
+ side=l>.00001?side/l:rightAxis.xyz;
+ float3 along=l>.00001?normalize(cross(side,ray/d)):upAxis.xyz;
+ float r=center.w;
+ if(axis.w==6)r=max(r,d*.0024);
+ if(axis.w==7)r=max(r,d*.0016);
+ o.clip=projectObject(p+side*r*uv.x+along*(r+l)*uv.y);
+ o.uv=uv;
+ float air=patch.z==2?0:exp(-max(0,geo.z+p.y*.5)/9000.);
+ float trans=exp(-d*air*(patch.z==3?.00009:.000055));
+ float day=planetDay(sun.y);
+ if(axis.w==6)tint.a*=lerp(1.,.055,day);
+ if(axis.w==0||axis.w==1){
+   float3 ambient=diffuseEnvironment(float3(0,1,0),day,.05+.24*day);
+   float direct=day*(.28+.28*pow(saturate(dot(sun.xyz,ray/d)),3))*nearbyVisibility(p,float3(0,1,0));
+   float3 local=artificial(p,-ray/d);
+   float3 haze=patch.z==3?float3(.64,.33,.18):float3(.43,.62,.86);
+   tint.rgb=lerp(haze*day,tint.rgb*(ambient+direct+.5*local),trans);
+ }else tint.a*=trans;
+ o.color=float4(display(tint.rgb).rgb,tint.a);
+ o.params=float4(axis.w,r,phase,saturate((d-r*.22)/max(.1,r*.55)));
+ return o;
+}
+float fxHash(float2 p){
+ float3 q=frac(float3(p.xyx)*float3(.1031,.103,.0973));
+ q+=dot(q,q.yzx+33.33);
+ return frac((q.x+q.y)*q.z);
+}
+float fxNoise(float2 p){
+ float2 i=floor(p),f=frac(p); f=f*f*(3-2*f);
+ return lerp(lerp(fxHash(i),fxHash(i+float2(1,0)),f.x),
+             lerp(fxHash(i+float2(0,1)),fxHash(i+1),f.x),f.y);
+}
+float4 psParticle(ParticleV i):SV_Target{
+ float2 uv=i.uv;
+ float r2=dot(uv,uv);
+ clip(1-r2);
+ float z=sceneDepth.Load(int3(i.clip.xy,0));
+ float dz=.08/max(z,1.e-9)-.08/max(i.clip.z,1.e-9);
+ float a=i.color.a*i.params.w*saturate(dz/max(.015,.38*i.params.y));
+ float kind=i.params.x;
+ if(kind==7){
+   float lens=1-smoothstep(.07,.18,r2);
+   float halo=.22*exp2(-5*r2);
+   return float4(i.color.rgb*(lens+halo)*i.color.a*saturate(dz/.01),0);
+ }
+ if(kind==6){
+   float core=exp2(-18*r2)+.16*exp2(-4*r2);
+   return float4(i.color.rgb*core*i.color.a*i.params.w*saturate(dz/.015),0);
+ }
+ float2 q=uv*3+i.params.z*47;
+ float t=bodies[0].z;
+ if(kind==5){
+   if(bodies[0].w==0)return 0;
+   float2 st=i.clip.xy*bodies[0].xy;
+   float2 bend=float2(fxNoise(q+float2(t,-6*t)),fxNoise(q*1.6+float2(0,-9*t)))-.5;
+   float2 src=clamp(st+bend*bodies[0].xy*6*saturate(18*i.clip.w),bodies[0].xy,1-bodies[0].xy);
+   float depth=sceneDepth.Load(int3(src/bodies[0].xy,0));
+   a*=saturate(1-r2)*step(depth,i.clip.z);
+   return float4(heatScene.SampleLevel(linearS,src,0).rgb*a,a);
+ }
+ if(kind==1){ // fragments
+   a*=1-smoothstep(.55,.93,abs(uv.x)+.71*abs(uv.y));
+   return float4(i.color.rgb*a,a);
+ }
+ if(kind==3){ // hot nozzle and wake of incandescent gas
+   float core=exp2(-6*r2);
+   a*=core*(1-r2);
+   return float4(i.color.rgb*a,0);
+ }
+ q.y-=t*(kind==2?3.1:.24);
+ float n=.62*fxNoise(q)+.26*fxNoise(q*2.7)+.12*fxNoise(q*6.1);
+ if(kind==2){
+   float fire=saturate(1-r2*1.2+(n-.55)*1.15);
+   float3 flame=lerp(float3(1,.095,.006),i.color.rgb,pow(fire,4));
+   float opacity=a*fire*(1-r2);
+   return float4(flame*opacity,opacity*.71);
+ }
+ a*=smoothstep(.0,.85,1-r2)*saturate((n-.18)*1.6);
+ return float4(i.color.rgb*a,a);
+}

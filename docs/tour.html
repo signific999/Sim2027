@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#090f16">
+<title>Sim2027 · Interactive tour</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#090f16;color:#fafaf8;font:16px/1.5 "Segoe UI",Arial,sans-serif;--accent:#ffb45a;--edge:clamp(18px,5vw,108px)}
+button,a{color:inherit;font:inherit;cursor:pointer;text-decoration:none}button{border:0;background:none;padding:0}a:hover{color:var(--accent)}:focus-visible{outline:3px solid white;outline-offset:4px}
+header,footer,.line,.brand,.actions,.nav{display:flex;align-items:center;justify-content:space-between;gap:18px}
+header,footer{padding:0 var(--edge);height:72px}header{background:#0c141e} .brand{font-size:23px;font-weight:800;letter-spacing:-1px;gap:10px}.brand svg{width:40px;fill:var(--accent)}.brand span{color:var(--accent)}
+.actions{font-size:14px;font-weight:600;gap:26px}.release{border:1px solid #50606f;border-radius:6px;padding:7px 14px}
+.hero{position:relative;isolation:isolate;min-height:clamp(530px,calc(100svh - 310px),940px);display:flex;flex-direction:column;justify-content:space-between;padding:26px var(--edge) 22px;gap:260px}
+#photo,.hero:after{position:absolute;inset:0;width:100%;height:100%;z-index:-2;object-fit:cover;object-position:50% 41%}
+.hero:after{content:"";z-index:-1;background:linear-gradient(#050b1466,transparent 24%,transparent 42%,#090f16ba 75%,#090f16 100%)}
+.mono,.count,small{font:600 12px/1.4 Consolas,monospace;letter-spacing:1.6px;text-transform:uppercase}
+.top{text-shadow:0 1px 4px black}.badge{display:flex;align-items:center;gap:10px}.badge:before{content:"";background:var(--accent);width:24px;height:3px}
+#expand,.arrow{height:44px;width:44px;display:grid;place-items:center;background:#0b152399;border:1px solid #ffffff70;border-radius:50%}
+svg{width:21px;display:block}#expand:hover,.arrow:hover,#switch:hover{background:#263646}
+.copy{align-items:end;text-shadow:0 2px 12px #0009}h1{margin:5px 0 9px;letter-spacing:-.052em;line-height:1.04;font-size:clamp(45px,5.3vw,94px);font-weight:650}
+#detail{max-width:595px;font-size:clamp(16px,1.22vw,21px);color:#e2e8ee;margin:0;min-height:3em;text-wrap:pretty}
+#place,.count b{color:var(--accent)}
+#switch{display:flex;align-items:center;gap:12px;border:1px solid #ffffff70;border-radius:7px;background:#0b1523cc;font-size:15px;white-space:nowrap;padding:12px 18px;font-weight:600}
+#switch svg{color:var(--accent)}
+section{padding:0 var(--edge) 22px}.nav{justify-content:start;gap:10px}.arrow{height:36px;width:36px}.count{margin-right:10px;color:#a4b2c0}
+#stops{margin-top:13px;display:grid;grid-template-columns:repeat(6,1fr);gap:14px}
+.stop{text-align:left;font-weight:600;font-size:15px;display:grid;gap:7px;color:#b4bfca}.stop img{width:100%;aspect-ratio:1.95;object-fit:cover;border-radius:6px;opacity:.68;border:2px solid transparent}
+.stop:hover img,.stop[aria-current] img{opacity:1}.stop[aria-current] img{border-color:var(--accent)}.stop[aria-current]{color:white}
+small{margin-right:9px;color:#93a1af}.stop[aria-current] small{color:var(--accent)}
+footer{border-top:1px solid #223040;color:#afbdca;font-size:13px;height:auto;padding-block:17px}footer a{color:white}
+dialog{border:0;background:#05080c;padding:0;max-width:100%;max-height:100%;overflow:hidden}dialog::backdrop{background:#05080c}dialog img{display:block;width:100vw;height:100svh;object-fit:contain}dialog button{position:absolute;right:20px;top:20px;background:#101722dd;border:1px solid #fff7;border-radius:6px;padding:9px 16px}
+@media(max-width:860px){#stops{grid-template-columns:repeat(3,1fr)}.copy{align-items:start;flex-direction:column}.hero{gap:200px}.actions{gap:12px}footer{flex-wrap:wrap;gap:6px}}
+@media(max-width:600px){header{height:60px}.brand{font-size:19px;gap:6px}.brand svg{width:29px}.actions{font-size:12px}.release{padding:6px 9px}.hero{padding-top:12px;gap:43vw;min-height:0}#photo,.hero:after{height:77vw}.hero:after{background:linear-gradient(#0006,transparent 27%,transparent 49%,#090f16)}.mono,.count{font-size:11px}.stop{font-size:13px;gap:3px}small{display:none}#stops{gap:12px 7px}.stop img{aspect-ratio:1.55}#switch{padding:9px 12px}h1{font-size:39px}#detail{font-size:15px;min-height:4.5em}.nav{gap:6px}.count{margin-right:0}}
+@media(max-width:370px){.actions a:first-child{display:none}header{gap:5px}}
+</style>
+<header>
+<a href="index.html" class="brand"><svg viewBox="0 0 50 30" aria-hidden="true"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg><div>Sim<span>2027</span></div></a>
+<div class="actions"><a href="index.html#fleet">Vehicles</a><a class="release" href="gallery.html">Gallery</a></div>
+</header>
+<main>
+<div class="hero">
+<img id="photo" src="views/jet.webp" alt="F-14B above the Salt Lake Valley">
+<div class="line top"><div class="badge mono">Simulator tour</div>
+<button id="expand" aria-label="View full screenshot" title="View full screenshot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15"/></svg></button></div>
+<div class="line copy">
+<div aria-live="polite" aria-atomic="true"><div class="mono" id="place"></div><h1 id="title">Fly the F-14B</h1><p id="detail"></p></div>
+<button id="switch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12Q12-4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/></svg><span id="view"></span></button>
+</div></div>
+<section aria-label="Tour navigation">
+<div class="line"><span class="mono">Explore scenes</span><div class="nav"><span class="count"><b id="num"></b> / 06</span><button class="arrow" id="back" aria-label="Previous scene" title="Previous (left arrow)">←</button><button class="arrow" id="next" aria-label="Next scene" title="Next (right arrow)">→</button></div></div>
+<div id="stops"></div>
+</section>
+</main>
+<footer><span>Captured in Sim2027 · Use ← and → to change scenes.</span><span>Flying in RC2 requires separate content packs. <a href="https://github.com/signific999/Sim2027/blob/main/FLIGHTGEAR.md">Credits ↗</a></span></footer>
+<dialog aria-label="Full screenshot"><img alt=""><button>Close ×</button></dialog>
+<noscript>Enable JavaScript to switch scenes and viewpoints.</noscript>
+<script src="tour.js"></script>
+</html>

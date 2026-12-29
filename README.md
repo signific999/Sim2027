@@ -1,0 +1,45 @@
+# Sim2027
+
+Sim2027 is a Windows x64 simulator for flight, driving, marine operations and planetary exploration. It uses Direct3D 12 for desktop rendering and OpenXR for VR. The repository builds the simulator, FlightLab, VehicleEditor and WorldEditor.
+
+**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [RC2 downloads](https://github.com/signific999/Sim2027/releases/tag/v2027-rc.2)
+
+**This is the source distribution.** It contains no executable downloads, vehicle packs, recordings or scenery. You can compile and run the simulator and FlightLab command-line startup tests without installing any of those packs. A playable installation requires separate compatible content.
+
+## Build on Windows
+
+Install Visual Studio 2022 with Desktop development with C++, a Windows SDK containing the x64 DirectX Shader Compiler (DXC), CMake 3.24 or newer, and Git if cloning. From the repository root in PowerShell, run
+
+```powershell
+.\bootstrap.ps1 -BuildOnly
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --parallel 4
+ctest --test-dir build -C Release --output-on-failure
+```
+
+The bootstrap script downloads the pinned x64 OpenXR loader package and Astronomy Engine source into `deps`, checks SHA-256 and extracts the loader. It uses Windows curl and tar. Python is only needed for optional authoring and analysis tools. Their individual data inputs and Python dependencies vary.
+
+## Run with content
+
+Keep the applications in `build/Release` and the accompanying OpenXR loader DLL beside Sim2027.exe. Install compatible content at the project root so that folders such as `data`, `catalog`, `vehicles`, `sounds`, `airports`, `actors` and `scenarios` sit beside this README. Then use the matching launcher from the root.
+
+| Launcher | Purpose |
+| --- | --- |
+| Run-Sim2027.cmd | Desktop simulator. Add `--vr` for a configured OpenXR headset |
+| Run-FlightLab.cmd | Vehicle analysis and regression tools |
+| Run-VehicleEditor.cmd | Inspect and edit vehicle definitions |
+| Run-WorldEditor.cmd | Edit scenery and scenarios |
+
+Scenario shortcuts and examples in the reference manuals assume the corresponding content is installed. Reconfigure CMake after adding content to register applicable tests. The AH-64 is by request only, pending license confirmation. It is excluded from this distribution.
+
+## Explore the project
+
+- [Simulation and rendering](manuals/developer/Rendering.md) · [Weather](manuals/user/Weather.md) · [Water](manuals/user/Water.md) · [Orbital atlas](manuals/user/OrbitalAtlas.md)
+- [Vehicle systems](manuals/vehicles/Vehicles.md) · [FlightLab](manuals/user/FlightLab.md) · [Vehicle editor](manuals/user/VehicleEditor.md) · [World editor](manuals/user/WorldEditor.md)
+- [Sound](manuals/developer/Sound.md) · [Actors](manuals/reference/Actors.md) · [Airport scenery](manuals/user/Airports.md)
+
+## Licensing
+
+Original Sim2027 code is available under [0BSD](LICENSE). The [third-party notices](THIRD_PARTY.md) describe separately licensed components. [FlightGear credits](FLIGHTGEAR.md) identify contributors to content used by the simulator. The code license does not grant rights to separately distributed content.
+
+[Architecture](manuals/developer/Architecture.md) · [Contributing](CONTRIBUTING.md)

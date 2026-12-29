@@ -1,0 +1,96 @@
+# Sim2027 World Editor
+
+Run `Run-WorldEditor.cmd`. Choose an entry from a planet menu, then click **New scenario** (Ctrl+N). Select a vehicle in the Library and click the ground, water or a carrier deck. Set its starting conditions and click **Add vehicle**. Press Tab for an overhead view.
+
+## Weather and ocean preview
+
+Open **View > Atmosphere > Weather inspector** or choose **Weather** in the Inspector. Use perspective on Earth for the full preview. Click a choice to cycle through it, or type a number and press Enter. Scroll within the panel for additional controls.
+
+- **Sky** sets the pattern, cloud quality, layer heights in metres above sea level, cover from 0 to 1, density and drift. Scroll down for the ten combined sky and visibility presets.
+- **Air** controls clarity, fog, haze and inversion depth. A ceiling of zero follows terrain.
+- **Wind** sets ocean roughness from Calm to Storm, whitecaps and the wind profile. The editor holds the waves at a fixed instant while you navigate. Changes to roughness still appear immediately. Manual wind drives cloud drift and can override wave height. Scenario water rules can also override the sea state.
+- **Area** sets local radius and transition, seed, evolution, seasonal variation, motion and layers.
+- **Zones** edits four atmospheric regions. Cycle the region number and choose departure, fixed coordinates or connected basin. The maximum basin radius is 90 km.
+
+Changes preview locally. **Reload startup settings** reads the simulator preferences. **Restore scenario weather** reads the active draft. **Write cloud layer to scenario** copies the Sky layer and Area values into the draft for undo and save. Renderer quality, ocean and other preview settings stay local. Existing Water and airRegion elements can be edited on the Scenario page.
+
+## Editing entries
+
+Clear the object selection and open **Inspect**. Use **Save view as entry** to make a copy, or click terrain and choose **New entry at selected point** for a start two metres above ground. For a custom entry, **Edit entry** opens its saved values. **Update from view** fills in the camera location, ground clearance, heading and pitch while retaining the entry ID, name and time zone. Review the values before saving. Press R to return to the saved location. Close a draft that uses the entry before changing it.
+
+## Previewing city buildings
+
+**View > Buildings > Density** defaults to **Match simulator**. This reads the launcherâ€™s saved building density on startup. Select it again to reread changes while the editor is open. Choose Off, Light, Standard or Dense to override the preview. Trees and ground clutter keep their existing Light settings.
+
+**View > Buildings > Architectural detail** controls nearby 3D roofs, balconies and rooftop equipment. Automatic follows the simulatorâ€™s density rule and draws them at Standard and Dense. Basic keeps textured walls and flat roofs. Full enables available close-up details even at Light density. Off hides the generated buildings in every detail mode. These choices persist in the editor session without affecting the launcher.
+
+Building either public CMake target, `Sim2027` or `WorldEditor`, updates both executables. Close both applications before rebuilding to avoid locking the files.
+
+## Exploring interiors and returning to a world
+
+Press G in the viewport to fly through walls and terrain. Right-drag to look, W/S to follow the sight line, A/D to strafe, Q to descend and E to rise. Hold Z for precision (0.2 m/s) or Shift for speed (15 m/s). The wheel steps 25 cm at a time. G exits fly mode and restores the scenario A shortcut. R returns to the entry.
+
+Use the Worlds group in Explorer to resume each planet's last camera and date. A named entry jumps directly to that destination. Closing the editor stores the views, active planet, clock display, entry overlay and window placement in build/world-editor-session.txt.
+
+Enable **Layers > Entry locations + headings** for pink entry markers with heading, height above ground and pitch. Search Explorer by region, entry name or ID.
+
+## Workspace
+
+- Use Explorer to search and navigate. Click a group to expand it or a location to visit it. Search also covers scenario files, draft objects, active vehicles and airport IDs. Scenario files open as copies.
+- **+ Add** opens the Library. Pick a model to start placing it. The crosshair shows placement is active. Click in the viewport, or use **Use selected point** for an existing ground selection. Press Escape to cancel placement. The first preview of a model can take a moment to load.
+- The Inspector displays the camera or selected scenario object. Click a dark value field and press Enter to commit, or Escape to cancel. Use **All properties** for the full dialog. Use **Clear selection** for the camera controls.
+- Choose **Select** for combined handles, **Move** for the centre handle or **Rotate** for the ring. **Scale** works on boxes. Drag the centre right or up to enlarge, left or down to shrink. The base stays in place. Hold Shift for increments of ten percent of the starting size.
+- In Layers, hide or lock draft vehicles, boxes and lights. Locked objects remain visible but cannot be picked. Visibility is local to the editor and does not remove content from saved scenarios. Toggle draft labels and live markers separately.
+- Use each tab strip's arrow to dock the current tab on the opposite side. The minus button collapses the stack. Drag the inside border to resize. **View** reopens panels and resets the layout. F11 toggles the unobstructed viewport.
+- On Earth, click UTC next to the date to switch to local time. The closest entry within 150 km supplies its Windows zone, shown in the status bar. This approximation can cross zone boundaries. Solar means local mean solar time from longitude. The ruler stays in UTC. Type a date and time as YYYY-MM-DD HH:MM, or scrub the 24-hour ruler. Play starts at 60x. The speed button cycles through 600x, 3600x, 1x and 60x. Day controls and Now change the date. The timeline previews illumination and sky only. Simulator UTC follows the live session without changing it.
+- The status bar shows the surface coordinates and elevation under your cursor, or the camera location when no surface is hit. Scale is approximate in perspective.
+
+## Vehicle starts
+
+Use **Edit vehicle** or Enter for all starting conditions. The profile list comes from the vehicle definition. Automatic uses the simulator’s ground or flight default. Change the assignment with **Pilot starts here**. Clearing it starts the pilot on foot. These are scenario choices. Vehicle definitions stay in VehicleEditor.
+
+| State | Position and motion |
+| --- | --- |
+| Parked | Place on terrain and turn the heading ring. The suspension settles on the surface. |
+| Airborne | Set altitude above sea level or edit AGL in the Inspector. Drag the double arrow beside the ring to change height. Hold Shift for 10 m increments. Leave speed blank for automatic speed. Climb, pitch and bank set the starting flight path and attitude. |
+| Spaceborne | Set altitude, speed, climb, pitch and bank. |
+| Floating | Choose a buoyant vessel, click water, then set heading, speed and throttle. |
+| Deck | Place the host ship first, then select a vehicle and click the deck. Free starts use forward and port offsets with heading relative to the ship. A named station sets position and heading. Choose **Release station to move freely** to keep the current pose and enable the handles. |
+
+Click a marker or label to inspect a vehicle. **Duplicate** (Ctrl+D) copies the selected vehicle’s start settings. Click the new location. Deck copies open the station picker. Copies receive unique IDs and leave the pilot in the original vehicle. Moving the host ship also moves its deck vehicles.
+
+## Place and edit
+
+1. Click the surface to choose a location. Press A for a vehicle, B for a box or L for a point light. The first vehicle is assigned to the pilot by default.
+2. Select a draft marker or use the list at the bottom of the Scenario menu. Press F to centre it overhead. The selected object has a white label and a turquoise handle.
+3. Drag the centre to move. Drag the ring to turn a vehicle or box. Shift snaps the heading to multiples of 15 degrees. Point lights shine in every direction and have no rotation ring.
+4. Release to commit one change. Escape cancels during the drag. Ctrl+Z and Ctrl+Y undo and redo. Click a surface and press M to move the current selection to that point.
+5. Press Enter to edit properties or Delete to remove the selection. Box dimensions are width, depth and height in metres. Enter three values separated by spaces. Box height above terrain refers to the base. Light height refers to the source.
+6. Ctrl+S saves XML in `scenarios`. F5 saves and launches the simulator using the editor UTC to the minute. Launch time is passed separately from the XML.
+
+Dragging vehicles in flight preserves their altitude. Ground starts are settled by the simulator, so the final model can shift slightly on slopes. Direct movement changes the edited object's location to absolute latitude and longitude. Other entry-relative objects keep their offsets.
+
+## Navigation and monitoring
+
+Left-drag away from handles to pan. Middle-drag to orbit the terrain under the cursor at button-down. Each drag picks a fresh pivot, independently of any earlier placement selection. In satellite view, middle-drag rotates the map around that point. Right-drag to look around. The wheel zooms toward the cursor. R returns to the current entry. Home frames the planet. Use the Live menu to follow a running vehicle or synchronize UTC. Draft edits do not change running vehicles.
+
+## Files and limits
+
+**Inspector > Scenario** lists the installed XML files and opens a copy in the active viewport. Select a vehicle ID for its Inspector or **Attributes** for its XML fields. Select a child row to inspect its attributes, then use **Parent** to go back. Enter commits a field using the simulator loader. Ctrl+Z undoes it. This includes nested elements such as deck starts, grouped scenery, vehicle damage and water rules. Fields on this page use the XML units. Keep IDs and references consistent. Use Inspect for the normal vehicle, box and light handles. Grouped scenery uses the Scenario page. Free deck starts have handles. A named station has a fixed marker.
+
+Save the copy under a new name. XML formatting and comments are not preserved. Entries are stored separately in `WorldEntries.txt`.
+
+The deferred performance work is in manuals/developer/WorldEditor-Performance-Plan.md.
+
+## Two Tomcats off Maui
+
+Open **MauiAirWing** in **Inspector > Scenario** to try the finished example. **MauiCarrier** is a separate scenario.
+
+1. Start a new scenario at Maui. Place Truman on water at latitude 20.98, longitude -156.43. Choose **floating**, heading 90 degrees and zero speed.
+2. Select Truman and open **Deck layouts > Flight deck**. Choose **Add vehicle here**, select F14B and choose **Catapult 2**. Set **Ready for Takeoff** and assign the pilot.
+3. Choose **Select Truman**, then **Hangar deck > Add vehicle here**. Choose F14B, **Hangar parking 1** and **Cold and Dark**. Leave the pilot on the first Tomcat.
+4. Press Esc to see the full ship, then save. Each aircraft keeps its assigned position relative to the ship.
+
+To arrange vehicles by hand, choose **Free on deck**. Drag the centre to move, drag the ring to turn, or hold Shift when releasing a move within three metres of a station to snap. The layout shows station occupancy. Wheel warnings check the selected support surface. Spacing warnings use vehicle body radii and can miss protrusions such as wings. Check the model visually.
+
+Elevators have their own layouts. Choose **Start upper** or **Start lower** on the ship, then place a vehicle on that elevator. The initial position is saved with the scenario. The simulator controls subsequent motion.

@@ -1,0 +1,3 @@
+@echo off
+cd /d "%~dp0..\.."
+call Run-Sim2027.cmd --vr --scenario Truman.xml --date 2026-12-29 --time 09:00 --zone UTC %*

@@ -1,0 +1,44 @@
+# FlightGear credits
+
+Thank you to the [FlightGear project](https://www.flightgear.org/), its aircraft maintainers, artists, sound contributors and data authors. Sim2027 uses separately installed models adapted through the legacy PCFS project, including format conversion, material work, tuning and integration. Sim2027 is an independent project.
+
+This repository contains source code and documentation only. The credits below identify upstream projects and evidence for the separate content packs. Aircraft-level author lists can include contributors whose individual files are absent from a given pack.
+
+## Upstream projects
+
+The following references use [FGAddon](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/) listings observed at revision 22033. Links point to the live upstream tree.
+
+| Project | Credits from upstream metadata | Connection to Sim2027 |
+| --- | --- | --- |
+| [F-15](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/F-15/f15-common.xml) | Richard Harrison, Enrique Laso, Nikolai V. Chr., Joshua Davidson | F-15D exterior, cockpit and textures |
+| [F-14B](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/f-14b/f-14-common.xml) | Richard Harrison, Enrique Laso, Alexis Bory, Nikolai V. Chr. | Exterior model and shared texture evidence |
+| [F-16](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/f16/) | Erik Hofman and [the full F-16 contributor list](licenses/FlightGear/f16_authors.txt) | Geometry, textures and shared fighter audio |
+| [P-51D](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/p51d/p51d-jsbsim-set.xml) | Jim Wilson, Jon Berndt, Hal V. Engel and onox | Exterior, cockpit and instrument textures |
+| [R44](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/R44/clipper-set.xml) | Emmanuel Baranger, Guillaume Bacon and paju1986 | Creator-reported lineage. Exact variant remains unverified |
+| [A-10](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/A-10/A-10-set.xml) | Lee Elliott, Alexis Bory and David Bastien | Shared textures also found in the F-15D |
+| [BO 105](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/bo105/bo105-set.xml) | Melchior Franz and Maik Justus | R44 rotor and starter samples |
+| [Lockheed P-38](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/Lockheed-P38/p38-set.xml) | Emmanuel Baranger | P-51 propeller sample |
+
+FlightGear base data 2020.3.18, `Models/Geometry/Nimitz/truman.xml`, lists Vivian Meazza, Alexis Bory and Michael Habarta. It credits karla for the original model, Michael Habarta for additional modeling and animation, and Thorsten Renk for integration. The note mentions permission for FlightGear use. Confirm the scope of that grant before separately redistributing the Truman model or bridge derivatives.
+
+The project creator also identifies FlightGear origins for the ArmoredCar, Bavaria, Corvette, Kestrel, Raceta and TrumanVR meshes. Exact package versions, authors and file-specific terms still need to be mapped before publishing those assets. The AH-64 is excluded pending separate license confirmation.
+
+## Recording matches
+
+The following filenames were matched by SHA-256. Shared copies do not establish the first author of a recording.
+
+- F-16 Sounds/engine-int.wav is used by F-14B, F-15D and F-16. Sounds/turbojet_fan.wav is used by F-15D and F-16.
+- BO 105 Sounds/rotor.wav and Sounds/starter_loop.wav are used by R44. The starter also matches FlightGear base data.
+- Lockheed P-38 Sounds/propeller.wav is used by P-51.
+- Base data Sounds/wind.wav is used by F-14B, F-15D, F-16 and Raceta.
+
+## License records
+
+[FlightGear's contribution policy](https://www.flightgear.org/about/policy/) describes FGAddon licensing and attribution. The original package and file notices determine applicable terms. The following GPL version 2 texts and credits are retained as references for separate content.
+
+- [FlightGear base data authors](licenses/FlightGear/FGData-AUTHORS.txt) and [COPYING](licenses/FlightGear/FGData-COPYING.txt)
+- [F-16 LICENSE](licenses/FlightGear/f16_LICENSE.txt)
+- [BO 105 COPYING](licenses/FlightGear/bo105_COPYING.txt)
+- [Lockheed P-38 COPYING](licenses/FlightGear/Lockheed-P38_COPYING.txt)
+
+For a GPL-covered content release, retain the applicable notices, document modifications and dates, and provide corresponding editable sources and relevant export scripts under the applicable terms. The [Sim2027 code license](LICENSE) applies only to original project code.

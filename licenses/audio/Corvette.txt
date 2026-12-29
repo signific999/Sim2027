@@ -1,0 +1,17 @@
+CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+Freesound HQ MP3 previews, edited into 48 kHz mono loops with filtering and crossfades.
+idle.wav - Angel_soto, Big Cam C6 Corvette, 0.25-4.8 s
+https://freesound.org/people/Angel_soto/sounds/712593/
+intake.wav - kyles, Corvette engine rev, 18.15-19.32 s
+https://freesound.org/people/kyles/sounds/637184/
+pull.wav - kyles, Corvette pulling away, 35.12-36.26 s, pitch stabilized
+https://freesound.org/people/kyles/sounds/637181/
+Loop tuning by estimated firing frequency. Only idle is specifically labeled C6.
+steady.wav - kyles, Freesound 637181 above, 0.50-6.50 s. Filtered steady idle with a 250 ms loop crossfade.
+rev.wav - kyles, Corvette on-road acceleration, 46.8-49.8 s. CC0 HQ preview, wind filtered, pitch stabilized to 120 Hz, looped.
+https://freesound.org/people/kyles/sounds/637188/
+c5.wav - Galarne, Corvette C5 INOX 2001, 170.82-172.12 s. CC0 HQ preview, decelerating pass pitch stabilized to 200 Hz, EQ, looped.
+https://freesound.org/people/Galarne/sounds/360451/
+Neither recording documents a factory exhaust. steady.wav is retained for reference and no longer played.
+mix.txt sets the five independent engine gains on vehicle load. 0 mutes, 1 is default, 2 is double. Restart to reload.
+Codex sourced these recordings during Sim2027 development. The older vehicle-local engine7.wav is credited separately in ../LegacyRecordings.txt.
