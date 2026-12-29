@@ -1,5 +1,9 @@
 # Sim2027
 
+**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/earth-001/Sim2027-Setup-Plus.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
+
+The installer provides RC2. The main branch includes newer carrier rendering and simulation changes. Detailed vehicles are separate from the sample packs.
+
 Sim2027 is a Windows x64 simulator for flight, driving, marine operations and planetary exploration. It uses Direct3D 12 for desktop rendering and OpenXR for VR. The repository builds the simulator, FlightLab, VehicleEditor and WorldEditor.
 
 **[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [RC2 downloads](https://github.com/signific999/Sim2027/releases/tag/v2027-rc.2)
@@ -34,12 +38,12 @@ Scenario shortcuts and examples in the reference manuals assume the correspondin
 
 ## Explore the project
 
-- [Simulation and rendering](manuals/developer/Rendering.md) · [Weather](manuals/user/Weather.md) · [Water](manuals/user/Water.md) · [Orbital atlas](manuals/user/OrbitalAtlas.md)
-- [Vehicle systems](manuals/vehicles/Vehicles.md) · [FlightLab](manuals/user/FlightLab.md) · [Vehicle editor](manuals/user/VehicleEditor.md) · [World editor](manuals/user/WorldEditor.md)
-- [Sound](manuals/developer/Sound.md) · [Actors](manuals/reference/Actors.md) · [Airport scenery](manuals/user/Airports.md)
+- [Simulation and rendering](manuals/developer/Rendering.md) Â· [Weather](manuals/user/Weather.md) Â· [Water](manuals/user/Water.md) Â· [Orbital atlas](manuals/user/OrbitalAtlas.md)
+- [Vehicle systems](manuals/vehicles/Vehicles.md) Â· [FlightLab](manuals/user/FlightLab.md) Â· [Vehicle editor](manuals/user/VehicleEditor.md) Â· [World editor](manuals/user/WorldEditor.md)
+- [Sound](manuals/developer/Sound.md) Â· [Actors](manuals/reference/Actors.md) Â· [Airport scenery](manuals/user/Airports.md)
 
 ## Licensing
 
 Original Sim2027 code is available under [0BSD](LICENSE). The [third-party notices](THIRD_PARTY.md) describe separately licensed components. [FlightGear credits](FLIGHTGEAR.md) identify contributors to content used by the simulator. The code license does not grant rights to separately distributed content.
 
-[Architecture](manuals/developer/Architecture.md) · [Contributing](CONTRIBUTING.md)
+[Architecture](manuals/developer/Architecture.md) Â· [Contributing](CONTRIBUTING.md)

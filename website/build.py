@@ -122,9 +122,9 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="{release}">RC2 downloads ↓</a></header>
+<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/earth-001/Sim2027-Setup-Plus.exe">Download Sim2027 ↓</a></header>
 <main>{content}</main>
-<footer><div><strong>Sim2027 · Windows x64</strong><br>RC2 requires separate content packs. They are not yet available on GitHub.</div>
+<footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose optional samples and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>
 <dialog aria-label="Screenshot viewer"><button id="close" aria-label="Close viewer">×</button><img alt=""><div class="tools"><button id="prev" aria-label="Previous image">←</button><div aria-live="polite"><strong></strong><p></p></div><button id="next" aria-label="Next image">→</button></div></dialog>
 </body></html>"""
@@ -155,8 +155,8 @@ page('index.html','Overview',f"""
 <p>Explore the detailed RC2 models and variants. Each guide includes simulator features, several camera views and a short exercise.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
 <section id="content"><small>Content and tools</small><h2>What comes with RC2?</h2>
-<p>Earth Starter pairs the Trainer with Utah scenery and global elevation data. Optional packs add Hawaii, the Moon, Mars, other worlds and individual vehicles. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
-<p>The public prerelease includes the runtime and installers. Flight requires matching content packs, which are still private. The tour and gallery work without an installation.</p>
+<p>Earth Starter pairs the Trainer with Utah scenery and global elevation data. Setup offers six sample vehicles. Additional regions and detailed vehicles shown here are still in preparation. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
+<p>Download the unsigned Windows installer and allow 11 GiB free. Choose Install / verify, then open Run-Sim2027.cmd. FlightLab requires a compatible .veh file, supplied separately.</p>
 <a class="textlink" href="{release}">Read the release notes ↗</a></section></div>""",'Overview')
 page('gallery.html','Gallery',f"""
 <div class="wrap"><section><small>{len(gallery)} simulator captures</small><h1>Screenshot gallery</h1>
