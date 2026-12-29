@@ -38,3 +38,20 @@ dialog img{height:100%;min-height:0;object-fit:contain;aspect-ratio:auto}dialog 
 #close{position:absolute;right:16px;top:16px}.tools{padding:16px var(--edge);text-align:center;justify-content:space-between}.tools p{margin:2px 0}
 @media(max-width:950px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.vehicle{grid-template-columns:1fr}.features{grid-template-columns:1fr}.features article{max-width:700px}.features article+article{margin-top:18px}.shots .picture span{padding:10px;font-size:14px}}
 @media(max-width:740px){header{flex-wrap:wrap;padding-block:14px;gap:12px}nav{order:3;width:100%;justify-content:space-between;gap:6px;font-size:14px}.download{padding:6px 9px;font-size:12px}.brand{font-size:20px}.brand svg{width:30px}.hero{background:linear-gradient(0deg,#090f16 27%,#090f16ed 34%,transparent 74%),url(views/jet.webp) center top/auto 74% no-repeat;padding:210px var(--edge) 35px;min-height:490px}.hero h1{font-size:clamp(60px,17vw,100px)}.buttons a{padding:12px;font-size:14px}.buttons{gap:8px;flex-wrap:wrap}.grid{grid-template-columns:1fr}.filters{gap:6px}.filters button{font-size:13px;padding:6px 11px}section,.vehicle{padding:32px 0}.tools{gap:8px;font-size:14px}.trail{padding:18px 0}.shots{gap:8px}.shots .picture span{font-size:12px;padding:7px}.trail a{max-width:56%}.vehicle{gap:26px}}
+
+/* Road guide and matched visibility views */
+.shortcuts,.options{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:18px}
+.shortcuts a{font-weight:600;color:var(--gold)}
+.shortcuts a:hover{text-decoration:underline}
+.filters{scroll-margin-top:16px}
+.road-guide,.comparison{padding:clamp(16px,2.3vw,34px);border:1px solid var(--line);background:#101c29;border-radius:12px;margin-bottom:28px}
+.road-guide h2,.comparison h2{font-size:clamp(28px,2.6vw,40px);margin:8px 0 16px}
+.road-guide p{max-width:82ch}
+.road-guide strong{color:white}
+.comparison{display:grid;grid-template-columns:minmax(300px,2fr) minmax(0,3fr);align-items:center;gap:28px}
+.comparison img{background:#090f16}
+.options{gap:8px}
+.options button{border:1px solid #536376;border-radius:6px;padding:8px 12px;font-size:14px;font-weight:600}
+.options button[aria-pressed=true]{background:var(--gold);border-color:var(--gold);color:#10151b}
+#condition{min-height:4.75em;font-size:15px;color:white}
+@media(max-width:940px){.comparison{grid-template-columns:1fr;gap:16px}.comparison img{grid-row:1}.options button{padding:8px 10px}#condition{min-height:0}}

@@ -32,25 +32,25 @@ fleet=[
 'Pick a mark on the ground, raise collective gently and use small cyclic corrections to keep the mark in the same part of the windshield.',
 'robinson:Runway stance|robinson-seat:Pilot seat|robinson-front:Rotor and skids'),
 ('corvette','Ground','Corvette C6','Sports car',
-'A low seat and a long hood change the scale of an airport. Painted lines that disappear under an aircraft become useful guides for steering and braking.',
+'On Utah’s Alpine Loop, the Corvette’s long hood frames a narrow ribbon of pavement. Look through the bend toward the next stand of trees to judge how early to turn.',
 'Start the engine in neutral and listen for the idle to settle near 900 RPM. The wheel drive responds to gear selection and throttle, and the car slows under engine braking when you lift off in gear.',
 'Hold S to start, select first with 1 and accelerate with A. Follow a painted line from the driver’s seat before checking the car’s position from outside.',
-'corvette:Front quarter|driver:Behind the wheel|car:Apron markings'),
+'car:Alpine Loop|driver:Driver on SR 92|corvette:Little Cottonwood|crater-road:Haleakalā'),
 ('bavaria','Ground','Bavaria Sport','Sports saloon',
 'The Bavaria puts driver setup at the center of a road test. Adjust the steering column, set the mirrors and tune the dashboard lighting before pulling away.',
 'Steering supports a mapped wheel as well as button inputs. Separate accelerator and brake bindings let you use driving pedals alongside your flight controls.',
 'Select the driver’s seat with F1. Pan the rear mirror with the bracket keys, then hold Ctrl to adjust the left mirror.',
-'bavaria:Front quarter|bavaria-seat:Driver controls|bavaria-side:Side profile'),
+'bavaria:Center Street, Provo|bavaria-seat:I-15 underpass|bavaria-side:Hanalei approach'),
 ('armored','Ground','Armored Car','Diesel vehicle',
 'The diesel armored car trades the open view of a sports car for narrow windows. Judging the position of the front wheels becomes part of the drive.',
 'Power reaches the wheels through a limited-slip transmission. Compare the response under power and on overrun with the electric planetary variant.',
-'Approach a runway marking slowly. Stop when it disappears below the windshield, then check the distance to the front bumper from outside.',
-'diesel:Exterior|diesel-seat:Driver sightline|diesel-front:Front armor'),
+'Start in American Fork Canyon. Follow the white edge line through a bend, then use the exterior camera to check the clearance between the tires and the shoulder.',
+'diesel:American Fork Canyon|diesel-seat:Big Cottonwood|diesel-front:Waimea Canyon'),
 ('ev','Ground','Armored Car EV','Planetary rover',
 'Take the electric variant from the Copernicus hangar to the open ground around Jezero Base. The same controls feel different as gravity changes the available grip.',
 'The fuel gauge now reads battery charge. The motor can be ready at zero RPM, and lifting off returns energy to the battery when the pack has room.',
 'On the Moon, brake before turning. Try the same bend at a crawl to see how much traction is available for steering.',
-'ev:Jezero drive|ev-seat:Driver seat|ev-lunar:Copernicus rim'),
+'ev:Jezero drive|ev-seat:Driver on Mars|ev-lunar:Copernicus rim'),
 ('kestrel','Ground','Kestrel 6×6','Open survey rover',
 'The Kestrel carries a survey display and forward and rear mast cameras across lunar troughs and Martian channels.',
 'Six independently sprung wheels share a 300 kW electric drive and a 360 kWh battery. In normal and crawl modes the rear axle steers opposite the front. Crab steering turns all six wheels in parallel.',
@@ -72,6 +72,27 @@ fleet=[
 'Start with a gentle vertical climb. Let the vertical speed settle, then translate sideways without changing heading. Use shorter thrust pulses in lower gravity.',
 'raceta:Hover departure|raceta-seat:Flight deck|raceta-ground:Aft view')]
 gallery=[
+('car','Roads','Through the Alpine Loop','The Corvette follows SR 92 toward Sundance. Watch the double yellow line turn away between the pines.'),
+('fog-top','Atmosphere','Above the fog bank','At 620 m above Center Street in Provo, fog conceals the valley floor while the Wasatch peaks stand in clear air.'),
+('interchange','Roads','I-15 meets I-215','From above eastbound I-215, trace each loop to its merge. The two freeways cross at different heights.'),
+('canyon-fog','Atmosphere','Into the fog on SR 210','On Little Cottonwood Canyon Road, the trees vanish before the nearest stretch of guardrail. The low fog preset sets visibility to 450 m.'),
+('pali-highway','Roads','Pali Highway','Tree shadows cross the Corvette’s path on the way into the Koʻolau Range on Oʻahu.'),
+('underpass','Roads','Below the overpass','Follow the Bavaria south on I-15. The upper roadway has its own surface above the through lanes.'),
+('bend-air','Roads','A canyon from above','From 45 m above Little Cottonwood Canyon Road, the guardrails pick out the bend between the valley walls.'),
+('haze','Atmosphere','Haze over Provo','Look straight down Center Street. Near buildings retain their edges while the ridgeline fades into a deep layer of haze.'),
+('hana-road','Roads','Road to Hāna','From 310 m up, follow the turns of the Hāna Highway across Maui’s green slopes.'),
+('inversion','Atmosphere','Trapped in the basin','The inversion preset pools a brown layer over Provo. Compare the color and contrast of the distant mountains with the clear view.'),
+('diesel','Roads','American Fork Canyon','The armored car climbs SR 92. From this angle the centerline and narrow shoulder show how much of the lane it occupies.'),
+('low-fog','Atmosphere','Just above the layer','From 110 m above Provo, the mountain skyline clears the fog while the street grid disappears below.'),
+('honolulu-road','Roads','Eastbound on H-1','Elevated ramps gather the surface streets of Honolulu into the freeway corridor.'),
+('provo-air','Roads','Center Street to the Wasatch','The eastbound road divides the foreground and carries the eye toward the mountain front beyond Provo.'),
+('cloud-shafts','Atmosphere','Sunlight through broken cloud','Gaps in the cloud deck let shafts of light through the air over the valley.'),
+('bavaria-side','Roads','The Hanalei approach','A warning sign marks the next curve as the Bavaria approaches Hanalei on Kauaʻi.'),
+('urban-glow','Atmosphere','City glow','Light from the street grid spreads through the air above Salt Lake Valley.'),
+('waikiki-coast','Roads','Along Kalākaua Avenue','The buildings along Waikīkī frame a narrow strip of streets between the shore and the city. Diamond Head lies ahead.'),
+('stratosphere','Atmosphere','Above the weather','Clouds break into small islands of white against a much larger sweep of terrain.'),
+('crater-road','Roads','Haleakalā Crater Road','The tree cover gives way to open slopes on the climb toward the summit on Maui.'),
+('fog-seat','Atmosphere','A driver’s view of low fog','The same low fog seen from the air surrounds the Bavaria on Center Street. Look for the last visible stretch of the yellow line.'),
 ('clouds','Atmosphere','Through a break in the clouds','A gap in the cloud layer reveals the valley floor far below.'),
 ('plumes','Space','Plumes of Enceladus','Jets of ice rise against the dark sky with Saturn on the horizon.'),
 ('ship','Water','Wake off Oʻahu','Sunlight catches the disturbed water behind the Truman.'),
@@ -117,7 +138,7 @@ for i,(slug,group,name,kind,lead,detail,exercise,views) in enumerate(fleet):
     page(slug+'.html',name,f"""
     <div class="wrap"><div class="trail"><a href="index.html#fleet">← All vehicles</a><a href="{after[0]}.html">Next · {after[2]} →</a></div>
     <div class="vehicle"><article><small>{kind}</small><h1>{name}</h1><p class="intro">{lead}</p><p>{detail}</p>
-    <aside><small>Try it in the simulator</small><p>{exercise}</p></aside></article>
+    <aside><small>Try it in the simulator</small><p>{exercise}</p></aside>{'<a class="textlink" href="gallery.html#roads">Explore the road network →</a>' if slug in ('corvette','bavaria','armored') else ''}</article>
     <div class="shots">{photos}</div></div></div>""",'Vehicles')
 page('index.html','Overview',f"""
 <div class="hero"><div><small>Desktop &amp; OpenXR · Windows</small><h1>Sim<span>2027</span></h1>
@@ -126,8 +147,8 @@ page('index.html','Overview',f"""
 <div class="wrap">
 <section><small>Inside the simulator</small><h2>From runway to orbit</h2>
 <div class="features">
-<article>{image('clouds','An opening between clouds over Utah')}<h3>Weather and light</h3><p>Fly beneath a cloud layer, climb through reduced visibility and emerge into sunlight. Return after dark to follow the street grid and runway lights across the valley.</p></article>
-<article>{image('ship','Wake behind the Truman')}<h3>Moving surfaces</h3><p>On the ground, follow tire contact and suspension travel. At sea, watch directional swells change the pitch and roll of a carrier as you line up with its deck.</p></article>
+<article>{image('clouds','An opening between clouds over Utah')}<h3>Weather and light</h3><p>Fly through low fog, watch haze soften the distant peaks and climb above a valley inversion. <a class="textlink" href="gallery.html#atmosphere">Compare four skies over Provo →</a></p></article>
+<article>{image('ship','Wake behind the Truman')}<h3>Moving surfaces</h3><p>Drive beneath an elevated freeway, climb a forested canyon or take the helm in a rolling swell. <a class="textlink" href="gallery.html#roads">Explore the road network →</a></p></article>
 <article>{image('plumes','Saturn above Enceladus')}<h3>Other worlds</h3><p>Drive a rover through the lunar highlands, survey a channel on Mars or look back at Saturn from Enceladus. Gravity changes the way you brake, steer and hover.</p></article>
 </div><a class="textlink" href="gallery.html">Browse the screenshot gallery →</a></section>
 <section id="fleet"><small>Vehicle guide</small><h2>Choose your vehicle</h2>
@@ -138,7 +159,26 @@ page('index.html','Overview',f"""
 <p>The public prerelease includes the runtime and installers. Flight requires matching content packs, which are still private. The tour and gallery work without an installation.</p>
 <a class="textlink" href="{release}">Read the release notes ↗</a></section></div>""",'Overview')
 page('gallery.html','Gallery',f"""
-<div class="wrap"><section><small>15 simulator captures</small><h1>Screenshot gallery</h1>
+<div class="wrap"><section><small>{len(gallery)} simulator captures</small><h1>Screenshot gallery</h1>
 <p>Open a frame to see the full view. Use the arrow keys to move between images and Escape to return.</p>
-{filters(['Atmosphere','Flight','Water','Space'])}
+<div class="shortcuts"><a href="#roads">Explore the road network →</a><a href="#atmosphere">Compare visibility →</a></div>
+{filters(['Roads','Atmosphere','Flight','Water','Space'])}
+<div id="roads" class="road-guide" hidden>
+<small>Utah &amp; Hawaii</small><h2>From interchange to canyon</h2>
+<p>Trace the ramps from the air, then drop to the driver’s seat. On modeled two-level crossings, the tires follow the upper or lower road surface. In the canyons, watch the grade, centerline and guardrails change through each turn.</p>
+<p><strong>Try the 46 km drive.</strong> In the launcher, choose Earth → Utah → Surface. Pick the SR 92 start in Lehi and follow Timpanogos Highway through American Fork Canyon, over the Alpine Loop and past Sundance to US 189.</p>
+<a class="textlink" href="{repo}/blob/main/manuals/user/Airports.md">More driving routes ↗</a>
+</div>
+<div id="atmosphere" hidden>
+<div class="comparison">
+<div><small>Visibility study · Provo, Utah</small><h2>One valley, four skies</h2>
+<p>Look along Center Street toward the Wasatch Range. Change the air layer while the camera and time of day stay fixed, then climb above the valley.</p>
+<div class="options" role="group" aria-label="Atmospheric preset">
+<button data-air="clear" aria-pressed="true">Clear</button><button data-air="haze" aria-pressed="false">Haze</button><button data-air="inversion" aria-pressed="false">Inversion</button><button data-air="fog" aria-pressed="false">Low fog</button>
+</div>
+<div class="options" role="group" aria-label="Height above street">
+<button data-height="0" aria-pressed="true">110 m</button><button data-height="1" aria-pressed="false">620 m</button>
+</div><p id="condition" aria-live="polite"></p></div>
+<img id="compare" alt="Clear air above Provo" src="views/provo-air.webp" loading="lazy">
+</div></div>
 <div class="grid gallery">{''.join(picture(key,name,caption,group) for key,group,name,caption in gallery)}</div></section></div>""",'Gallery')

@@ -3,13 +3,61 @@ const pictures = [...document.querySelectorAll('.picture')];
 const viewer = document.querySelector('dialog');
 const photo = viewer.querySelector('img');
 let selected;
+const comparison = document.querySelector('#atmosphere');
+const routes = document.querySelector('#roads');
+function filter(button) {
+  const group = button.textContent;
+  for (const option of controls) option.setAttribute('aria-pressed', String(option === button));
+  for (const item of document.querySelectorAll('[data-group]')) {
+    item.hidden = group !== 'All' && group !== item.dataset.group;
+  }
+  if (comparison) {
+    routes.hidden = group !== 'Roads';
+    comparison.hidden = group !== 'Atmosphere';
+  }
+}
 for (const button of controls) {
   button.onclick = () => {
-    for (const option of controls) option.setAttribute('aria-pressed', String(option === button));
-    for (const item of document.querySelectorAll('[data-group]')) {
-      item.hidden = button.textContent !== 'All' && button.textContent !== item.dataset.group;
+    filter(button);
+    if (comparison) {
+      const id = button.textContent.toLowerCase();
+      history.replaceState(null, '', '#' + id);
     }
   };
+}
+if (comparison) {
+  const layers = {
+    clear: ['provo-air','clear-top','Use the street grid and mountain ridgeline as reference points.'],
+    haze: ['haze','haze-top','A deep haze layer reduces contrast all the way to the mountains. The preset uses 16 km visibility.'],
+    inversion: ['inversion','inversion-top','Brown air pools over the basin. At the higher viewpoint, look for the ridges emerging above it.'],
+    fog: ['low-fog','fog-top','A shallow fog layer hides low ground. Its 450 m visibility setting leaves the peaks visible from above.']
+  };
+  let air = 'clear', height = 0;
+  function update() {
+    for (const button of comparison.querySelectorAll('button')) {
+      const pressed = button.dataset.air ? button.dataset.air === air : Number(button.dataset.height) === height;
+      button.setAttribute('aria-pressed', String(pressed));
+    }
+    const frame = document.querySelector('#compare');
+    frame.src = 'views/' + layers[air][height] + '.webp';
+    frame.alt = 'Provo from ' + (height ? 620 : 110) + ' m above Center Street, ' + air;
+    document.querySelector('#condition').textContent = layers[air][2];
+  }
+  for (const option of comparison.querySelectorAll('button')) {
+    option.onclick = () => {
+      if (option.dataset.air) air = option.dataset.air;
+      else height = Number(option.dataset.height);
+      update();
+    };
+  }
+  function readCategory() {
+    const match = [...controls].find(button => '#' + button.textContent.toLowerCase() === location.hash);
+    filter(match || controls[0]);
+    if (match) document.querySelector('.filters').scrollIntoView({block:'start'});
+  }
+  update();
+  readCategory();
+  window.addEventListener('hashchange', readCategory);
 }
 function show(item) {
   selected = item;
