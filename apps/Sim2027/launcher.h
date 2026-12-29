@@ -1477,7 +1477,10 @@ struct Panel
                       : kind == "rotor" ? "Helicopters"
                                         : "Other";
             }
-            if (id == "Truman" || id == "Pontoon")
+            if (id == "Trainer" || id == "Explorer" || id == "Fanjet" || id == "Helicopter" ||
+                id == "Jet" || id == "Pontoon" || id == "Roadster")
+                cat = "Demo Vehicles";
+            else if (id == "Truman")
                 cat = "Marine";
             groups[id] = cat;
             if (indexOf(categories, cat) < 0)
@@ -1709,7 +1712,7 @@ struct Panel
                         self->preview = make_unique<fleet::Session>(
                             fleet::load(filesystem::path("vehicles") / c.vehicle,c.livery),
                             places[c.location].clearance < 5 || places[c.location].body != Body::Earth ||
-                                self->groups[c.vehicle] == "Cars and Trucks",
+                                self->groups[c.vehicle] == "Cars and Trucks" || c.vehicle == "Roadster",
                             c.startupProfile);
                         self->frame(w);
                     }

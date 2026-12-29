@@ -19,9 +19,9 @@ The following references use [FGAddon](https://svn.code.sf.net/p/flightgear/fgad
 | [BO 105](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/bo105/bo105-set.xml) | Melchior Franz and Maik Justus | R44 rotor and starter samples |
 | [Lockheed P-38](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/Lockheed-P38/p38-set.xml) | Emmanuel Baranger | P-51 propeller sample |
 
-FlightGear base data 2020.3.18, `Models/Geometry/Nimitz/truman.xml`, lists Vivian Meazza, Alexis Bory and Michael Habarta. It credits karla for the original model, Michael Habarta for additional modeling and animation, and Thorsten Renk for integration. The note mentions permission for FlightGear use. Confirm the scope of that grant before separately redistributing the Truman model or bridge derivatives.
+FlightGear base data 2020.3.18, `Models/Geometry/Nimitz/truman.xml`, lists Vivian Meazza, Alexis Bory and Michael Habarta. It credits karla for the original model, Michael Habarta for additional modeling and animation, and Thorsten Renk for integration. The note mentions permission for FlightGear use. The separate RC3 carrier package includes the GPL v2 text, credits, and [editable project and export scripts](https://github.com/signific999/Sim2027-Content/releases/download/earth-002/Truman-Source.zip).
 
-The project creator also identifies FlightGear origins for the ArmoredCar, Bavaria, Corvette, Kestrel, Raceta and TrumanVR meshes. Exact package versions, authors and file-specific terms still need to be mapped before publishing those assets. The AH-64 is excluded pending separate license confirmation.
+The project creator also identifies FlightGear origins for the ArmoredCar, Bavaria, Corvette, Kestrel, and Raceta meshes. Exact package versions, authors and file-specific terms still need to be mapped before publishing those assets. The AH-64 is excluded pending separate license confirmation.
 
 ## Recording matches
 

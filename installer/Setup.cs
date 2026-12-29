@@ -1,0 +1,263 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Collections.Generic;
+using System.Xml.Linq;
+using System.Net;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Security.Cryptography;
+using System.Reflection;
+using System.Threading.Tasks;
+
+class Setup : Form {
+    static readonly XElement catalog = XElement.Load(Assembly.GetExecutingAssembly().GetManifestResourceStream("catalog.xml"));
+    static readonly XElement[] options = catalog.Elements("option").ToArray();
+    static readonly XElement[] parts = catalog.Elements("part").ToArray();
+    static string Local { get { return AppDomain.CurrentDomain.BaseDirectory; } }
+    static string FormatBytes(long n) {return n >= 1073741824 ? (n/1073741824.0).ToString("0.00")+" GiB" : (n/1048576.0).ToString("0.0")+" MiB";}
+    static long Bytes(XElement x) {return (long)x.Attribute("bytes");}
+    static string NameOf(XElement x) {return (string)x.Attribute("name");}
+    static string Id(XElement x) {return (string)x.Attribute("id");}
+    static bool Required(XElement o){return Id(o)=="core" || Id(o)=="runtime";}
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool GlobalMemoryStatusEx(ref Memory info);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct Memory {
+        public uint length,load;
+        public ulong total,available,page,pageFree,virtualSize,virtualFree,extended;
+    }
+    static readonly string[] tiers={"Low","Balanced","High","Ultra"};
+    static int Hardware(out string summary){
+        var memory=new Memory{length=64};
+        ulong ram=GlobalMemoryStatusEx(ref memory)?memory.total>>20:0;
+        long video=0;
+        try {
+            using(var adapters=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")){
+                if(adapters!=null)foreach(string key in adapters.GetSubKeyNames()){
+                    if(key.Length!=4 || !key.All(char.IsDigit))continue;
+                    using(var gpu=adapters.OpenSubKey(key)){
+                        object size=gpu.GetValue("HardwareInformation.qwMemorySize");
+                        if(size is long)video=Math.Max(video,(long)size>>20);
+                    }
+                }
+            }
+        }catch(UnauthorizedAccessException){}catch(System.Security.SecurityException){}catch(IOException){}
+        int cpu=Environment.ProcessorCount;
+        int tier=video>=12000 && ram>=31000 && cpu>=12?3:
+                 video>=8000 && ram>=15000 && cpu>=8?2:
+                 video>=4000 && ram>=7600 && cpu>=4?1:0;
+        summary=cpu+" threads, "+ram+" MiB RAM, "+(video==0?"unknown":video+" MiB")+" VRAM";
+        return tier;
+    }
+    static void Seed(string root){
+        string file=Safe(root,"initial-graphics.txt");
+        if(File.Exists(file))return;
+        string summary;
+        int level=Hardware(out summary);
+        using(var output=new StreamWriter(new FileStream(file,FileMode.CreateNew,FileAccess.Write)))
+            output.WriteLine(level);
+    }
+    static string Group(XElement x) {return (string)x.Attribute("group");}
+    static string Hash(string file) {
+        using(var h=new SHA256Cng())using(var f=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read,1048576,FileOptions.SequentialScan))
+            return BitConverter.ToString(h.ComputeHash(f)).Replace("-","").ToLowerInvariant();
+    }
+    static bool Valid(string path,XElement file) {
+        return File.Exists(path) && new FileInfo(path).Length==Bytes(file) && Hash(path)==(string)file.Attribute("sha");
+    }
+    static bool Previous(string path,XElement file) {
+        string previous=(string)file.Attribute("previous");
+        return previous!=null && File.Exists(path) && Hash(path)==previous;
+    }
+    static XElement[] SelectParts(IEnumerable<string> ids) {
+        var wanted=new HashSet<string>(ids);
+        wanted.Add("core");wanted.Add("runtime");
+        if(wanted.Any(id=>!options.Any(o=>Id(o)==id)))throw new Exception("Unknown selection");
+        return parts.Where(p=>wanted.Contains(Group(p)) ||
+            (Group(p).StartsWith("auto:") && Group(p).Substring(5).Split(',').All(wanted.Contains))).ToArray();
+    }
+    static string Safe(string root,string relative) {
+        if(Path.IsPathRooted(relative)||relative.Contains(":")||relative.Split('/','\\').Any(s=>s==".."||s=="."||s==""))
+            throw new IOException("Invalid catalog path");
+        string path=Path.GetFullPath(Path.Combine(root,relative));
+        if(!path.StartsWith(root,StringComparison.OrdinalIgnoreCase))throw new IOException("Outside installation");
+        for(string p=path;p!=null;p=Path.GetDirectoryName(p))
+            if((Directory.Exists(p)||File.Exists(p))&&(File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)
+                throw new IOException("Choose a folder without junctions or links: "+p);
+        return path;
+    }
+    static string Obtain(string source,string cache,XElement p,Action<string> report) {
+        string name=NameOf(p);
+        if(source.TrimEnd('/')==(string)catalog.Attribute("source") && p.Attribute("source")!=null)
+            source=(string)p.Attribute("source");
+        if(Directory.Exists(source)){
+            string local=Path.Combine(source,name);
+            if(!Valid(local,p))throw new IOException("Missing or damaged pack: "+name);
+            return local;
+        }
+        Uri uri;
+        if(!Uri.TryCreate(source.TrimEnd('/')+"/",UriKind.Absolute,out uri)||uri.Scheme!="https"||uri.Query!=""||uri.Fragment!="")
+            throw new IOException("Enter a local pack folder or HTTPS release directory.");
+        Directory.CreateDirectory(cache);
+        string partial=Safe(cache,name+".partial");
+        if(Valid(partial,p))return partial;
+        for(int attempt=1;attempt<=3;attempt++){
+            try {
+                long offset=File.Exists(partial)?new FileInfo(partial).Length:0;
+                if(offset>=Bytes(p))offset=0;
+                var req=(HttpWebRequest)WebRequest.Create(new Uri(uri,name));
+                req.UserAgent="Sim2027-Setup/1";
+                req.Timeout=30000;req.ReadWriteTimeout=30000;
+                if(offset>0)req.AddRange(offset);
+                using(var resp=(HttpWebResponse)req.GetResponse()){
+                    if(resp.ResponseUri.Scheme!="https")throw new IOException("HTTPS required");
+                    if(resp.StatusCode==HttpStatusCode.OK)offset=0;
+                    else if(resp.StatusCode!=HttpStatusCode.PartialContent ||
+                        !(resp.Headers["Content-Range"]??"").StartsWith("bytes "+offset+"-"))throw new IOException("Unexpected download range");
+                    using(var input=resp.GetResponseStream())
+                    using(var output=new FileStream(partial,offset>0?FileMode.Append:FileMode.Create,FileAccess.Write,FileShare.None)){
+                        byte[] buffer=new byte[131072];int n;
+                        long next=offset;
+                        while((n=input.Read(buffer,0,buffer.Length))>0){
+                            if(output.Length+n>Bytes(p))throw new IOException("Pack exceeds catalog size");
+                            output.Write(buffer,0,n);
+                            if(output.Position>=next){report(name+"   "+FormatBytes(output.Position)+" / "+FormatBytes(Bytes(p)));next=output.Position+4194304;}
+                        }
+                    }
+                }
+                if(Valid(partial,p))return partial;
+                if(new FileInfo(partial).Length==Bytes(p))File.Delete(partial);
+                throw new IOException("Incomplete or damaged download: "+name);
+            } catch(Exception e) {
+                if(attempt==3)throw;
+                report("Retrying "+name+"   "+e.Message);
+                System.Threading.Thread.Sleep(1000*attempt);
+            }
+        }
+        throw new IOException(name);
+    }
+    static void Install(string source,string destination,XElement[] selected,Action<string> report) {
+        string root=Path.GetFullPath(destination).TrimEnd('\\')+"\\";
+        if(root==Path.GetPathRoot(root)||Directory.Exists(Path.Combine(root,".git")))throw new IOException("Choose a dedicated Sim2027 folder outside a source repository.");
+        string cache=Safe(root,".sim2027-downloads")+"\\";
+        var todo=new List<XElement>();
+        var missing=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long space=0;
+        foreach(var p in selected){
+            report("Checking "+NameOf(p));
+            foreach(var f in p.Elements()){
+                string path=Safe(root,NameOf(f));
+                if(File.Exists(path)){
+                    if(!Valid(path,f)){
+                        if(!Previous(path,f))throw new IOException("Existing file differs. Preserved it. Choose an empty folder or back up and move this file first:\n"+path);
+                        missing.Add(path); space+=Bytes(f);
+                    }
+                }else{missing.Add(path);space+=Bytes(f);}
+            }
+            if(p.Elements().Any(f=>missing.Contains(Path.GetFullPath(Path.Combine(root,NameOf(f))))))todo.Add(p);
+        }
+        if(todo.Count==0){Seed(root);report("All selected files verified.");return;}
+        bool remote=!Directory.Exists(source);
+        if(remote)space+=todo.Max(y=>Bytes(y));
+        if(new DriveInfo(Path.GetPathRoot(root)).AvailableFreeSpace<space+67108864)throw new IOException("Insufficient free space. Allow "+FormatBytes(space+67108864));
+        Directory.CreateDirectory(root);
+        int index=0;
+        foreach(var p in todo){
+            report("Pack "+(++index)+" of "+todo.Count+"   "+NameOf(p));
+            string zip=Obtain(source,cache,p,report);
+            using(var stream=File.OpenRead(zip))
+            using(var archive=new ZipArchive(stream,ZipArchiveMode.Read)){
+                foreach(var f in p.Elements()){
+                    string path=Safe(root,NameOf(f));
+                    if(!missing.Contains(path))continue;
+                    var entry=archive.GetEntry(NameOf(f));
+                    if(entry==null||entry.Length!=Bytes(f))throw new IOException("Invalid archive entry: "+NameOf(f));
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+                    try{
+                        using(var input=entry.Open())using(var output=File.Open(temp,FileMode.CreateNew,FileAccess.Write))
+                            input.CopyTo(output);
+                        if(!Valid(temp,f))throw new IOException("File verification failed: "+path);
+                        if(Previous(path,f))
+                            File.Replace(temp,path,path+".rc2-"+Guid.NewGuid().ToString("N")+".bak");
+                        else File.Move(temp,path);
+                    }finally{if(File.Exists(temp))File.Delete(temp);}
+                }
+            }
+            if(remote && zip.StartsWith(cache,StringComparison.OrdinalIgnoreCase))File.Delete(zip);
+        }
+        Seed(root);
+        report("Installation complete. Open Run-Sim2027.cmd in the installation folder.");
+    }
+    CheckedListBox list=new CheckedListBox();
+    TextBox source=new TextBox(),dest=new TextBox();
+    Label total=new Label(),status=new Label();
+    Button go=new Button();
+    bool busy;
+    T Place<T>(T c,int x,int y,int w,int h,string text) where T:Control {
+        c.SetBounds(x,y,w,h); c.Text=text; Controls.Add(c);return c;
+    }
+    XElement[] Choice(){return SelectParts(list.CheckedIndices.Cast<int>().Select(i=>Id(options[i])));}
+    void UpdateSize(){
+        var p=Choice();
+        total.Text=FormatBytes(p.Sum(y=>Bytes(y)))+" of packs    /    "+FormatBytes(p.SelectMany(x=>x.Elements()).Sum(y=>Bytes(y)))+" installed";
+    }
+    void Folder(TextBox box,int y,string path){
+        Place(box,24,y,485,28,path);
+        Place(new Button(),518,y-1,98,29,"Browse...").Click+=(s,e)=>{
+            using(var d=new FolderBrowserDialog()){d.SelectedPath=box.Text;if(d.ShowDialog()==DialogResult.OK)box.Text=d.SelectedPath;}
+        };
+    }
+    Setup(){
+        Text="Sim2027  |  Content installer"; Font=new Font("Segoe UI",10); AutoScaleMode=AutoScaleMode.Dpi;
+        ClientSize=new Size(640,656);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
+        Place(new Label(),24,15,590,40,"Sim2027    /    Choose content").Font=new Font("Segoe UI",17,FontStyle.Bold);
+        Place(new Label(),24,58,590,24,"Pack folder or HTTPS release directory");Folder(source,83,(string)catalog.Attribute("source")??Local);
+        Place(new Label(),24,119,590,24,"Install to a dedicated folder");Folder(dest,144,Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Sim2027-Preview"));
+        Place(new Button(),24,185,144,32,"Earth starter").Click+=(s,e)=>Preset(false);
+        Place(new Button(),179,185,144,32,"Full installation").Click+=(s,e)=>Preset(true);
+        Place(new Label(),338,191,280,25,"Or choose optional packs below.");
+        Place(list,24,228,592,259,"");list.CheckOnClick=true;list.IntegralHeight=false;
+        foreach(var o in options){
+            long n=parts.Where(p=>Group(p)==Id(o)).SelectMany(p=>p.Elements()).Sum(y=>Bytes(y));
+            string title=(string)o.Attribute("title");
+            if(Id(o).StartsWith("vehicle-"))title=((string)o.Attribute("category")??"Vehicle")+"  /  "+title;
+            list.Items.Add(title+"    "+FormatBytes(n)+(Required(o)?"   (required)":""),Required(o));
+        }
+        list.ItemCheck+=(s,e)=>{if(Required(options[e.Index]))e.NewValue=CheckState.Checked;BeginInvoke(new Action(UpdateSize));};
+        Place(total,24,497,590,26,"");UpdateSize();
+        Place(new Label(),24,525,592,26,"Compatible scenarios are included automatically. Existing edits are preserved.");
+        string summary;
+        int tier=Hardware(out summary);
+        Place(status,24,559,590,45,"New profiles start at "+tiers[tier]+"  /  "+summary);
+        Place(go,414,604,202,38,"Install / verify").Click+=Run;
+        FormClosing+=(s,e)=>{if(busy)e.Cancel=true;};
+    }
+    void Preset(bool full){for(int i=0;i<options.Length;i++)list.SetItemChecked(i,full||Required(options[i]));}
+    async void Run(object sender,EventArgs args){
+        var selection=Choice();string src=source.Text.Trim(),dir=dest.Text.Trim();
+        if(src==""||dir==""){status.Text="Enter both paths.";return;}
+        busy=true;foreach(Control c in Controls)if(!(c is Label))c.Enabled=false;
+        try{await Task.Run(()=>Install(src,dir,selection,t=>Invoke(new Action(()=>status.Text=t))));}
+        catch(Exception e){status.Text="Stopped. Run again to continue.";MessageBox.Show(this,e.Message,Text);}
+        finally{busy=false;foreach(Control c in Controls)c.Enabled=true;}
+    }
+    [STAThread] static int Main(string[] args){
+        ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+        if(args.Length>0){
+            try{
+                if(args[0]=="--hardware"){string info;int tier=Hardware(out info);Console.WriteLine(tiers[tier]+" / "+info);return 0;}
+                if(args[0]=="--verify-packs"){foreach(var p in parts)if(!Valid(Path.Combine(Local,NameOf(p)),p))throw new IOException(NameOf(p));return 0;}
+                if(args[0]=="--install" && args.Length>=3){
+                    var selection=args.Skip(3).Contains("full")?parts:SelectParts(args.Skip(3));
+                    Install(args[1],args[2],selection,Console.WriteLine);return 0;
+                }
+                return 2;
+            }catch(Exception e){Console.Error.WriteLine(e);return 1;}
+        }
+        Application.EnableVisualStyles();Application.Run(new Setup());return 0;
+    }
+}

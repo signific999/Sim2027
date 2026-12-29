@@ -3,7 +3,7 @@ from pathlib import Path
 from html import escape
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
-release=repo+'/releases/tag/v2027-rc.2'
+release=repo+'-Content/releases/tag/earth-002'
 # Slug, category, title, type, description, second paragraph, field exercise, screenshots
 fleet=[
 ('f14b','Air','F-14B Tomcat','Variable-sweep fighter',
@@ -62,7 +62,7 @@ fleet=[
 'Choose the standard Truman scenario with Hawaii and the F-14B installed. Watch the wake and deck edge against the horizon as the ship moves.',
 'ship:Under way|deck:Landing area|island:Carrier island|hangar:Hangar deck'),
 ('truman-bridge','Sea','Truman Bridge','Aircraft carrier · TrumanVR',
-'Move from the flight deck to the helm. This RC2 configuration opens up the bridge for both desktop and headset users.',
+'Move from the flight deck to the helm. This carrier configuration opens up the bridge for both desktop and headset users.',
 'Look through the forward windows past the instruments to the deck. The night view makes the contrast between illuminated controls and the dark sea particularly clear.',
 'Select TrumanVR with Hawaii and the F-14B installed. Compare the heading readout with the line of the deck and the horizon outside.',
 'helm:Helm station|rain:Forward windows|night-watch:Night watch|island:Bridge exterior'),
@@ -122,9 +122,9 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/earth-001/Sim2027-Setup-Plus.exe">Download Sim2027 ↓</a></header>
+<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/earth-002/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
 <main>{content}</main>
-<footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose optional samples and tools during setup.</div>
+<footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose Truman, Demo Vehicles and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>
 <dialog aria-label="Screenshot viewer"><button id="close" aria-label="Close viewer">×</button><img alt=""><div class="tools"><button id="prev" aria-label="Previous image">←</button><div aria-live="polite"><strong></strong><p></p></div><button id="next" aria-label="Next image">→</button></div></dialog>
 </body></html>"""
@@ -152,10 +152,10 @@ page('index.html','Overview',f"""
 <article>{image('plumes','Saturn above Enceladus')}<h3>Other worlds</h3><p>Drive a rover through the lunar highlands, survey a channel on Mars or look back at Saturn from Enceladus. Gravity changes the way you brake, steer and hover.</p></article>
 </div><a class="textlink" href="gallery.html">Browse the screenshot gallery →</a></section>
 <section id="fleet"><small>Vehicle guide</small><h2>Choose your vehicle</h2>
-<p>Explore the detailed RC2 models and variants. Each guide includes simulator features, several camera views and a short exercise.</p>
+<p>Explore the detailed simulator models and variants. Each guide includes simulator features, several camera views and a short exercise.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
 <section id="content"><small>Content and tools</small><h2>What comes with RC2?</h2>
-<p>Earth Starter pairs the Trainer with Utah scenery and global elevation data. Setup offers six sample vehicles. Additional regions and detailed vehicles shown here are still in preparation. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
+<p>Earth Starter pairs the Trainer with Utah scenery and global elevation data. Choose Marine / USS Harry S. Truman in setup and start TrumanPacific to command the carrier. Demo Vehicles groups Trainer and six optional samples. Other detailed vehicles and regions are still in preparation. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
 <p>Download the unsigned Windows installer and allow 11 GiB free. Choose Install / verify, then open Run-Sim2027.cmd. FlightLab requires a compatible .veh file, supplied separately.</p>
 <a class="textlink" href="{release}">Read the release notes ↗</a></section></div>""",'Overview')
 page('gallery.html','Gallery',f"""
