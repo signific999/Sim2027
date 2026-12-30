@@ -127,6 +127,26 @@ float2 bankField(float2 local,out uint2 closest){
  }
  return field;
 }
+float saltSample(int2 xy){
+ uint2 cell=bankDepth.Load(int3(xy,0));
+ return cell.y?-10.:float(cell.x&65535)-32768.;
+}
+// Mirror World::water. Interpolate signed distances, never IDs or levels.
+bool saltShore(float2 local,float h,bool inAtlas){
+ float outside=length(min(local,0))*105000.;
+ float confidence=1-smoothstep(0.,8000.,outside);
+ float margin=1278.72+4.905*smoothstep(0.,.25,-min(local.x,local.y))-h;
+ float shore=inAtlas?clamp(margin*100.,-500.,500.):-500.;
+ [branch]if(confidence>0 && local.x<.47 && local.y<.37){
+   float2 g=max(0.,local*float2(6144,5120)-.5);
+   int2 p=int2(g);
+   float2 f=frac(g);
+   float a=lerp(saltSample(p),saltSample(p+int2(1,0)),f.x);
+   float b=lerp(saltSample(p+int2(0,1)),saltSample(p+1),f.x);
+   shore=lerp(shore,lerp(a,b,f.y)+outside*(1-confidence),confidence);
+ }
+ return shore>0 && margin>0;
+}
 float3 waterColumn(float2 ll,float2 uv,float2 d,float h,out uint id){
  int2 cell=int2(frac(uv.x)*5400,min(2699.,saturate(uv.y)*2700));
  float coarse=round(hydro.Load(int3(cell,0))*32767);
@@ -136,6 +156,9 @@ float3 waterColumn(float2 ll,float2 uv,float2 d,float h,out uint id){
    uint2 sampleLake=lakePatch.Load(int3(int2(d*2048),0));
    id=sampleLake.y; code=id?sampleLake.x:0;
  }
+ // At orbital range the overview carries the level code only.
+ bool saltAtlas=id==67 || (!id && code==9114 && ll.x>-113.2 && ll.x<-111.88 &&
+                           ll.y>40.64 && ll.y<41.25);
  if(localLake(ll)){
    uint2 r=reservoir(ll);
    if(r.y){
@@ -145,8 +168,12 @@ float3 waterColumn(float2 ll,float2 uv,float2 d,float h,out uint id){
      return float3(h,0,0);
    }
    code=0;id=0;
-   if(ll.y>40.65 && ll.x<-111.93 && h<1278.72){code=9114;id=67;}
    if(ll.y<40.4 && ll.x>-111.94 && ll.x<-111.64 && h<1367.09){code=9468;id=788;}
+ }
+ float2 local=localUV(ll);
+ [branch]if(local.x<.49 && local.y<.38 && all(local>-.25) && (saltAtlas || (!id && all(local>=0)))){
+   id=saltShore(local,h,saltAtlas)?67:0;
+   return id?float3(1278.625,1,1):float3(h,0,0);
  }
  float level=id==67?1278.625:(code-4000)*.25;
  if(code>0 && h<level+5)return float3(level,1,1);
@@ -216,6 +243,20 @@ float3 islandPage(float2 ll){
  if(ll.x< -180 || ll.x>=-154 || ll.y<=18 || ll.y>30)return 0;
  float2 grid=(ll-float2(-180,30))*float2(12,-12);
  return float3(frac(grid),round(islandIndex.Load(int3(int2(grid),0))*32767));
+}
+// Inside the unprojected terrain grid, keep the interpolated displacement
+// separate from the large longitude. One float ULP on Maui is about 1.6 m.
+float3 terrainIslandPage(float2 ll,float2 delta){
+ if(geo.z>=90000 || abs(geo.y)>=65 || max(abs(delta.x),abs(delta.y))>1.4)
+   return islandPage(ll);
+ // The snapped anchor is a multiple of 1/16384 degree. Split its exact
+ // page address before adding delta so the fraction retains its precision.
+ precise float2 anchor=(geo.xy-float2(-180,30))*float2(12,-12);
+ precise float2 local=frac(anchor)+delta*float2(12,-12);
+ int2 tile=int2(floor(anchor))+int2(floor(local));
+ if(tile.x>=360*12)tile.x-=360*12;
+ if(any(tile<0)||any(tile>=int2(312,144)))return 0;
+ return float3(frac(local),round(islandIndex.Load(int3(tile,0))*32767));
 }
 float islandHeight(float3 page,float parent){
  if(page.z==0)return parent;
@@ -550,6 +591,12 @@ Vertex vsTerrain(uint id:SV_VertexID){
      bankRise=clamp(h-level,0.,12.);
      water.xy=bank.x;
    }
+ }
+ // Carry depth tint through the old reservoir rectangle.
+ if(lakeId==67){
+   float2 bankEdge=min(l,1-l);
+   float fade=smoothstep(.045,.06,min(bankEdge.x,bankEdge.y));
+   water.w=lerp(1.,water.w,fade);
  }
  [branch]if(water.x>0){
    float2 states=waterState(wrappedLL,d,lakeId);
@@ -1617,7 +1664,7 @@ float4 psTerrain(Vertex i):SV_Target{
  c=composite(c,provo,pvu,float2(16384,11264),.10,4);
  float3 surface=normalize(i.pos+float3(0,radius+geo.z,0));
  float day=smoothstep(-.12,.16,dot(surface,sun.xyz));
- float3 page=islandPage(ll);
+ float3 page=terrainIslandPage(ll,i.deltaLL);
  float2 groundDx=ddx(i.deltaLL), groundDy=ddy(i.deltaLL);
  float footprint=max(length(groundDx),length(groundDy));
  float3 coast=0;
@@ -1676,11 +1723,15 @@ float4 psTerrain(Vertex i):SV_Target{
  // on the fixed atlas grid, independent of the camera-centred radial mesh.
  float lakeBlend=smoothstep(18000.,45000.,geo.z);
  float resolvedLake=0;
- [branch]if(lakeBlend>0){
+ // Resolve connected water directly even at low altitude. A vertex
+ // interpolant can span a causeway or thin strip of exposed salt.
+ bool saltView=all(l>-.25) && l.x<.49 && l.y<.38;
+ [branch]if(lakeBlend>0 || saltView){
    float2 delta=ll-patch.xy;
    delta.x-=360*round(delta.x/360);
    float2 d=delta*float2(240,-240)/2048+.5;
-   bool fine=localLake(ll);
+   bool fine=saltView || localLake(ll);
+   bool otherLake=false;
    float2 grid=all(d>=0)&&all(d<1)?float2(240,-240):float2(15,-15);
    float2 f=frac(ll*grid-.5);
    [unroll]for(int k=0;k<4;k++){
@@ -1689,7 +1740,7 @@ float4 psTerrain(Vertex i):SV_Target{
      float2 weights=lerp(1-f,f,corner);
      // Utah has much finer elevation thresholds. Integrate over the pixel.
      if(fine){
-       offset=((corner.x-.5)*dx+(corner.y-.5)*dy)*float2(180,-90);
+       offset=((corner.x-.5)*dx+(corner.y-.5)*dy)*(saltView?float2(360,-180):float2(180,-90));
        weights=.5;
      }
      float2 sampleLL=ll+offset;
@@ -1699,12 +1750,15 @@ float4 psTerrain(Vertex i):SV_Target{
      float h=baseDEM.SampleLevel(linearS,sampleUV,0)*32767;
      h=lerp(h,detail.SampleLevel(linearS,sd,0)*32767,weight(sd));
      h=lerp(h,saltDEM.SampleLevel(linearS,sl,0)*4095.875,weight(sl));
-     resolvedLake+=weights.x*weights.y*waterColumn(sampleLL,sampleUV,sd,h).z;
+     uint sampleId;
+     resolvedLake+=weights.x*weights.y*waterColumn(sampleLL,sampleUV,sd,h,sampleId).z;
+     if(sampleId && sampleId!=67)otherLake=true;
    }
+   saltView=saltView && !otherLake && i.bankRise==0;
    // Keep ocean coverage and fade out the vertex-based inland mask.
-   if(resolvedLake>0 || i.water.y>0){
+   if((saltView || lakeBlend>0) && (resolvedLake>0 || i.water.y>0)){
      float state=i.water.z/max(.001,i.water.x);
-     i.water.xy=lerp(i.water.xy,resolvedLake.xx,lakeBlend);
+     i.water.xy=lerp(i.water.xy,resolvedLake.xx,saltView?1.:lakeBlend);
      i.water.z=state*i.water.x;
    }
  }
@@ -1829,7 +1883,8 @@ float4 psTerrain(Vertex i):SV_Target{
    waterColor=lerp(waterColor,day*float3(.63,.75,.77)*(.25+.75*shadow),foam);
    float coverage=localLake(ll)?smoothstep(.32,.68,i.water.x):smoothstep(.08,.88,i.water.x);
    coverage*=1-smoothstep(.1,1.,i.bankRise);
-   if(resolvedLake>0)coverage=lerp(coverage,resolvedLake,lakeBlend);
+   if(saltView)coverage=resolvedLake;
+   else if(resolvedLake>0)coverage=lerp(coverage,resolvedLake,lakeBlend);
    c=lerp(c,waterColor,coverage);
  }
  float path=length(i.pos);

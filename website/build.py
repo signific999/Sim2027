@@ -3,7 +3,7 @@ from pathlib import Path
 from html import escape
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
-release=repo+'-Content/releases/tag/vr-001'
+release=repo+'-Content/releases/tag/rc43'
 # Slug, category, title, type, description, second paragraph, field exercise, screenshots
 fleet=[
 ('f14b','Air','F-14B Tomcat','Variable-sweep fighter',
@@ -123,7 +123,7 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/vr-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
+<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/rc43/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
 <main>{content}</main>
 <footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose vehicles, scenery and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>
@@ -155,7 +155,8 @@ page('index.html','Overview',f"""
 <section id="fleet"><small>Vehicle guide</small><h2>Choose your vehicle</h2>
 <p>Explore the detailed simulator models and variants. Each guide includes simulator features, several camera views and a short exercise.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
-<section id="content"><small>Content and tools</small><h2>What comes with RC4.2?</h2>
+<section id="content"><small>Content and tools</small><h2>What comes with RC4.3?</h2>
+<p>RC4.3 improves the Great Salt Lake shoreline and low-gravity rover handling. Setup includes ten more manuals.</p>
 <p>Press <kbd>Ctrl+Tab</kbd> to switch between desktop and OpenXR during a session. RC4.2 also updates desktop mirroring in VR.</p>
 <p>Choose <a href="kestrel.html">Kestrel 6×6 Expedition Rover</a> under Cars and Trucks for a 362 KiB download. Drive it on Earth in Free exploration.</p>
 <p>RC4 adds Bavaria Sport, Armored Car with its electric variant, and Raceta. Choose Bavaria Sport, Hawaii and Truman together for the TrumanElevator scenario. Earth Starter pairs the Trainer with Utah scenery and global elevation data. Choose Marine / USS Harry S. Truman in setup and start TrumanPacific to command the carrier. Demo Vehicles groups Trainer and six optional samples. Choose F-14B, F-15D, F-16, P-51 or R44 individually. Select both F-14B and Truman for the TomcatPacific catapult start. Select Scenery / Hawaii together with Truman and the F-14B for four carrier scenarios off Oahu and Maui. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>

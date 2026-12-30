@@ -165,6 +165,21 @@ struct Session
             if (rig->car.active())
             {
                 vehicle.manualCar = true;
+                if(fs::path(id).stem()=="Kestrel" && rig->car.electric){
+                    if(origin.planet==Body::Titan){
+                        auto &car=rig->car;
+                        car.peak*=1.25;
+                        car.powerKW*=1.25;
+                        car.fullThrottleSlipAllowance=.65;
+                    }
+                    // Match Titan's static sag in low gravity, capped at stock stiffness.
+                    double stiffness=min(1.,.64*surfaceGravity(origin.planet)/surfaceGravity(Body::Titan));
+                    double damping=sqrt(stiffness); // Preserve the damping ratio.
+                    auto &road=vehicle.spec.road;
+                    road.frontSpring*=stiffness; road.rearSpring*=stiffness;
+                    road.frontBar*=stiffness; road.rearBar*=stiffness;
+                    road.frontDamper*=damping; road.rearDamper*=damping;
+                }
                 vehicle.gear = rig->car.initial;
                 if(!rig->hasJets)lever=0;
             }

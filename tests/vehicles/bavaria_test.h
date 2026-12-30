@@ -78,6 +78,52 @@ inline int testBavaria()
         check(ev.running&&ev.energy<ev.capacityKWh&&rover.vehicle.body.velocity.length()>2,"EV launch");
         keys={};
     }
+    {
+        World titan;
+        Camera dunes;
+        dunes.enter(placeIndex("titandunes"),titan,0);
+        Session rover("Kestrel",dunes,titan);
+        auto &ev=rover.rig->car;
+        auto &vehicle=rover.vehicle;
+        auto &road=vehicle.spec.road;
+        check(road.enabled && abs(road.frontSpring-.64)<1e-6 && abs(road.rearSpring-.64)<1e-6,"Titan springs");
+        auto settledSag=[](Session &session){
+            auto probe=session.vehicle;
+            auto env=session.environment();
+            env.gravity=surfaceGravity(session.origin.planet);
+            probe.body.position={};
+            for(auto &wheel:probe.spec.wheels)
+                probe.body.position.z=max(probe.body.position.z,wheel.radius-wheel.mount.z);
+            for(int i=0;i<15/step;++i)
+                probe.tick({},env,[](V){return Ground{};});
+            double sag=0;
+            for(auto &wheel:probe.spec.wheels)sag+=wheel.compression;
+            return sag/probe.spec.wheels.size();
+        };
+        World ice;
+        Camera jets;
+        jets.enter(placeIndex("enceladusjets"),ice,0);
+        Session icy("Kestrel",jets,ice);
+        auto &soft=icy.vehicle.spec.road;
+        check(soft.frontSpring<.06 && soft.rearSpring<.06 && icy.rig->car.peak==2100,"Enceladus setup");
+        double titanSag=settledSag(rover),iceSag=settledSag(icy);
+        cout<<"Kestrel sag (m) Titan "<<titanSag<<" Enceladus "<<iceSag<<endl;
+        check(titanSag>.001 && titanSag<.22 && abs(iceSag-titanSag)<.001,"Low gravity ride height");
+        ev.running=true;
+        // At 40% slip, light throttle should cut drive but full throttle should sustain spin.
+        for(auto &wheel:vehicle.spec.wheels){
+            wheel.groundSpeed=5;
+            wheel.rate=7/wheel.radius;
+        }
+        Controls pedal{};
+        pedal.brake=0;
+        pedal.throttle=.4;
+        ev.tick(vehicle,pedal,step,vehicle.rpm,vehicle.fuel,1);
+        check(ev.transmittedNm==0,"Titan light throttle traction control");
+        pedal.throttle=1;
+        ev.tick(vehicle,pedal,step,vehicle.rpm,vehicle.fuel,1);
+        check(ev.transmittedNm>2100,"Titan wheelspin torque");
+    }
     auto run = [&](int frames) {
         for (int i = 0; i < frames; i++)
         {

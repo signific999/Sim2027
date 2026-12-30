@@ -33,6 +33,65 @@ struct WaterAtlas
                r.id<1 || r.id>1427688 || r.code<2000 || r.code>30000) throw runtime_error("Invalid lake run");
             prev=r.y;
         }
+        buildSaltShore();
+    }
+    // banks.bin already marks 3DEP samples below 1278.72 m. Flood from
+    // open lake at the survey edges, including the arm east of Antelope
+    // Island. Four neighbours keep diagonal gaps in causeways closed.
+    void buildSaltShore(){
+        constexpr int W=2900,H=1900;
+        vector<unsigned char> wet(W*H);
+        vector<int> queue;
+        auto visit=[&](int x,int y){
+            int i=y*W+x,j=y*6144+x;
+            if(!wet[i] && banks[j] && !regional[j].id){
+                wet[i]=1;
+                queue.push_back(i);
+            }
+        };
+        for(int x=0;x<W;x++)
+            if(at(16200+int((x+.5)*300/6144),11760).id==67)visit(x,0);
+        for(int y=0;y<H;y++)
+            if(at(16200,11760+int((y+.5)*228/5120)).id==67)visit(0,y);
+        for(size_t k=0;k<queue.size();k++){
+            int x=queue[k]%W,y=queue[k]/W;
+            if(x)visit(x-1,y);
+            if(x+1<W)visit(x+1,y);
+            if(y)visit(x,y-1);
+            if(y+1<H)visit(x,y+1);
+        }
+        // Two-pass chamfer distance in metres. Store signed distance
+        // biased by 32768 in the unused level bits of non-reservoirs.
+        vector<int> dist(W*H,32000);
+        for(int step:{1,-1}){
+            for(int k=0;k<W*H;k++){
+                int i=step==1?k:W*H-1-k,x=i%W,y=i/W;
+                auto relax=[&](int j,int cost){
+                    dist[i]=min(dist[i],wet[i]==wet[j]?dist[j]+cost:cost/2);
+                };
+                if(unsigned(x-step)<W)relax(i-step,18);
+                if(unsigned(y-step)<H){
+                    relax(i-W*step,20);
+                    if(x)relax(i-W*step-1,27);
+                    if(x+1<W)relax(i-W*step+1,27);
+                }
+            }
+        }
+        for(int i=0;i<W*H;i++){
+            auto &cell=regional[i/W*6144+i%W];
+            if(!cell.id)cell.code|=32768+(wet[i]?dist[i]:-dist[i]);
+        }
+    }
+    double saltDistance(double u,double v) const {
+        double x=clamp(u*6144-.5,0.,2898.999),y=clamp(v*5120-.5,0.,1898.999);
+        auto row=[&](int j){
+            auto value=[&](int i){
+                auto c=regional[j*6144+i];
+                return c.id?-10.:(c.code&65535)-32768.;
+            };
+            return lerp(value(int(x)),value(int(x)+1),x-int(x));
+        };
+        return lerp(row(int(y)),row(int(y)+1),y-int(y));
     }
     static const WaterAtlas &get(){ static WaterAtlas atlas; return atlas; }
     auto firstRow(int y) const {

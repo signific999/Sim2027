@@ -644,6 +644,7 @@ struct World
         int coarse=reinterpret_cast<const short*>(atlas.overview.data())[(y/16)*5400+x/16];
         auto cell=lakeAt(lon,lat);
         bool localArea=localLake(lon,lat);
+        bool saltAtlas=cell.id==67;
         double depth=12;
         if(localArea){
             auto region=reservoir(lon,lat);
@@ -653,9 +654,27 @@ struct World
                 return {h,h};
             }
             cell={};
-            if(lat>40.65 && lon<-111.93 && h<1278.72) cell={9114,67};
             if(lat<40.4 && lon>-111.94 && lon<-111.64 && h<1367.09) cell={9468,788};
-            depth=(cell.id==67?5.:4.5)*max(.02,(region.code>>16)/6.);
+            depth=4.5*max(.02,(region.code>>16)/6.);
+        }
+        // Match saltShore in world.hlsl. The coarse DEM is quantized
+        // to metres. Restore its global tolerance away from the survey.
+        double u=(lon+112.5)/1.25,v=(41-lat)/.95;
+        if(u<.49 && v<.38 && min(u,v)>-.25 && (saltAtlas || (!cell.id && u>=0 && v>=0))){
+            // Beyond the last sample, the nearest connected water
+            // can expand by at most the distance travelled off survey.
+            // Ease in that allowance as survey confidence diminishes.
+            double outside=hypot(min(u,0.)*105000,min(v,0.)*105000);
+            double confidence=clamp(1.-outside/8000.,0.,1.);
+            confidence*=confidence*(3-2*confidence);
+            double t=clamp(-min(u,v)/.25,0.,1.);
+            double margin=1278.72+4.905*t*t*(3-2*t)-h;
+            double shore=saltAtlas?clamp(margin*100.,-500.,500.):-500.;
+            if(confidence>0 && u<.47 && v<.37)
+                shore=lerp(shore,atlas.saltDistance(u,v)+outside*(1-confidence),confidence);
+            if(shore>0 && margin>0)
+                return {1278.625,min(h,1278.625-lerp(12.,clamp(shore/24.,.1,5.),confidence)),true,67};
+            return {h,h};
         }
         if(cell.id && cell.code>0){
             double level=cell.id==67?1278.625:(cell.code-4000)*.25;

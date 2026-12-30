@@ -1,6 +1,8 @@
 # Sim2027
 
-**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/vr-001/Sim2027-Setup.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
+**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/rc43/Sim2027-Setup.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
+
+**RC4.3** updates the Great Salt Lake shoreline, adjusts Kestrel suspension for low gravity and adds ten manuals to Setup.
 
 **RC4.2 VR switching** — Press **Ctrl+Tab** during a session to switch between desktop and OpenXR without restarting. If the headset uses a different GPU, start with `--vr`. Close Sim2027 before updating and select your existing installation folder.
 
@@ -14,7 +16,7 @@ Setup also offers the F-14B, F-15D, F-16, P-51 and R44 individually. Select F-14
 
 Sim2027 is a Windows x64 simulator for flight, driving, marine operations and planetary exploration. It uses Direct3D 12 for desktop rendering and OpenXR for VR. The repository builds the simulator, FlightLab, VehicleEditor and WorldEditor.
 
-**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [RC4.2 downloads](https://github.com/signific999/Sim2027-Content/releases/tag/vr-001)
+**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [RC4.3 downloads](https://github.com/signific999/Sim2027-Content/releases/tag/rc43)
 
 **This is the source distribution.** It contains no executable downloads, vehicle packs, recordings or scenery. You can compile and run the simulator and FlightLab command-line startup tests without installing any of those packs. A playable installation requires separate compatible content.
 

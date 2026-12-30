@@ -454,6 +454,56 @@ if(mode=="--weather-test"){
     gpu.weather.layers=true;
     photo("natural",1500,.35);
     photo("above",6400,-.42);
+    if(GetEnvironmentVariableA("SIM_LAKE_TEST",nullptr,0)){
+        auto saved=camera;
+        ofstream profiles("build/lake-profiles.csv");
+        profiles<<"lon,lat,terrain,level,id\n"<<setprecision(10);
+        for(double x:{-112.35,-112.22,-112.06,-112.0})
+            for(int j=0;j<=3200;j++){
+                double y=40.72+j*.0001;
+                auto w=world.water(x,y);
+                profiles<<x<<','<<y<<','<<world.rawHeight(x,y)<<','<<w.level<<','<<w.id<<'\n';
+            }
+        for(int j=0;j<=1600;j++){
+            double x=-112.55+j*.0001;
+            auto w=world.water(x,40.91);
+            profiles<<x<<",40.91,"<<world.rawHeight(x,40.91)<<','<<w.level<<','<<w.id<<'\n';
+        }
+        for(double y:{40.959968,40.960061}){
+            auto open=world.water(-112.35,y);
+            if(open.id!=67 || open.level!=1278.625 || !open.wet() ||
+               world.water(-112.06,y).wet() || world.water(-112.22,y).wet())
+                throw runtime_error("Great Salt Lake shoreline mismatch");
+        }
+        auto northArm=world.water(-112.95,41.5);
+        if(northArm.id!=67 || northArm.level!=1278.625)
+            throw runtime_error("Great Salt Lake global level mismatch");
+        for(int height:{410000,90000,45000,29000,18000}){
+            auto pixels=photo("lake-"+to_string(height),height,height>45000?-1.45:-.72);
+            if(height!=29000)continue;
+            // In the audited camera, the old cutoff made a coherent
+            // 32/255 RGB step across the flats at scanline 634.
+            for(int y=610;y<659;y++){
+                int delta=0;
+                for(int x=400;x<740;x++)for(int c=0;c<3;c++){
+                    int i=(1440*y+x)*4+c;
+                    delta+=abs(int((unsigned char)pixels[i])-int((unsigned char)pixels[i+5760]));
+                }
+                if(delta>20*340*3)throw runtime_error("Great Salt Lake horizontal band");
+            }
+        }
+        camera=saved;
+        camera.translate(0,12000);
+        photo("lake-gallery",29000,-.72);
+        for(int j=-2;j<=2;j++){
+            camera.lon=-112.06;camera.lat=40.98+j*.02;
+            photo("lake-north"+to_string(j),1550,-.32,j>0?3.14159:0.);
+            camera.lon=-112.475+j*.025;camera.lat=40.91;
+            photo("lake-west"+to_string(j),1550,-.32,j>0?-1.5708:1.5708);
+        }
+        camera=saved;
+        return 0;
+    }
     photo("stratosphere",29000,-.72);
     photo("transition",49000,-.72);
     photo("station",410000,-1.55);

@@ -31,6 +31,7 @@ struct WheelDrive
     // refer to the transmission input, after final drive and selected gear.
     bool electric=false;
     double driveLimit=1;
+    double fullThrottleSlipAllowance=0;
     double powerKW=0,capacityKWh=0,energy=0,regenNm=0,batteryKW=0;
     double lockRPM=0, releaseRPM=0, lockSeconds=.45, pumpingNm=0;
     double lock=0, transmittedNm=0, combustionNm=0, pumpingLoss=0;
@@ -67,11 +68,12 @@ struct WheelDrive
             transmittedNm=combustionNm=batteryKW=0;
             if(!lock)return;
             // Limit torque independently at each contact using its last measured slip.
+            double extraSlip=fullThrottleSlipAllowance*clamp((throttle-.45)/.55,0.,1.);
             for(auto link:links){
                 auto &w=v.spec.wheels.at(link.wheel);
                 double travel=w.rate*w.radius;
                 double slip=(std::abs(travel)-w.groundSpeed)/max(2.,w.groundSpeed);
-                double drive=demand*clamp((.19-slip)/.12,0.,1.);
+                double drive=demand*clamp((.19+extraSlip-slip)/(.12+.5*extraSlip),0.,1.);
                 double recovery=regen*clamp((.15+slip)/.1,0.,1.);
                 double torque=(drive-recovery)/links.size();
                 double omega=w.rate*ratio*link.ratio;
