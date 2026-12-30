@@ -1,6 +1,6 @@
 # Windows content installer
 
-Download catalog.xml from the [RC5.3 release](https://github.com/signific999/Sim2027-Content/releases/tag/solar-001) into build/ContentPreview. Verify its SHA-256 against the release SHA256SUMS.txt. From the source root run `./installer/build.ps1` with Windows PowerShell. The two executables embed this catalog. Compile only with a trusted catalog, which supplies download locations, file paths and upgrade hashes.
+Download catalog.xml from the [RC5.4 release](https://github.com/signific999/Sim2027-Content/releases/tag/titan-001) into build/ContentPreview. Verify its SHA-256 against the release SHA256SUMS.txt. From the source root run `./installer/build.ps1` with Windows PowerShell. The two executables embed this catalog. Compile only with a trusted catalog, which supplies download locations, file paths and upgrade hashes.
 
 The Kestrel option adds the compiled rover and vehicle definition. Setup reuses Earth Starter, aircraft, Hawaii and Truman content. RC4.3 supplies the runtime and uses the RC4 tools and compiled vehicle resources. For offline use, select a local directory containing all required ZIPs identified in the catalog. Select the tools pack to upgrade installed editors. Known files from RC2 through RC4.2 are backed up beside their replacements. An unexpected file hash stops installation.
 
@@ -8,4 +8,4 @@ The Kestrel option adds the compiled rover and vehicle definition. Setup reuses 
 
 **Mars and Jezero** - Select Scenery / Mars and Jezero (3.78 GiB download, 7.94 GiB installed). Select Kestrel with Mars to explore Meridian House in Jezero. Moon and Orbital Atlas are independent options. The command-line option is `mars`.
 
-**Additional solar system surfaces** - Select Solar System / Surfaces to include the Orbital Atlas and 694 MiB of additional terrain. Explore Mercury, Venus, Io, Europa, Enceladus, Ganymede, Callisto, Mimas, Tethys, Dione and Rhea. Titan is available in orbit only. The command-line option is `solar-terrain`.
+**Additional solar system surfaces** - Select Solar System / Surfaces to include the Orbital Atlas and 826 MiB of additional terrain. Explore Mercury, Venus, Io, Europa, Enceladus, Ganymede, Callisto, Mimas, Tethys, Dione and Rhea. On Titan, visit the Huygens channel, equatorial dunes and northern shore. Select Armored Car + EV with Surfaces to install the three Titan rover launch scripts. The command-line option is `solar-terrain`.

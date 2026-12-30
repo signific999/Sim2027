@@ -1,17 +1,19 @@
 # Sim2027
 
-**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/solar-001/Sim2027-Setup.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
+**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/titan-001/Sim2027-Setup.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
 
 ## Optional planetary packs
 
-RC5.3 uses the RC4.3 simulator. Close Sim2027 and select your existing installation to reuse verified downloads. Allow 34 GiB for a full installation.
+RC5.4 uses the RC4.3 simulator. Close Sim2027 and select your existing installation to reuse verified downloads. Allow 34 GiB for a full installation.
 
 | Choose in Setup | Download | What to try |
 | --- | ---: | --- |
 | [Orbital Atlas](licenses/OrbitalAtlas.md) | 875 MiB | Run `scripts/launch/Run-Solar-System.cmd`. Page Up and Page Down switch between 16 destinations. |
-| [Surfaces](licenses/SolarSurfaces.md) | 694 MiB extra | Setup includes Orbital Atlas automatically. Explore 11 worlds. Titan is available in orbit only. |
+| [Surfaces](licenses/SolarSurfaces.md) | 826 MiB extra | Setup includes Orbital Atlas automatically. Explore 12 worlds, including [Titan](licenses/Titan.md). |
 | [Moon and Copernicus](licenses/Moon.md) | 4.47 GiB | Select Kestrel and Armored Car + EV with Moon for Copernicus. Select Explorer with Moon for LunarOrbit. |
 | [Mars and Jezero](licenses/Mars.md) | 3.78 GiB | Select Kestrel with Mars to visit Meridian House in Jezero. |
+
+**Titan terrain** adds about 132 MiB to an existing RC5.3 Surfaces installation. Select Surfaces and Armored Car + EV together for the Huygens, Titan Dunes and Titan Shore scripts in `scripts/launch`. You can also select Kestrel in Free exploration.
 
 Select all prerequisites for a scenario together during Install / verify, including any vehicles you already have. See the [Orbital Atlas guide](manuals/user/OrbitalAtlas.md) and [Moon and Mars guide](manuals/user/PlanetarySites.md).
 
@@ -31,7 +33,7 @@ Setup also offers the F-14B, F-15D, F-16, P-51 and R44 individually. Select F-14
 
 Sim2027 is a Windows x64 simulator for flight, driving, marine operations and planetary exploration. It uses Direct3D 12 for desktop rendering and OpenXR for VR. The repository builds the simulator, FlightLab, VehicleEditor and WorldEditor.
 
-**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [RC5.3 downloads](https://github.com/signific999/Sim2027-Content/releases/tag/solar-001)
+**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [RC5.4 downloads](https://github.com/signific999/Sim2027-Content/releases/tag/titan-001)
 
 **This is the source distribution.** It contains no executable downloads, vehicle packs, recordings or scenery. You can compile and run the simulator and FlightLab command-line startup tests without installing any of those packs. A playable installation requires separate compatible content.
 
