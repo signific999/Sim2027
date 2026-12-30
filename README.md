@@ -1,14 +1,23 @@
 # Sim2027
 
-**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/mars-001/Sim2027-Setup.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
+**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/solar-001/Sim2027-Setup.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
 
-**Moon and Copernicus** - Select Scenery / Moon and Copernicus (4.47 GiB download, 7.94 GiB installed). Select Kestrel and Armored Car + EV with Moon for Copernicus. Select Explorer with Moon for LunarOrbit. [Credits](licenses/Moon.md)
+## Optional planetary packs
 
-**Mars and Jezero** - Select Scenery / Mars and Jezero (3.78 GiB download, 7.94 GiB installed). Select Kestrel with Mars to explore Meridian House in Jezero. Moon and Orbital Atlas are independent options. [Credits](licenses/Mars.md)
+RC5.3 uses the RC4.3 simulator. Close Sim2027 and select your existing installation to reuse verified downloads. Allow 34 GiB for a full installation.
+
+| Choose in Setup | Download | What to try |
+| --- | ---: | --- |
+| [Orbital Atlas](licenses/OrbitalAtlas.md) | 875 MiB | Run `scripts/launch/Run-Solar-System.cmd`. Page Up and Page Down switch between 16 destinations. |
+| [Surfaces](licenses/SolarSurfaces.md) | 694 MiB extra | Setup includes Orbital Atlas automatically. Explore 11 worlds. Titan is available in orbit only. |
+| [Moon and Copernicus](licenses/Moon.md) | 4.47 GiB | Select Kestrel and Armored Car + EV with Moon for Copernicus. Select Explorer with Moon for LunarOrbit. |
+| [Mars and Jezero](licenses/Mars.md) | 3.78 GiB | Select Kestrel with Mars to visit Meridian House in Jezero. |
+
+Select all prerequisites for a scenario together during Install / verify, including any vehicles you already have. See the [Orbital Atlas guide](manuals/user/OrbitalAtlas.md) and [Moon and Mars guide](manuals/user/PlanetarySites.md).
+
+## Simulator and vehicles
 
 **RC4.3** updates the Great Salt Lake shoreline, adjusts Kestrel suspension for low gravity and adds ten manuals to Setup.
-
-**RC5 Orbital Atlas** — Choose **Solar System / Orbital Atlas** in Setup (875 MiB download). Run `scripts/launch/Run-Solar-System.cmd` from the installation. Use Page Up and Page Down to visit 16 destinations, arrow keys to rotate and W/S to zoom. This optional pack uses the RC4.3 runtime and includes orbital views only. [Atlas guide](manuals/user/OrbitalAtlas.md) · [Map credits](licenses/OrbitalAtlas.md)
 
 **RC4.2 VR switching** — Press **Ctrl+Tab** during a session to switch between desktop and OpenXR without restarting. If the headset uses a different GPU, start with `--vr`. Close Sim2027 before updating and select your existing installation folder.
 
@@ -22,7 +31,7 @@ Setup also offers the F-14B, F-15D, F-16, P-51 and R44 individually. Select F-14
 
 Sim2027 is a Windows x64 simulator for flight, driving, marine operations and planetary exploration. It uses Direct3D 12 for desktop rendering and OpenXR for VR. The repository builds the simulator, FlightLab, VehicleEditor and WorldEditor.
 
-**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [RC5.2 downloads](https://github.com/signific999/Sim2027-Content/releases/tag/mars-001)
+**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [RC5.3 downloads](https://github.com/signific999/Sim2027-Content/releases/tag/solar-001)
 
 **This is the source distribution.** It contains no executable downloads, vehicle packs, recordings or scenery. You can compile and run the simulator and FlightLab command-line startup tests without installing any of those packs. A playable installation requires separate compatible content.
 
