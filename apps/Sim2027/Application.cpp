@@ -1,4 +1,5 @@
 #include "Application.h"
+#include <future>
 #include "tests/performance/Capture.h"
 #include "tests/simulation/dynamics_test.h"
 #include "launcher.h"
@@ -13,6 +14,7 @@
 #include "src/world/planetary/space.h"
 #include "src/simulation/orbital/orbit.h"
 #include "src/xr/xr.h"
+#include "src/xr/vr_mirror.h"
 #include "src/input/water_controls.h"
 #include "src/core/diagnostics/live_telemetry.h"
 #include "src/audio/sim_sound.h"
@@ -20,7 +22,7 @@
 #include "tests/simulation/tire_test.h"
 Camera camera;
 bool running = true;
-static bool orbitKeyDown=false;
+static bool orbitKeyDown=false, toggleVR=false;
 LRESULT CALLBACK events(HWND h, UINT msg, WPARAM w, LPARAM l)
 {
     switch (msg)
@@ -29,6 +31,11 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM w, LPARAM l)
         running = false;
         return 0;
     case WM_KEYDOWN:
+        if (w == VK_TAB && (GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_SHIFT) & 0x8000))
+        {
+            if (!(l & (1LL << 30))) toggleVR = true;
+            return 0;
+        }
         if(w=='O'&&!(l&(1LL<<30))&&!(GetKeyState(VK_CONTROL)&0x8000))orbitKeyDown=true;
         if (w == VK_ESCAPE)
             running = false;
@@ -116,7 +123,7 @@ int runSimulator(int argc, char **argv)
     if (mode == "--scene-test")
         return pilot::testScene();
     bool utility = imageryTest;
-    for (auto option : {"--test", "--math", "--probe", "--vr-test", "--runway-sweep", "--terrain-sweep", "--stereo", "--cloud-test", "--weather-test", "--cloud-pan", "--cloud-flight", "--cloud-shape", "--cloud-entry",
+    for (auto option : {"--test", "--math", "--probe", "--vr-test", "--runway-sweep", "--terrain-sweep", "--mirror-test", "--stereo", "--cloud-test", "--weather-test", "--cloud-pan", "--cloud-flight", "--cloud-shape", "--cloud-entry",
                         "--tour", "--tour-preview", "--bench", "--effects-test", "--carrier-test", "--titan-test", "--outer-test", "--ice-test", "--orbit-test", "--star-test", "--space-test", "--glare-test", "--airport-test", "--hawaii-test", "--water-test", "--lighting-test", "--route", "--smoke", "--session-test", "--planet-test", "--dynamics-test",
                         "--cabin-test", "--svs-test", "--raceta-test", "--canopy-test", "--clutter-test", "--spin-test", "--cockpit-glass-test", "--glass-test", "--ah64-view", "--f16-view", "--vehicle-test", "--scene-render", "--f15-test"})
         if (mode == option)
@@ -821,14 +828,15 @@ int runSimulator(int argc, char **argv)
         return 0;
     }
     GPU gpu;
-    XR xr;
+    unique_ptr<XR> xr;
     gpu.trace=trace.get();
     gpu.imageryQuality=config.imageryQuality;
     bool vrTest = mode == "--vr-test";
     bool vr = config.vr || vrTest;
     if (vr || mode == "--probe")
     {
-        xr.open(gpu);
+        xr = make_unique<XR>();
+        xr->open(gpu);
         if (!vr)
             return 0;
     }
@@ -868,6 +876,7 @@ int runSimulator(int argc, char **argv)
         trace->sample("device");
     }
     gpu.pipeline();
+    if (vr) gpu.selectOutput(xr->format, true);
     if(trace)trace->sample("pipeline");
     const auto &entry = places[config.location];
     world.init(gpu, entry.lon, entry.lat,!orbitEntry(entry));
@@ -2580,6 +2589,37 @@ if(mode=="--titan-test"){
         terrainSweep(gpu, world);
         return 0;
     }
+    if (mode == "--mirror-test")
+    {
+        // Exercise format changes and verify the actual GPU copy without a headset.
+        Camera c;
+        c.alt = 1320;
+        for (auto fmt : {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM,
+                         DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM})
+        {
+            gpu.selectOutput(fmt, true);
+            D3D12_RESOURCE_DESC d{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 768, 768, 1, 1, fmt,
+                                  {1,0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};
+            auto eye = gpu.make(d, D3D12_RESOURCE_STATE_COMMON);
+            if (fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            d.Height = 432;
+            auto mirror = gpu.make(d, D3D12_RESOURCE_STATE_COMMON);
+            auto f = c.frame(world, 1, 0, true);
+            f.patch.w = fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            gpu.render(eye.Get(), f, false, mirror.Get());
+            ostringstream source, copy;
+            dump(gpu, eye, "", &source, true);
+            dump(gpu, mirror, "", &copy, true);
+            if (copy.str() != source.str().substr(168*768*4, 432*768*4))
+                throw runtime_error("Left eye mirror crop mismatch");
+            gpu.selectOutput(DXGI_FORMAT_R8G8B8A8_UNORM, false);
+            d.Format = gpu.format;
+            auto desktop = gpu.make(d, D3D12_RESOURCE_STATE_COMMON);
+            gpu.render(desktop.Get(), c.frame(world, 16.f/9, 0, false));
+        }
+        cout << "Mirror crops and desktop format transitions passed" << endl;
+        return 0;
+    }
     if (mode == "--stereo")
     {
         stereoBenchmark(gpu, world);
@@ -2596,9 +2636,9 @@ if(mode=="--titan-test"){
     wc.lpszClassName = "Sim2027";
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClass(&wc);
-    bool fullscreen = config.fullscreen && !vr;
+    bool fullscreen = config.fullscreen;
     DWORD style = fullscreen ? WS_POPUP : WS_OVERLAPPEDWINDOW;
-    RECT bounds{0, 0, vr ? 800 : config.width, vr ? 480 : config.height};
+    RECT bounds{0, 0, config.width, config.height};
     AdjustWindowRect(&bounds, style, FALSE);
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
     if (fullscreen)
@@ -2641,8 +2681,40 @@ if(mode=="--titan-test"){
     if (!utility) broadcast.open(true);
     ComPtr<IDXGISwapChain3> swap;
     UINT width = 0, height = 0;
+    unique_ptr<VRMirror> display;
+    auto windowBuffer = [&]() -> Resource {
+        RECT rc{};
+        GetClientRect(h, &rc);
+        if (!rc.right || !rc.bottom || IsIconic(h)) return {};
+        UINT w = rc.right, hgt = rc.bottom;
+        if (!swap)
+        {
+            DXGI_SWAP_CHAIN_DESC1 d = {w, hgt, gpu.format, FALSE, {1, 0}, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                                       2, DXGI_SCALING_STRETCH, DXGI_SWAP_EFFECT_FLIP_DISCARD};
+            ComPtr<IDXGISwapChain1> chain;
+            DX(gpu.factory->CreateSwapChainForHwnd(gpu.queue.Get(), h, &d, nullptr, nullptr, &chain));
+            DX(chain.As(&swap));
+        }
+        else if (width != w || height != hgt)
+            DX(swap->ResizeBuffers(2, w, hgt, gpu.format, 0));
+        width = w;
+        height = hgt;
+        Resource back;
+        DX(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back)));
+        return back;
+    };
     using Clock = chrono::steady_clock;
     auto start = Clock::now(), prev = start, report = start;
+    unsigned stereoFrames = 0;
+    double stereoMS = 0;
+    auto desktop = [&] {
+        display.reset();
+        xr.reset();
+        input::xrValues.fill(0);
+        gpu.selectOutput(DXGI_FORMAT_R8G8B8A8_UNORM, false);
+        vr = config.vr = false;
+        prev = Clock::now();
+    };
     int frames = 0;
     double gpuMS = 0;
     double workMS = 0, frameMS = 0;
@@ -2654,6 +2726,10 @@ if(mode=="--titan-test"){
     }
     simsound::System audio(!utility && playing);
     if(trace)trace->sample("scene_ready");
+    // Keep the device alive until the worker finishes. Only the main thread
+    // changes output pipelines or uses the new session after handoff.
+    future<unique_ptr<XR>> opening;
+    bool wantVR = vr;
     while (running)
     {
         auto frameStart = Clock::now();
@@ -2664,6 +2740,47 @@ if(mode=="--titan-test"){
         {
             TranslateMessage(&msg);
             DispatchMessage(&msg);
+        }
+        if (std::exchange(toggleVR, false) && !utility && running)
+        {
+            wantVR = !wantVR;
+            if (vr)
+                desktop();
+            else if (!opening.valid())
+                opening = std::async(std::launch::async, [&gpu] {
+                    auto candidate = make_unique<XR>();
+                    candidate->open(gpu);
+                    return candidate;
+                });
+        }
+        if (opening.valid() && opening.wait_for(chrono::seconds(0)) == future_status::ready)
+        {
+            try
+            {
+                auto candidate = opening.get();
+                if (wantVR)
+                {
+                    // DXGI allows only one flip chain per window. The desktop
+                    // VSync chain must never become the headset mirror.
+                    swap.Reset();
+                    xr = std::move(candidate);
+                    stereoFrames = 0;
+                    stereoMS = 0;
+                    report = Clock::now();
+                    frames = 0;
+                    workMS = frameMS = 0;
+                    gpu.selectOutput(xr->format, true);
+                    vr = config.vr = true;
+                }
+            }
+            catch (const std::exception &e)
+            {
+                cerr << "VR unavailable: " << e.what() << endl;
+                if (wantVR)
+                    MessageBoxA(h, e.what(), "VR unavailable - staying on desktop", MB_OK | MB_ICONWARNING);
+                wantVR = false;
+                prev = Clock::now();
+            }
         }
         auto now = Clock::now();
         double dt = chrono::duration<double>(now - prev).count();
@@ -2730,8 +2847,8 @@ if(mode=="--titan-test"){
             {
                 if (vr)
                 {
-                    xr.requestRecenter(actions.has("RecenterVRHMD"));
-                    xr.adjust(actions.adjustment, actions.rotation);
+                    xr->requestRecenter(actions.has("RecenterVRHMD"));
+                    xr->adjust(actions.adjustment, actions.rotation);
                 }
                 // Actor view keys take precedence over legacy camera and vehicle aliases.
                 using namespace input;
@@ -2744,22 +2861,22 @@ if(mode=="--titan-test"){
                         scene.init(config, world, actor);
                     if(vr && scene.driver() && (scene.driver()->model.raceta || scene.driver()->atHelm())){
                         auto &ship=*scene.driver();
-                        ship.aimValid=xr.controls.rayValid;
+                        ship.aimValid=xr->controls.rayValid;
                         if(ship.aimValid){
-                            auto pose=xr.controls.rayPose;
+                            auto pose=xr->controls.rayPose;
                             auto local=[&](XrQuaternionf q){return dyn::Q{q.w,{q.x,q.y,q.z}};};
                             auto convert=[&](dyn::V a){
-                                auto v=local(xr.center.orientation).inverse().rotate(a);
+                                auto v=local(xr->center.orientation).inverse().rotate(a);
                                 return dyn::V{-v.z,-v.x,v.y};
                             };
-                            auto p=pose.position,o=xr.center.position;
+                            auto p=pose.position,o=xr->center.position;
                             ship.aimOffset=convert({p.x-o.x,p.y-o.y,p.z-o.z});
                             ship.aimDirection=convert(local(pose.orientation).rotate({0,0,-1}));
                         }
                     }
                     scene.update(actions, dt, world, camera, vr, mouseX, mouseY);
                     if(vr && scene.driver() && scene.driver()->panelPulse){
-                        xr.controls.pulse(xr.session);scene.driver()->panelPulse=false;
+                        xr->controls.pulse(xr->session);scene.driver()->panelPulse=false;
                     }
                 }
                 else
@@ -2869,46 +2986,65 @@ if(mode=="--titan-test"){
             if (vrTest && t >= 15)
                 break;
             gpuMS = 0;
-            auto previous = xr.submitted;
-            if (!xr.draw(gpu, atlas.frame(camera,world,1,t,true), gpuMS))
-                break;
+            auto previous = xr->submitted;
+            auto disableMirror = [&](const std::exception &e) {
+                cerr << "Disabling VR mirror for this session: " << e.what() << endl;
+                display.reset();
+                xr->mirrorSupported = false;
+            };
+            ID3D12Resource *mirror = nullptr;
+            if ((!utility || vrTest) && xr->mirrorSupported)
+            {
+                try
+                {
+                    if (!display) display = make_unique<VRMirror>();
+                    auto &eye = xr->sizes[0];
+                    mirror = display->prepare(gpu, h, eye.recommendedImageRectWidth, eye.recommendedImageRectHeight);
+                }
+                catch (const std::exception &e) { disableMirror(e); }
+            }
+            bool connected = false;
+            try
+            {
+                connected = xr->draw(gpu, atlas.frame(camera,world,1,t,true), gpuMS, mirror);
+            }
+            catch (const XRFailure &e)
+            {
+                if (vrTest) throw;
+                cerr << "Returning to desktop: " << e.what() << endl;
+            }
+            if (!connected)
+            {
+                if (vrTest) break;
+                desktop();
+                wantVR = false;
+                if (trace) trace->end(0);
+                continue;
+            }
+            if (xr->submitted != previous)
+            {
+                ++stereoFrames;
+                stereoMS += gpuMS;
+                if (mirror)
+                {
+                    auto mark = Clock::now();
+                    try { display->present(); }
+                    catch (const std::exception &e) { disableMirror(e); }
+                    presentMS = simperf::ms(mark, Clock::now());
+                }
+            }
             if (vrTest)
-                xrLog << t << ',' << dt * 1000 << ',' << gpuMS << ',' << xr.period << ',' << (xr.submitted - previous)
+                xrLog << t << ',' << dt * 1000 << ',' << gpuMS << ',' << xr->period << ',' << (xr->submitted - previous)
                       << '\n';
         }
         else
         {
-            RECT rc;
-            GetClientRect(h, &rc);
-            if (!rc.right || !rc.bottom)
+            auto back = windowBuffer();
+            if (!back)
             {
                 Sleep(50);
                 continue;
             }
-            if (width != rc.right || height != rc.bottom)
-            {
-                width = rc.right;
-                height = rc.bottom;
-                if (swap)
-                    DX(swap->ResizeBuffers(2, width, height, gpu.format, 0));
-                else
-                {
-                    DXGI_SWAP_CHAIN_DESC1 d = {width,
-                                               height,
-                                               gpu.format,
-                                               FALSE,
-                                               {1, 0},
-                                               DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                                               2,
-                                               DXGI_SCALING_STRETCH,
-                                               DXGI_SWAP_EFFECT_FLIP_DISCARD};
-                    ComPtr<IDXGISwapChain1> s;
-                    DX(gpu.factory->CreateSwapChainForHwnd(gpu.queue.Get(), h, &d, nullptr, nullptr, &s));
-                    DX(s.As(&swap));
-                }
-            }
-            Resource back;
-            DX(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back)));
             gpuMS = gpu.render(back.Get(), atlas.frame(camera,world,float(width)/height,t,false));
             // Back-buffer availability can stall the fence inside render(). Use
             // CPU preparation plus timestamped GPU work to exclude that wait.
@@ -2919,7 +3055,7 @@ if(mode=="--titan-test"){
             frameMS += chrono::duration<double, milli>(Clock::now() - frameStart).count();
         }
         if(trace)trace->end(presentMS);
-        gpu.stars.update(gpuMS,vr?xr.period:1000./120,dt);
+        gpu.stars.update(gpuMS,vr?xr->period:1000./120,dt);
         if (log.is_open())
             log << t << ',' << dt * 1000 << ',' << gpuMS << ',' << width << ',' << height << '\n';
         frames++;
@@ -2936,6 +3072,18 @@ if(mode=="--titan-test"){
                       "|   %.0f fps%s   |   GPU %.2f ms",
                       bodyNames[int(world.body)], utc.year, utc.month, utc.day, utc.hour, utc.minute, camera.lat,
                       camera.lon, camera.alt, camera.speed, frames / elapsed, load, gpuMS);
+            if (vr)
+            {
+                double average = stereoFrames ? stereoMS / stereoFrames : 0;
+                sprintf_s(title, "Sim2027  |  VR %.0f / %.0f fps  |  GPU %.2f ms (%.0f%%)  |  Missed %llu%s  |  %s",
+                          stereoFrames / elapsed, xr->period > 0 ? 1000 / xr->period : 0,
+                          average, xr->period > 0 ? 100 * average / xr->period : 0,
+                          xr->missed, xr->mirrorSupported ? "" : "  |  Mirror unavailable", bodyNames[int(world.body)]);
+                stereoFrames = 0;
+                stereoMS = 0;
+            }
+            if (opening.valid() && wantVR)
+                strcat_s(title, "  |  Connecting VR (Ctrl+Tab to cancel)");
             if (mode == "--smoke")
                 cout << title << endl;
             if (drive)
@@ -3004,7 +3152,7 @@ if(mode=="--titan-test"){
                 SetWindowText(h, label.c_str());
             }
             else
-                if(atlas.id>=0)SetWindowText(h,(string("Sim2027  |  ")+atlas.targets[atlas.id].name+atlas.clockLabel()+(atlas.estimated?" (estimated)":"")+(atlas.descending?"  |  Descending   End to stop":!atlas.surface&&localWorld(Body(atlas.id+3))?"  |  End to land":"")+(atlas.surface&&atlas.id==13?atlas.titanStatus():atlas.surface&&atlas.id==0?"  |  1 Caloris   2 Prokofiev   3 Discovery   WASD move   E/Q height   L daylight":atlas.id==13?(atlas.infrared?"  |  Cassini infrared   I for haze":"  |  I for Cassini infrared   Arrows orbit   W/S zoom"):atlas.surface?"  |  WASD walk   Arrows look   E/Q altitude   L daylight   +/- time   Home return":atlas.from>=0?"  |  In transit":"  |  PgUp/PgDn destination   Arrows orbit   A/D pan   W/S distance   Q/E lighting   +/- time   R reset")).c_str());
+                if(!vr && atlas.id>=0)SetWindowText(h,(string("Sim2027  |  ")+atlas.targets[atlas.id].name+atlas.clockLabel()+(atlas.estimated?" (estimated)":"")+(atlas.descending?"  |  Descending   End to stop":!atlas.surface&&localWorld(Body(atlas.id+3))?"  |  End to land":"")+(atlas.surface&&atlas.id==13?atlas.titanStatus():atlas.surface&&atlas.id==0?"  |  1 Caloris   2 Prokofiev   3 Discovery   WASD move   E/Q height   L daylight":atlas.id==13?(atlas.infrared?"  |  Cassini infrared   I for haze":"  |  I for Cassini infrared   Arrows orbit   W/S zoom"):atlas.surface?"  |  WASD walk   Arrows look   E/Q altitude   L daylight   +/- time   Home return":atlas.from>=0?"  |  In transit":"  |  PgUp/PgDn destination   Arrows orbit   A/D pan   W/S distance   Q/E lighting   +/- time   R reset")).c_str());
                 else SetWindowText(h, (string(title) + (playing ? scene.status(world) : "")).c_str());
             frames = 0;
             workMS = frameMS = 0;
@@ -3013,8 +3161,8 @@ if(mode=="--titan-test"){
     }
     if (vrTest)
     {
-        cout << xr.submitted << " stereo submissions, predicted period " << xr.period << " ms" << endl;
-        if (!xr.submitted)
+        cout << xr->submitted << " stereo submissions, predicted period " << xr->period << " ms" << endl;
+        if (!xr->submitted)
             return 2;
     }
     return 0;

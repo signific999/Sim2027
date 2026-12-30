@@ -1,11 +1,12 @@
 #pragma once
 #include "src/rendering/d3d12/gpu.h"
+struct XRFailure : runtime_error { using runtime_error::runtime_error; };
 #define CHECK(call)                                                                                                    \
     do                                                                                                                 \
     {                                                                                                                  \
         auto result = (call);                                                                                          \
         if (XR_FAILED(result))                                                                                         \
-            throw runtime_error(#call " OpenXR " + to_string(result));                                                 \
+            throw XRFailure(#call " OpenXR " + to_string(result));                                                 \
     } while (0)
 #include "xr_controls.h"
 struct XR
@@ -55,6 +56,8 @@ struct XR
     vector<XrSwapchainImageD3D12KHR> images[2];
     bool active = false;
     unsigned submitted = 0;
+    uint64_t missed = 0;
+    XrTime lastSubmission = 0;
     double period = 0;
     static Frame eyeFrame(Frame base, const XrView &v, XrPosef origin = {{0, 0, 0, 1}, {}})
     {
@@ -86,6 +89,8 @@ struct XR
         f.forward.w = offset.z;
         return f;
     }
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    bool mirrorSupported = true;
     void open(GPU &g)
     {
         const char *extension = XR_KHR_D3D12_ENABLE_EXTENSION_NAME;
@@ -103,7 +108,18 @@ struct XR
             xrGetInstanceProcAddr(instance, "xrGetD3D12GraphicsRequirementsKHR", (PFN_xrVoidFunction *)&requirements));
         XrGraphicsRequirementsD3D12KHR req{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D12_KHR};
         CHECK(requirements(instance, system, &req));
-        g.init(&req.adapterLuid, req.minFeatureLevel);
+        if (!g.dev)
+            g.init(&req.adapterLuid, req.minFeatureLevel);
+        else
+        {
+            auto luid = g.dev->GetAdapterLuid();
+            if (luid.LowPart != req.adapterLuid.LowPart || luid.HighPart != req.adapterLuid.HighPart)
+                throw runtime_error("Headset uses a different GPU. Start Sim2027 in VR.");
+            D3D12_FEATURE_DATA_FEATURE_LEVELS levels{1, &req.minFeatureLevel};
+            DX(g.dev->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &levels, sizeof(levels)));
+            if (levels.MaxSupportedFeatureLevel < req.minFeatureLevel)
+                throw runtime_error("GPU does not meet the headset feature level");
+        }
         XrGraphicsBindingD3D12KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D12_KHR};
         binding.device = g.dev.Get();
         binding.queue = g.queue.Get();
@@ -121,15 +137,14 @@ struct XR
         CHECK(xrEnumerateSwapchainFormats(session, 0, &n, nullptr));
         vector<int64_t> formats(n);
         CHECK(xrEnumerateSwapchainFormats(session, n, &n, formats.data()));
-        g.heatAllowed=false; // OpenXR color attachments have no transfer-source usage.
-        g.format = DXGI_FORMAT_UNKNOWN;
+        recenterPending = true;
         for (auto f : {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM})
             if (find(formats.begin(), formats.end(), f) != formats.end())
             {
-                g.format = f;
+                format = f;
                 break;
             }
-        if (!g.format)
+        if (!format)
             throw runtime_error("Unsupported headset format");
         for (auto &v : sizes)
             v.type = XR_TYPE_VIEW_CONFIGURATION_VIEW;
@@ -141,21 +156,35 @@ struct XR
         {
             XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
             ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
-            ci.format = g.format;
+            ci.format = format;
             ci.width = sizes[i].recommendedImageRectWidth;
             ci.height = sizes[i].recommendedImageRectHeight;
             ci.sampleCount = ci.faceCount = ci.arraySize = ci.mipCount = 1;
-            CHECK(xrCreateSwapchain(session, &ci, &swap[i]));
+            if (i == 0)
+            {
+                ci.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
+                auto result = xrCreateSwapchain(session, &ci, &swap[i]);
+                if (XR_FAILED(result))
+                {
+                    mirrorSupported = false;
+                    cerr << "OpenXR mirror unavailable, retrying without transfer source: " << result << endl;
+                    ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+                    CHECK(xrCreateSwapchain(session, &ci, &swap[i]));
+                }
+            }
+            else
+                CHECK(xrCreateSwapchain(session, &ci, &swap[i]));
             CHECK(xrEnumerateSwapchainImages(swap[i], 0, &n, nullptr));
             images[i].resize(n, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR});
             CHECK(xrEnumerateSwapchainImages(swap[i], n, &n, (XrSwapchainImageBaseHeader *)images[i].data()));
             cout << "Eye " << i << " " << ci.width << "x" << ci.height << endl;
         }
     }
-    bool draw(GPU &g, Frame base, double &ms)
+    bool draw(GPU &g, Frame base, double &ms, ID3D12Resource *mirror = nullptr)
     {
         XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
-        while (xrPollEvent(instance, &event) == XR_SUCCESS)
+        XrResult poll;
+        while ((poll = xrPollEvent(instance, &event)) == XR_SUCCESS)
         {
             if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
                 return false;
@@ -179,6 +208,7 @@ struct XR
             }
             event = {XR_TYPE_EVENT_DATA_BUFFER};
         }
+        CHECK(poll);
         if (!active)
         {
             controls.rayValid=false;
@@ -240,13 +270,13 @@ struct XR
                         auto &r=f.frustum;
                         r={r.x/3,r.y/3,r.z/3,r.w/3};
                     }
-                    f.patch.w = g.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+                    f.patch.w = format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
                     uint32_t k;
                     CHECK(xrAcquireSwapchainImage(swap[i], nullptr, &k));
                     XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
                     wait.timeout = XR_INFINITE_DURATION;
                     CHECK(xrWaitSwapchainImage(swap[i], &wait));
-                    ms += g.render(images[i][k].texture, f, i == 1);
+                    ms += g.render(images[i][k].texture, f, i == 1, i == 0 ? mirror : nullptr);
                     CHECK(xrReleaseSwapchainImage(swap[i], nullptr));
                 }
                 layer.viewCount = 2;
@@ -256,6 +286,18 @@ struct XR
             }
         }
         CHECK(xrEndFrame(session, &end));
+        // Count gaps in predicted application display slots, not compositor drops.
+        if (end.layerCount)
+        {
+            if (lastSubmission && state.predictedDisplayPeriod > 0)
+            {
+                auto slots = (state.predictedDisplayTime - lastSubmission + state.predictedDisplayPeriod / 2)
+                             / state.predictedDisplayPeriod;
+                if (slots > 1) missed += slots - 1;
+            }
+            lastSubmission = state.predictedDisplayTime;
+        }
+        else lastSubmission = 0;
         submitted += end.layerCount;
         period = state.predictedDisplayPeriod * 1e-6;
         return true;

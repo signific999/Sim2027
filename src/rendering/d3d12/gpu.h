@@ -584,6 +584,17 @@ struct GPU
 #include "src/rendering/clutter.inl"
 #include "src/rendering/ridge.inl"
 #include "src/rendering/iris.inl"
+    // Only the final tone and HUD passes depend on the presentation format.
+    ComPtr<ID3D12PipelineState> tones[3], overlays[3];
+    void selectOutput(DXGI_FORMAT outputFormat, bool headset)
+    {
+        unsigned index = outputFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? 1 :
+                         outputFormat == DXGI_FORMAT_B8G8R8A8_UNORM ? 2 : 0;
+        format = outputFormat;
+        tone = tones[index];
+        overlay = overlays[index];
+        heatAllowed = !headset;
+    }
     void pipeline()
     {
         D3D12_DESCRIPTOR_RANGE ranges[] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 85},
@@ -724,7 +735,18 @@ struct GPU
             initClutter();
         initRidge();
         initIris();
-        create("Tone",tone);
+        for (auto outputFormat : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                                  DXGI_FORMAT_B8G8R8A8_UNORM})
+        {
+            int index = outputFormat == DXGI_FORMAT_R8G8B8A8_UNORM ? 0 :
+                        outputFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? 1 : 2;
+            format = outputFormat;
+            create("Tone", tone);
+            create("Part", overlay);
+            tones[index] = std::move(tone);
+            overlays[index] = std::move(overlay);
+        }
+        selectOutput(DXGI_FORMAT_R8G8B8A8_UNORM, false);
         create("Terrain", terrain);
         create("Field",field);
         create("Field",fieldOpaque);
@@ -743,7 +765,6 @@ struct GPU
         create("Mesh", vehicleMesh);
         create("Part", shadowPart);
         create("Mesh", shadowMesh);
-        create("Part", overlay);
         create("Part", transparentPart);
         create("Part", emitter);
         create("Glare", glare);
@@ -881,7 +902,7 @@ struct GPU
     }
     bool drawSurfaceStones=true;
     bool studio = false;
-    double render(ID3D12Resource *target, const Frame &frame, bool reuseStereoShadows = false)
+    double render(ID3D12Resource *target, const Frame &frame, bool reuseStereoShadows = false, ID3D12Resource *mirror = nullptr)
     {
         // Only the main view emits interior timestamps. Auxiliary views share this list.
         auto profile = studio ? nullptr : trace;
@@ -1568,7 +1589,22 @@ struct GPU
         }
         for (auto &p : hud)
             submit(p, 6, 0);
-        barrier(target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+        if (mirror)
+        {
+            // DXGI stretches the centered, aspect-matched crop to the window.
+            auto m = mirror->GetDesc();
+            UINT x = UINT((d.Width - m.Width) / 2), y = (d.Height - m.Height) / 2;
+            D3D12_BOX crop{x, y, 0, x + UINT(m.Width), y + m.Height, 1};
+            D3D12_TEXTURE_COPY_LOCATION src{target, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+            D3D12_TEXTURE_COPY_LOCATION dst{mirror, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+            barrier(target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            barrier(mirror, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyTextureRegion(&dst, 0, 0, 0, &src, &crop);
+            barrier(mirror, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+            barrier(target, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+        }
+        else
+            barrier(target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
         const UINT queryCount=profile ? simperf::Trace::queries : 2u;
         list->EndQuery(timer.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryCount-1);
         list->ResolveQueryData(timer.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, queryCount, times.Get(), 0);
