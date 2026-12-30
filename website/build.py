@@ -25,7 +25,7 @@ fleet=[
 'Two engine nacelles extend into long tail booms. The pilot sits between them in a narrow central pod with a clear view over the nose.',
 'Look left across the wing to see how close the engine sits to the cockpit. Compare that view with the paired engine instruments on the panel. The aircraft comes with 18 paint schemes.',
 'Choose World War II / P-38 Lightning in Setup. Start in flight over Utah, hold the ridge on the horizon and compare the left and right gauges as you change power.',
-'p38:VehicleEditor studio|p38-seat:Over Utah|p38-panel:Instrument panel|p38-wing:View across the wing'),
+'lightning:Banking over Utah|lightning-booms:Twin booms from above|p38:VehicleEditor studio|p38-seat:Over Utah|p38-panel:Instrument panel|p38-wing:View across the wing'),
 ('p51','Air','P-51D Mustang','Propeller aircraft',
 'The Mustang pairs a piston engine with a constant-speed propeller. The governor changes blade pitch as the engine load changes.',
 'The propeller lever commands between 1,600 and 3,000 engine RPM. At low power the governor can reach its pitch limit, letting engine speed drop below the selected value.',
@@ -77,6 +77,9 @@ fleet=[
 'Start with a gentle vertical climb. Let the vertical speed settle, then translate sideways without changing heading. Use shorter thrust pulses in lower gravity.',
 'raceta:Hover departure|raceta-seat:Flight deck|raceta-ground:Aft view')]
 gallery=[
+('lightning','Flight','Silver over Salt Lake','Sunlight runs along the polished wing and engine nacelles as the P-38 Lightning banks over the valley.'),
+('oahu-sunbreak','Atmosphere','A break over O\u02bbahu','The sun peeks through a gap in the clouds, lighting their edges above the island.'),
+('lake-ember','Atmosphere','An orange horizon','A narrow band of orange separates the clouds from their reflection on Great Salt Lake.'),
 ('car','Roads','Through the Alpine Loop','The Corvette follows SR 92 toward Sundance. Watch the double yellow line turn away between the pines.'),
 ('fog-top','Atmosphere','Above the fog bank','At 620 m above Center Street in Provo, fog conceals the valley floor while the Wasatch peaks stand in clear air.'),
 ('interchange','Roads','I-15 meets I-215','From above eastbound I-215, trace each loop to its merge. The two freeways cross at different heights.'),
@@ -112,6 +115,7 @@ gallery=[
 ('hangar','Water','Below the flight deck','Daylight enters the hangar through the openings along the hull.'),
 ('venus-ovda','Space','Beneath the clouds of Venus','Amber haze softens the ridges of Ovda Regio. The Venus surveys package combines radar imagery with reconstructed relief.'),
 ('titan','Space','Amber horizon','The haze over Titan softens the outlines of the distant hills.'),
+('oahu-horizon','Atmosphere','Pacific afterglow','A last sliver of sunlight shines through the clouds beyond the dark coastline of O\u02bbahu.'),
 ('dusk','Atmosphere','Last light','The underside of the clouds warms as the runway falls into shadow.'),
 ('falcon-seat','Flight','Over the ridge','The flight display sits between the pilot and the approaching mountains.'),
 ('earth','Space','The whole Earth','Clouds sweep across sunlit Africa as city lights trace India after dark. The Moon hangs to the right.')]
@@ -149,12 +153,12 @@ for i,(slug,group,name,kind,lead,detail,exercise,views) in enumerate(fleet):
     <div class="shots">{photos}</div></div></div>""",'Vehicles')
 page('index.html','Overview',f"""
 <div class="hero"><div><small>Desktop &amp; OpenXR · Windows</small><h1>Sim<span>2027</span></h1>
-<p>Fly over Utah, take the helm off Oʻahu or land on the Moon. Explore Sim2027 from pavement level to orbit.</p>
+<p>Bank over Utah in the P-38 Lightning, take the helm off Oʻahu or land on the Moon. Explore Sim2027 from pavement level to orbit.</p>
 <div class="buttons"><a class="primary" href="tour.html">Start the tour →</a><a class="secondary" href="#fleet">Explore vehicles</a></div></div></div>
 <div class="wrap">
 <section><small>Inside the simulator</small><h2>From runway to orbit</h2>
 <div class="features">
-<article>{image('clouds','An opening between clouds over Utah')}<h3>Weather and light</h3><p>Fly through low fog, watch haze soften the distant peaks and climb above a valley inversion. <a class="textlink" href="gallery.html#atmosphere">Compare four skies over Provo →</a></p></article>
+<article>{image('oahu-sunbreak','Sunlight breaks through clouds above O\u02bbahu')}<h3>Weather and light</h3><p>Fly through low fog, watch haze soften the distant peaks and climb above a valley inversion. <a class="textlink" href="gallery.html#atmosphere">Compare four skies over Provo →</a></p></article>
 <article>{image('ship','Wake behind the Truman')}<h3>Moving surfaces</h3><p>Drive beneath an elevated freeway, climb a forested canyon or take the helm in a rolling swell. <a class="textlink" href="gallery.html#roads">Explore the road network →</a></p></article>
 <article>{image('plumes','Saturn above Enceladus')}<h3>Other worlds</h3><p>Drive a rover through the lunar highlands, survey a channel on Mars or look back at Saturn from Enceladus. Gravity changes the way you brake, steer and hover.</p></article>
 </div><a class="textlink" href="gallery.html">Browse the screenshot gallery →</a></section>
