@@ -1,0 +1,94 @@
+// View-relative scattering volume. X spans the unsigned azimuth from the
+// Sun. Y concentrates samples on each side of the tangent, with separate
+// endpoints so filtering never mixes rays blocked by Earth with free sky.
+// Z stores cumulative light and transmission at successive path lengths.
+Texture3D<float4> airTable:register(t99);
+RWTexture3D<float4> airTableOut:register(u9);
+static const float airRadius=6378137.;
+float cloudAerosol(bool clearBypass);
+float tableWeight(){
+ return lighting[airBase+13].w*(1-smoothstep(48000.,65000.,geo.z));
+}
+float airHorizon(float h){
+ return -sqrt(h*(2*airRadius+h))/(airRadius+h);
+}
+// Distribute intervals quadratically about the densest point on the
+// segment. Return its distance and the square roots of both half lengths.
+float3 airSpan(float h,float y,bool ground){
+ float b=(airRadius+h)*y;
+ float end=ground ? h*(2*airRadius+h)/max(.001,sqrt(max(0,b*b-h*(2*airRadius+h)))-b)
+                  : sqrt(b*b+(100000-h)*(2*airRadius+100000+h))-b;
+ float pivot=clamp(-b,0,end);
+ return float3(pivot,sqrt(pivot),sqrt(max(0,end-pivot)));
+}
+
+[numthreads(8,8,1)]
+void csSkyAir(uint3 id:SV_DispatchThreadID){
+ uint nx,ny,nz;
+ airTableOut.GetDimensions(nx,ny,nz);
+ uint rows=ny/2, slices=nz/2;
+ float height=max(.5,geo.z);
+ float horizon=airHorizon(height);
+ bool ground=id.y<rows;
+ float v=(ground ? rows-1-id.y : id.y-rows)/float(rows-1);
+ float y=lerp(horizon,ground ? -1. : 1.,v*v);
+ float3 span=airSpan(height,y,ground);
+ float azimuth=cos(pi*id.x/(nx-1));
+ float u=clamp(y*sun.y+sqrt(saturate((1-y*y)*(1-sun.y*sun.y)))*azimuth,-1.,1.);
+ float phaseR=.75*(1+u*u),g=.60;
+ float phaseM=phaseR*2*(1-g*g)/((2+g*g)*pow(1+g*g-2*g*u,1.5));
+ float low=1-smoothstep(16000.,48000.,height);
+ float aerosol=lighting[airBase+12].y>0 ? 0 : max(0,lighting[airBase+12].w);
+ [branch]if(aerosol>0 && low>0)aerosol*=lerp(1,cloudAerosol(true),low);
+ float betaM=lerp(3e-6,1.6e-5,low)*aerosol;
+ bool ozone=lighting[airBase+13].z>0;
+ float3 betaO=ozone ? float3(1.52,1.46,.14)*1e-6 : 0;
+ float3 T=1,L=0;
+ airTableOut[id]=0;
+ airTableOut[uint3(id.xy,slices)]=1;
+ float last=0;
+ [loop]for(uint j=1;j<slices;j++){
+    float s=lerp(-span.y,span.z,j/float(slices-1));
+    float end=span.x+s*abs(s);
+    float t=.5*(last+end);
+    // Difference of squared radii avoids subtracting two Earth-sized floats.
+    float r=airRadius+height;
+    float delta=height*(2*airRadius+height)+t*(2*r*y+t);
+    float h=max(0,delta/(sqrt(airRadius*airRadius+delta)+airRadius));
+    float mu=(r*sun.y+t*u)/(airRadius+h);
+    float view=(r*y+t)/(airRadius+h);
+    scatterSegment(h,mu,view,end-last,float2(8200,1200+200*low),float3(5.8,13.5,33.1)*1e-6,
+                   betaM,betaO,ozone,false,phaseR,phaseM,low,pow(saturate(u),4),T,L);
+    airTableOut[uint3(id.xy,j)]=float4(.54*L,1);
+    airTableOut[uint3(id.xy,j+slices)]=float4(T,1);
+    last=end;
+ }
+}
+
+float3 tableAir(float3 source,float opacity,float3 ray,float distanceM){
+ uint nx,ny,nz;
+ airTable.GetDimensions(nx,ny,nz);
+ float height=max(.5,geo.z);
+ float horizon=airHorizon(height);
+ // Correct the spherical horizon for WGS84 normal curvature along this
+ // heading. Fade the angular correction away from the limb.
+ float2 north=float2(sin(radians(geo.y)),cos(radians(geo.y)));
+ float polar=dot(north,ray.yz);
+ float y=ray.y*(1+.00337*(.5*north.x*north.x-polar*polar)*(1-ray.y*ray.y));
+ bool ground=y<horizon;
+ float azimuth=dot(ray.xz,sun.xz)*rsqrt(max(1e-12,dot(ray.xz,ray.xz)*dot(sun.xz,sun.xz)));
+ float x=acos(clamp(azimuth,-1.,1.))/pi;
+ float v=sqrt(saturate((y-horizon)/((ground ? -1. : 1.)-horizon)));
+ float row=(ground ? ny/2-1 : ny/2)+(ground ? -v : v)*(ny/2-1);
+ float2 uv=(float2(x*(nx-1),row)+.5)/float2(nx,ny);
+ float f=1;
+ if(distanceM<1e12){
+    float3 span=airSpan(height,y,ground);
+    float d=distanceM-span.x;
+    f=saturate((span.y+sign(d)*sqrt(abs(d)))/max(.001,span.y+span.z));
+ }
+ float z=(.5+f*(nz/2-1))/nz;
+ float3 light=airTable.SampleLevel(linearS,float3(uv,z),0).rgb;
+ float3 trans=airTable.SampleLevel(linearS,float3(uv,z+.5),0).rgb;
+ return source*trans+opacity*light;
+}

@@ -11,6 +11,21 @@ inline static constexpr ToolButton tools[]={
     {SunRotate,120,L"Rotate sun",0xe7ad},{NormalMaps,138,L"Normal maps",0xe81e},
     {0,7},{AllXML,126,L"Vehicle XML",0xe943},{FlightLab,112,L"FlightLab",0xe709}
 };
+HMENU paintMenu{};
+static constexpr int paintBase=20000;
+void syncLiveries()
+{
+    while(GetMenuItemCount(paintMenu)>0)DeleteMenu(paintMenu,0,MF_BYPOSITION);
+    AppendMenuW(paintMenu,MF_STRING|(d.livery.empty()?MF_CHECKED:0),paintBase,L"Vehicle default");
+    for(size_t i=0;i<d.liveries.size() && i<40000;++i){
+        auto &[id,title]=d.liveries[i];
+        wstring label;
+        for(auto c:title){label+=c;if(c==L'&')label+=c;}
+        AppendMenuW(paintMenu,MF_STRING|(id==d.livery?MF_CHECKED:0),paintBase+i+1,label.c_str());
+    }
+    EnableMenuItem(GetMenu(w),3,MF_BYPOSITION|(d.liveries.empty()?MF_GRAYED:MF_ENABLED));
+    DrawMenuBar(w);
+}
 void makeWorkbench()
 {
     auto makeFont=[](int size,int weight,const wchar_t *name){
@@ -49,6 +64,7 @@ void makeWorkbench()
     item(display,Sun,L"&Shadows");
     item(display,NormalMaps,L"&Normal maps");
     item(display,SunRotate,L"&Rotate sun");
+    paintMenu=menu(L"&Livery");
     auto work=menu(L"&Tools");
     item(work,FlightLab,L"&FlightLab...");
     SetMenu(w,bar);

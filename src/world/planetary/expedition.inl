@@ -36,7 +36,7 @@ struct Expedition {
             if(edge)refresh=0;
             return edge;
         };
-        if(!s || fs::path(s->type).stem()!="Kestrel")mast=0;
+        if(!s || !s->model.options.mast)mast=0;
         else if(press(6,'I'))mast=(mast+1)%3;
         if(press(0,'M',9))visible=!visible;
         if(press(1,'J',visible?8:-1)){zoom=(zoom+1)%3;visible=true;}
@@ -76,7 +76,7 @@ struct Expedition {
         double width=(vr?.41:.39)*reach/(vr?1.:camera.viewZoom);
         V center=f*reach+right*(width*(vr?1.18:1.46))+up*(width*(camera.mounted?.24:-.74));
         if(mast && camera.mounted)return;
-        if(camera.mounted && s && fs::path(s->type).stem()=="Kestrel"){
+        if(camera.mounted && s && s->model.options.mast){
             auto q=s->vehicle.body.attitude;
             width=.284;
             center=q.rotate(V{2.251,0,1.315})-delta(s->origin,camera);

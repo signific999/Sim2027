@@ -1,4 +1,5 @@
 #pragma once
+#include "src/environment/venus.h"
 #include <algorithm>
 #include <numeric>
 #include <memory>
@@ -135,10 +136,8 @@ struct Air
 inline Air air(Planet planet, double h)
 {
     if(planet==Planet::Venus){
-        // Approximate CO2 column, lapse layer to the cloud tops then isothermal.
-        double z=clamp(h,-3000.,200000.),t=max(230.,735.-.0077*z);
-        double p=9.2e6*pow(t/735.,8.87/(188.92*.0077))*exp(-max(0.,z-505./.0077)*8.87/(188.92*230.));
-        return {t,p,p/(188.92*t)};
+        auto a=venus::column(h);
+        return {a.kelvin,a.pressure,a.density};
     }
     if(planet==Planet::Io||planet==Planet::Airless)return {};
     if(planet==Planet::Titan){
@@ -238,7 +237,7 @@ struct Wheel
     double slipSpeed=0,groundSpeed=0;
     double longSlip=0,sideSlip=0; // m/s, positive longitudinal means overspin in either direction
     double lateralN=0, longitudinalN=0, utilization=0, roadAngle=0, absPressure=1;
-    double corneringSlope=7;
+    double corneringSlope=7, brakeGripLimit=0, taxiCornering=1.35;
     Surface surface=Surface::Pavement;
     V steeredMount(double radians) const
     {
@@ -263,6 +262,7 @@ struct Panel
     bool spoiler=false, brake=false, mirror=false;
     int parent = -1;
     std::shared_ptr<const Polar> polar;
+    double attachedSlope=0, attachedOffset=0; // CL per degree, CL at zero
 };
 struct Wake { V hub, axis; double radius, pressure; };
 struct Aero
@@ -332,6 +332,7 @@ struct Vehicle
     Rigid body;
     bool hubForces = false, manualCar = false;
     double groundClearance=1e9;
+    double liftDeficit=0; // read-only observation for cockpit sound
     double sweepDegrees=0;
     std::vector<Wake> wakes;
     double externalThrust = -1, tailPressure = 0;
@@ -438,7 +439,7 @@ struct Vehicle
             // A rolling aircraft tire builds side force with slip angle. Blend
             // into the static slip-speed law near walking speed.
             double cornering=1.35;
-            if(spec.wings)cornering=min(cornering,wheel.corneringSlope/max(.1,abs(vel.dot(forward))));
+            if(spec.wings)cornering=min(wheel.taxiCornering,wheel.corneringSlope/max(.1,abs(vel.dot(forward))));
             V traction = forward * (slip * 1.55) - side * (vel.dot(side) * cornering);
             traction = traction * (friction(g.material) * wheel.load / max(1., traction.length()));
             if(road.enabled){
@@ -464,8 +465,15 @@ struct Vehicle
                 }else wheel.absPressure=1;
                 pedal*=wheel.absPressure*road.brakeScale;
             }
-            double brake = (pedal *
-                                (wheel.maxBrake > 0 ? wheel.maxBrake : sprung * 15 * wheel.radius) +
+            double torque = pedal * (wheel.maxBrake > 0 ? wheel.maxBrake : sprung * 15 * wheel.radius);
+            // Optional aircraft brake limiter. Reserve lateral grip during rollout,
+            // then restore unrestricted differential braking at taxi speed.
+            if(wheel.brakeGripLimit>0 && wheel.load>0 && !road.enabled){
+                double blend=clamp((wheel.groundSpeed-3)/5,0.,1.);
+                double limit=wheel.brakeGripLimit*friction(g.material)*wheel.load*wheel.radius;
+                torque-=blend*max(0.,torque-limit);
+            }
+            double brake = (torque +
                             (wheel.rolling+(g.material==Surface::Regolith?.055+.04*g.looseSand:0.)) * wheel.load * wheel.radius) *
                            dt / I;
             wheel.rate -= clamp(wheel.rate, -brake, brake);

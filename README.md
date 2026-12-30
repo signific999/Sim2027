@@ -1,10 +1,16 @@
 # Sim2027
 
-**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/titan-001/Sim2027-Setup.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
+**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/Sim2027-Setup.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
+
+**P-38 Lightning** adds a FlightGear twin-engine fighter with 18 liveries. Select **World War II / P-38 Lightning**. [Aircraft credits](https://github.com/signific999/Sim2027/blob/v2027-rc.6/licenses/P38/CREDITS.md) and [editable source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/P38-Source.zip).
+
+**Venus surveys** adds 332 MiB of radar imagery, stereo elevation and reconstructed terrain. Setup automatically includes Surfaces and Orbital Atlas. Run `scripts/launch/Run-Venus-Surface.cmd` or add Kestrel for `Run-Kestrel-Venus.cmd` at Venera 13. [Survey credits and coverage](https://github.com/signific999/Sim2027/blob/v2027-rc.6/licenses/Venus.md).
+
+**Carrier and radar flights** bring new F-14B instruments and recorded approaches. Select F-14B, Truman and Hawaii together for `Replay-Truman-Recovery.cmd` in `scripts/launch`. Select F-14B and F-15D for RadarFlight.
+
+**Upgrading** requires closing the simulator and editors. Choose your existing folder and reselect your installed options, including tools, in one Install / verify pass. RC6 updates the runtime, flight definitions, weather, glare, frame pacing, audio, FlightLab and both editors. Allow 36 GiB free for a full installation.
 
 ## Optional planetary packs
-
-RC5.4 uses the RC4.3 simulator. Close Sim2027 and select your existing installation to reuse verified downloads. Allow 34 GiB for a full installation.
 
 | Choose in Setup | Download | What to try |
 | --- | ---: | --- |
@@ -33,7 +39,7 @@ Setup also offers the F-14B, F-15D, F-16, P-51 and R44 individually. Select F-14
 
 Sim2027 is a Windows x64 simulator for flight, driving, marine operations and planetary exploration. It uses Direct3D 12 for desktop rendering and OpenXR for VR. The repository builds the simulator, FlightLab, VehicleEditor and WorldEditor.
 
-**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [RC5.4 downloads](https://github.com/signific999/Sim2027-Content/releases/tag/titan-001)
+**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [RC6 downloads](https://github.com/signific999/Sim2027-Content/releases/tag/rc6-001)
 
 **This is the source distribution.** It contains no executable downloads, vehicle packs, recordings or scenery. You can compile and run the simulator and FlightLab command-line startup tests without installing any of those packs. A playable installation requires separate compatible content.
 

@@ -125,6 +125,19 @@ inline void readPanels(const fs::path &file, const E &aero, const Rig &rig, Spec
             p.trimScale=abs(s.gain*s.mult)*(s.surface==R::Aileron?s.side:1);
         }
     }
+    // Resolve the attached-flow reference once, before live panel evaluation.
+    if(aero.child("WindSound").attr("Response")=="Dynamic")
+        for(auto &p:panels){
+            if(!p.polar || p.parent>=0 || p.spoiler || p.brake || p.normal.z<.85 ||
+               (p.control!=Panel::Fixed && p.control!=Panel::Flap))continue;
+            auto &table=*p.polar;
+            auto hi=upper_bound(table.begin(),table.end(),0.,[](double a,const auto &row){return a<row.alpha;});
+            if(hi==table.begin() || hi==table.end())continue;
+            auto lo=hi-1;
+            if(lo->alpha==0 && lo!=table.begin())--lo;
+            p.attachedSlope=(hi->cl-lo->cl)/(hi->alpha-lo->alpha);
+            p.attachedOffset=lo->cl-lo->alpha*p.attachedSlope;
+        }
     for (auto &p:panels)
         if (p.parent>=0 && (!panels[p.parent].area || panels[p.parent].parent>=0 || !p.polar))
             throw runtime_error("Invalid incremental surface or parent");

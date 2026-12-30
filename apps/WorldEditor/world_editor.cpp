@@ -5,6 +5,7 @@
 #include "src/world/scene.h"
 #include "src/input/water_controls.h"
 #include "src/rendering/vehicles/vehicle_viewport.h"
+#include "src/recording.h"
 #include <dwmapi.h>
 #include <functional>
 #pragma comment(lib, "dwmapi.lib")
@@ -244,6 +245,19 @@ void remember()
 }
 // The optional preview overrides belong to the editor session only.
 bool previewFog=false,previewClouds=false;
+int venusLayer=0;
+constexpr const char* venusLayers[]={"Natural","Global elevation","Stereo correction","Normals",
+                                     "Coordinate grid","Local height difference","GTDR coverage","Terrain pages",
+                                     "Radar","Combined elevation","Stereo support","Regional radar coverage"};
+int previewOrbit=1;
+bool previewOzone=true;
+constexpr const char *orbitNames[]={"Previous Sim2027","Earth scattering","GlobeDemo"};
+HMENU orbitMenu=nullptr;
+HMENU toneMenu=nullptr;
+enum PreviewTone { Unmapped, Automatic, Locked, Manual, DemoTone, ToneCount };
+constexpr const char *toneNames[]={"Original clamp","Simulator auto","Lock meter","Manual EV","GlobeDemo HDR"};
+int previewTone=Automatic;
+float previewEV=0;
 Launch environment;
 bool regionsDirty=true;
 sea::Weather scenarioWater;
@@ -370,12 +384,16 @@ void go(int id, bool resume = false)
     if (resume)
         for (int j = 0; j < int(places.size()); ++j)
             if (places[j].body == p.body && places[j].id == b.id) id = j;
+    // Venus has global terrain. Keep the orbital entry on the same camera
+    // as the surface so cursor picking and rendering agree at every altitude.
+    const bool venusOrbit = p.body == Body::Venus && orbitEntry(places[id]);
     if (!world || world->body != p.body || outerWorld(p.body))
     {
         world = make_unique<World>(p.body);
         site = make_unique<fleet::PlanetSite>();
         bool cached=resume&&!outerWorld(p.body);
-        world->init(*gpu,cached?b.view.c.lon:places[id].lon,cached?b.view.c.lat:places[id].lat,!orbitEntry(places[id]));
+        world->init(*gpu,cached?b.view.c.lon:places[id].lon,cached?b.view.c.lat:places[id].lat,
+                    venusOrbit || !orbitEntry(places[id]));
     }
     double hour = world && p.body != v.c.planet && !b.id.empty() ? b.view.c.hour : v.c.hour;
     v = View{};
@@ -395,6 +413,11 @@ void go(int id, bool resume = false)
         v.oldPitch = s.oldPitch;
         v.fly = s.fly && !v.map;
     }
+    // The old globe preview ignored pitch and saved zero even when looking down.
+    if (venusOrbit && (!resume || (v.c.pitch == 0 && v.c.alt > 40000)))
+        v.c.pitch = -90 * rad;
+    if(!resume && p.body==Body::Venus && !venusOrbit && world->native)
+        world->native->seekDay=true;
     v.c.clearance = .12;
     pending = -1;
 }
@@ -481,6 +504,14 @@ Frame viewportFrame(float aspect)
     const bool supported=earth||titan||v.c.planet==Body::Mars;
     bool fog=previewFog&&!v.map,cloud=previewClouds&&!v.map;
     gpu->editorClearAir=supported&&!fog;
+    gpu->orbitalAirMode=previewOrbit;
+    gpu->orbitalOzone=previewOzone;
+    const int tone=earth&&!v.map ? previewTone : Unmapped;
+    gpu->autoExposure=tone==Automatic || tone==Locked;
+    gpu->exposureLock=tone==Locked;
+    gpu->exposureBias=tone==Unmapped ? 0 : previewEV;
+    gpu->fixedTone=tone==Manual ? GPU::FixedTone::Simulator :
+                   tone==DemoTone ? GPU::FixedTone::GlobeDemo : GPU::FixedTone::Clamp;
     gpu->editorCloudLayer=cloud&&!earth&&supported;
     auto &a=environment;
     gpu->clouds=earth&&cloud?a.clouds:0;
@@ -502,6 +533,13 @@ Frame viewportFrame(float aspect)
     if(!earth || !fog)gpu->weather.presetAir(0);
     gpu->weatherEpoch=v.c.hour;
     if(titan&&f.solar[17].w==43)f.solar[13].w=fog?0.f:-1.f;
+    if(v.c.planet==Body::Venus){
+        int layer=f.solar[10].w>0 ? venusLayer : 0;
+        f.solar[10].x=cloud && !layer ? 0.f : 1.f;
+        f.solar[10].y=fog && !layer ? 0.f : 1.f;
+        f.solar[10].z=(layer<=7 || layer>=10) ? float(layer) : 0.f;
+        f.solar[11].x=layer==8 ? 2.f : layer==9 ? 3.f : layer||(!cloud&&!fog) ? 6.f : 0.f;
+    }
     return f;
 }
 void verifyCopernicusFlight()
@@ -557,6 +595,17 @@ HMENU menus()
     add(air,81,"&Fog and haze");
     add(air,82,"&Clouds");
     add(air,83,"&Clear both");
+    add(views,98,"Venus terrain layer");
+    orbitMenu=menu(air,"&Orbital atmosphere");
+    for(int i=0;i<3;++i)add(orbitMenu,85+i,orbitNames[i]);
+    AppendMenu(orbitMenu,MF_SEPARATOR,0,nullptr);
+    add(orbitMenu,88,"&Ozone absorption");
+    toneMenu=menu(air,"Earth &exposure");
+    for(int i=0;i<ToneCount;++i)add(toneMenu,90+i,toneNames[i]);
+    AppendMenu(toneMenu,MF_SEPARATOR,0,nullptr);
+    add(toneMenu,95,"Darker (-0.5 EV)");
+    add(toneMenu,96,"Brighter (+0.5 EV)");
+    add(toneMenu,97,"Reset to 0 EV");
     auto buildings=menu(views,"&Buildings");
     densityMenu=menu(buildings,"&Density");
     add(densityMenu,73,"Match simulator");
@@ -601,6 +650,12 @@ HMENU menus()
     add(time, 10, "Back 30 days");
     add(time, 11, "Forward 30 days");
     HMENU entriesMenu = menu(bar, "&Entries");
+    auto peaks=menu(entriesMenu,"Venus - Maxwell peaks");
+    for(auto id:maxwellPeakEntries){
+        int index=placeIndex(id);
+        add(peaks,100+index,places[index].name);
+    }
+    AppendMenu(entriesMenu,MF_SEPARATOR,0,nullptr);
     add(entriesMenu, 20, "Save current view...");
     add(entriesMenu, 23, "New at selected point...");
     add(entriesMenu, 24, "Update current entry from view...");
@@ -767,6 +822,10 @@ void manageEntry(HWND h, int action)
 }
 void action(HWND h, int id)
 {
+    if(id==390){
+        live::toggleTape(h);
+        return;
+    }
     if ((id >= 40 && id <= 53) || (id >= 30000 && id < 40000))
     {
         scenario::command(h, id);
@@ -777,9 +836,20 @@ void action(HWND h, int id)
         live::select(id - 40000);
         return;
     }
+    if(id==98){
+        if(v.c.planet==Body::Venus)venusLayer=(venusLayer+1)%size(venusLayers);
+        return;
+    }
     if(id==81){previewFog=!previewFog;return;}
     if(id==82){previewClouds=!previewClouds;return;}
     if(id==83){previewFog=previewClouds=false;return;}
+    if(id>=85 && id<=87){previewOrbit=id-85;return;}
+    if(id==88){if(previewOrbit==1)previewOzone=!previewOzone;return;}
+    if(id>=90 && id<90+ToneCount){previewTone=id-90;return;}
+    if(id>=95 && id<=97){
+        previewEV=id==97 ? 0 : clamp(previewEV+(id==95?-.5f:.5f),-8.f,8.f);
+        return;
+    }
     if(id>=73 && id<=80){
         if(id<=77){
             if(id==73)readSimulatorDensity();
@@ -929,6 +999,21 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
         if(HMENU(key)==detailMenu)
             CheckMenuRadioItem(detailMenu,78,80,78+int(previewDetail),MF_BYCOMMAND);
         mark(81,previewFog);
+        if(GetMenuState(HMENU(key),98,MF_BYCOMMAND)!=UINT(-1)){
+            string label=string("Venus terrain layer / ")+venusLayers[venusLayer]+"  (cycle)";
+            ModifyMenu(HMENU(key),98,MF_BYCOMMAND|MF_STRING|
+                (v.c.planet==Body::Venus && world && world->native && world->native->venusSurvey?MF_ENABLED:MF_GRAYED),
+                98,label.c_str());
+        }
+        if(HMENU(key)==orbitMenu){
+            CheckMenuRadioItem(orbitMenu,85,87,85+previewOrbit,MF_BYCOMMAND);
+            mark(88,previewOrbit==1 && previewOzone);
+            EnableMenuItem(orbitMenu,88,MF_BYCOMMAND|(previewOrbit==1?MF_ENABLED:MF_GRAYED));
+        }
+        if(HMENU(key)==toneMenu){
+            CheckMenuRadioItem(toneMenu,90,90+ToneCount-1,90+previewTone,MF_BYCOMMAND);
+            for(int i=95;i<=96;++i)EnableMenuItem(toneMenu,i,MF_BYCOMMAND|(previewTone==Unmapped?MF_GRAYED:MF_ENABLED));
+        }
         mark(82,previewClouds);
         mark(70, v.fly);
         mark(71, showEntries);
@@ -972,7 +1057,7 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
             ScreenToClient(h,&cursor);
             auto shape=ui::placing?IDC_CROSS:IDC_ARROW;
             if(!ui::placing){
-                if(live::draftHit(cursor,rc.right,rc.bottom)>=0)shape=IDC_HAND;
+                if(live::draftHit(cursor,rc.right,rc.bottom)>=0 || live::venusHit(cursor)>=0)shape=IDC_HAND;
                 for(auto &marker:live::draft)if(marker.selected && !marker.fixed){
                     POINT center;
                     if(!live::project(marker.u,rc.right,rc.bottom,center))continue;
@@ -1072,6 +1157,10 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
     case WM_LBUTTONDOWN:
     case WM_MBUTTONDOWN:
     case WM_RBUTTONDOWN:
+        if(msg==WM_LBUTTONDOWN && !ui::placing && live::draftHit(pt,rc.right,rc.bottom)<0){
+            int entry=live::venusHit(pt);
+            if(entry>=0){ui::run(100+entry);return 0;}
+        }
         if (msg == WM_LBUTTONDOWN && !ui::placing && scenario::begin(pt, rc.right, rc.bottom))
         {
             v.drag = 0;
@@ -1225,7 +1314,84 @@ void verify()
         v.toggle(w);
     }
 }
-int run(HINSTANCE instance, bool test, bool check, bool profile)
+// Repeatable offscreen reproduction of the eastern Ovda editor view.
+void venusReview()
+{
+    go(placeIndex("orbitvenus"));
+    auto &camera=v.c;
+    camera.lat=-15.2059172397097;camera.lon=102.799396084772;
+    camera.yaw=94.4359900827126*rad;
+    camera.pitch=-30.4123893063944*rad;
+    camera.alt=21072.6770365811*.3048;
+    previewFog=previewClouds=false;
+    v.map=false;
+    streamViewport(false);
+    constexpr UINT width=1280,height=768;
+    auto target=gpu->make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,width,height,1,1,gpu->format,{1,0},
+        D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+    ofstream timings("build/venus-review-gpu.csv");
+    timings<<"view,frame,gpu_ms\n";
+    auto capture=[&](const char* name){
+        auto frame=viewportFrame(float(width)/height);
+        bool benchmark=string_view(name).starts_with("polar-");
+        for(int i=benchmark?-8:0;i<(benchmark?40:1);++i){
+            gpu->beginObjects();
+            double ms=gpu->render(target.Get(),frame);
+            if(benchmark && i>=0)timings<<name<<','<<i<<','<<ms<<'\n';
+        }
+        auto buf=gpu->buffer(width*height*4,true);
+        gpu->begin();
+        gpu->barrier(target.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        D3D12_TEXTURE_COPY_LOCATION to={buf.Get(),D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        to.PlacedFootprint.Footprint={gpu->format,width,height,1,width*4};
+        D3D12_TEXTURE_COPY_LOCATION from={target.Get(),D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        gpu->list->CopyTextureRegion(&to,0,0,0,&from,nullptr);
+        gpu->barrier(target.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
+        gpu->finish();
+        char* bytes;
+        DX(buf->Map(0,nullptr,(void**)&bytes));
+        ofstream out(string("build/venus-review-")+name+".rgba",ios::binary);
+        out.write(bytes,width*height*4);
+        buf->Unmap(0,nullptr);
+        if(!out)throw runtime_error("Cannot save Venus review");
+    };
+    capture("reported");
+    venusLayer=3;capture("normals");
+    venusLayer=8;capture("radar");
+    venusLayer=10;capture("support");
+    venusLayer=0;camera.pitch=-75*rad;capture("down");
+    camera.alt=44000;capture("high");
+    for(auto id:{"maxwellridge","cleopatra","mead","maat","ovda","artemischasma","alpharegio","venera13"}){
+        go(placeIndex(id));
+        v.map=false;
+        camera.pitch=-29*rad;
+        camera.alt=world->ground(camera.lon,camera.lat)+12000;
+        streamViewport(false);
+        venusLayer=0;capture(id);
+        venusLayer=11;capture((string(id)+"-coverage").c_str());
+        if(string_view(id)=="maxwellridge" || string_view(id)=="cleopatra"){
+            venusLayer=0;
+            auto ground=world->ground(camera.lon,camera.lat);
+            for(int metres:{12000,1800,120}){
+                camera.alt=ground+metres;
+                camera.pitch=(metres==12000?-29:metres==1800?-17:-12)*rad;
+                streamViewport(false);
+                capture(("polar-"+string(id)+"-"+to_string(metres)).c_str());
+            }
+        }
+    }
+    for(auto id:{"maxwelltrough","cleopatrawall","maxwellsummit","maxwellwest","maxwellnorth"}){
+        go(placeIndex(id));
+        v.map=false;
+        venusLayer=0;
+        streamViewport(false);
+        capture(id);
+        venusLayer=11;
+        capture((string(id)+"-coverage").c_str());
+        venusLayer=0;
+    }
+}
+int run(HINSTANCE instance, bool test, bool check, bool profile, bool review, bool recordingTest)
 {
     entries::publish(entries::readText());
     if (test)
@@ -1277,6 +1443,40 @@ int run(HINSTANCE instance, bool test, bool check, bool profile)
     gpu->density = {1, simulatorDensity, 1};
     applyBuildingPreview();
     gpu->pipeline();
+    if(review){venusReview();return 0;}
+    if(recordingTest){
+        auto path=filesystem::temp_directory_path()/("SimEditor-"+to_string(GetCurrentProcessId())+".simrec");
+        struct Cleanup {
+            filesystem::path path;
+            ~Cleanup(){live::tape.finish();live::playback.reset();error_code ec;filesystem::remove(path,ec);}
+        } cleanup{path};
+        go(placeIndex("oahu"));
+        pilot::Actor actor;actor.load("actors/Actor1.XML");
+        Launch cfg;cfg.selectScenario("TrumanRecovery.xml");
+        pilot::Scene source;source.init(cfg,*world,actor);
+        Camera eye=source.driver()->origin;
+        auto &t=live::tape;
+        t.start(path.c_str());
+        for(int i=0;i<=10;i++){
+            if(i){world->waterTime+=.02;source.update({},.02,*world,eye,false,0,0);}
+            t.frame.capture(source,i*.02,source.hours,world->waterTime);t.append();
+        }
+        t.open(path.c_str());t.create(ui::frame,false,false);
+        live::playback=t.frame.display();live::lastTick=Clock::now();
+        live::update();live::select(1);
+        auto target=gpu->make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,960,540,1,1,gpu->format,{1,0},
+            D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+        for(double time:{.2,.1,0.}){
+            t.seek(time);live::update();streamViewport();
+            gpu->freezeWaves=false;gpu->waterTime=t.frame.water;
+            live::drawPlayback();
+            if(!live::playback || live::frame.count!=2 || live::follow!=1 || gpu->meshCache.size()<2 ||
+               live::playback->units[1].sim->origin.lon!=live::frame.vehicles[1].lon ||
+               gpu->waveTime()!=t.frame.water)throw runtime_error("Offline recording viewport mismatch");
+            gpu->render(target.Get(),viewportFrame(16.f/9));
+        }
+        return 0;
+    }
     if(profile){
         ofstream log("build/truman-editor-timing.txt");
         scenario::open(pilot::Element::read("scenarios/TrumanLaunch.xml"));
@@ -1349,6 +1549,44 @@ int run(HINSTANCE instance, bool test, bool check, bool profile)
                     gpu->beginObjects();
                     auto target=gpu->make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,640,400,1,1,gpu->format,{1,0},
                         D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+                    if(v.c.planet==Body::Earth){
+                        auto saved=v;
+                        v.map=false;
+                        // Hawaii at dawn, with the solar disc and twilight limb in frame.
+                        v.c.lat=20.58949;
+                        v.c.lon=-163.71350;
+                        v.c.alt=623237.36;
+                        v.c.yaw=103.62488*rad;
+                        v.c.pitch=-31.74061*rad;
+                        v.c.hour=15.648989;
+                        previewFog=previewClouds=true;
+                        for(int tone:{Automatic,Locked,Manual,DemoTone,Unmapped}){
+                            ui::run(90+tone);
+                            for(int mode:{0,2,1}){
+                                ui::run(85+mode);
+                                auto f=viewportFrame(1.6f);
+                                if(gpu->orbitalAirMode!=mode || gpu->editorClearAir ||
+                                   gpu->autoExposure!=(tone==Automatic || tone==Locked) ||
+                                   gpu->exposureLock!=(tone==Locked) ||
+                                   (gpu->fixedTone==GPU::FixedTone::GlobeDemo)!=(tone==DemoTone) ||
+                                   (gpu->fixedTone==GPU::FixedTone::Simulator)!=(tone==Manual))
+                                    throw runtime_error("Orbital atmosphere preview state");
+                                gpu->render(target.Get(),f);
+                            }
+                        }
+                        // Check clear-weather Earth with the same meter, clouds and camera.
+                        ui::run(90+Locked);
+                        ui::run(81);
+                        for(bool enabled:{false,true}){
+                            ui::run(88);
+                            auto f=viewportFrame(1.6f);
+                            if(gpu->orbitalOzone!=enabled || !gpu->editorClearAir || gpu->orbitalAirMode!=1)
+                                throw runtime_error("Clear-air Earth ozone preview");
+                            gpu->render(target.Get(),f);
+                        }
+                        ui::run(90+Automatic);
+                        v=saved;
+                    }
                     for(int command:{83,81,82,81,83}){
                         ui::run(command);
                         auto f=viewportFrame(1.6f);
@@ -1415,7 +1653,84 @@ int run(HINSTANCE instance, bool test, bool check, bool profile)
                     if(viewportFrame(1.6f).backdropOnly || world->native->page.get()==resident)
                         throw runtime_error("Missing Titan terrain after orbital descent");
                 }
-                for(auto id:{"caloris","prokofiev","discoveryrupes","huygens","titandunes","titanshore","europaice","enceladusjets","orbitjupiter","orbitvenus","tycho"}){
+                bool savedEntries=showEntries;
+                showEntries=true;
+                auto checkPins=[&](int index){
+                    HDC dc=CreateCompatibleDC(nullptr);
+                    auto bitmap=CreateBitmap(800,480,1,1,nullptr);
+                    auto old=SelectObject(dc,bitmap);
+                    vector<RECT> used;
+                    live::drawVenusEntries(dc,800,480,used);
+                    SelectObject(dc,old);
+                    DeleteObject(bitmap);
+                    DeleteDC(dc);
+                    for(auto id:maxwellPeakEntries){
+                        int i=placeIndex(id);
+                        if(index>=0 && i!=index)continue;
+                        auto it=live::venusLabels.find(i);
+                        if(it==live::venusLabels.end())throw runtime_error(string("Missing Venus label ")+id);
+                        auto r=it->second;
+                        if(live::venusHit({(r.left+r.right)/2,(r.top+r.bottom)/2})!=i)
+                            throw runtime_error("Venus entry label hit test");
+                    }
+                };
+                go(placeIndex("orbitvenus"));
+                checkPins(-1);
+                for(auto id:maxwellPeakEntries){
+                    auto index=placeIndex(id);
+                    ui::run(100+index);
+                    if(pending!=index || !isMaxwellPeak(places[index]))
+                        throw runtime_error("Maxwell entry shortcut");
+                    go(pending);
+                    checkPins(index);
+                    if(v.c.homeIndex!=index || abs(v.c.alt-world->ground(v.c.lon,v.c.lat)-1200)>.1)
+                        throw runtime_error("Maxwell entry camera");
+                }
+                showEntries=savedEntries;
+                go(placeIndex("orbitvenus"));
+                const bool savedClouds=previewClouds,savedFog=previewFog;
+                previewFog=previewClouds=false;
+                auto venusTarget=gpu->make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,640,400,1,1,gpu->format,{1,0},
+                    D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+                for(int pass=0;pass<2;++pass){
+                    if(pass)home();
+                    auto orbit=viewportFrame(1.6f);
+                    if(!orbit.backdropOnly || !v.pick(*world,0,0))
+                        throw runtime_error("Venus orbital camera is not aimed at terrain");
+                    gpu->beginObjects();
+                    gpu->render(venusTarget.Get(),orbit);
+                    ui::run(82);
+                    auto cloudy=viewportFrame(1.6f);
+                    if(orbit.solar[11].x!=6 || cloudy.solar[11].x!=0 || cloudy.solar[10].y!=1)
+                        throw runtime_error("Venus cloud preview toggle failed");
+                    gpu->render(venusTarget.Get(),cloudy);
+                    ui::run(81);
+                    auto both=viewportFrame(1.6f);
+                    if(both.solar[10].x!=0 || both.solar[10].y!=0)throw runtime_error("Venus combined preview");
+                    gpu->render(venusTarget.Get(),both);
+                    ui::run(82);
+                    auto haze=viewportFrame(1.6f);
+                    if(haze.solar[10].x!=1 || haze.solar[10].y!=0)throw runtime_error("Venus haze preview");
+                    gpu->render(venusTarget.Get(),haze);
+                    ui::run(81);
+                    if(world->native->venusSurvey)for(int layer=1;layer<=int(size(venusLayers));++layer){
+                        ui::run(98);
+                        if(venusLayer!=layer%size(venusLayers))throw runtime_error("Venus diagnostics");
+                        gpu->render(venusTarget.Get(),viewportFrame(1.6f));
+                    }
+                    for(int step=0;step<80;++step){
+                        v.wheel(*world,pass ? .08 : 0,0,exp(-.24));
+                        streamViewport();
+                    }
+                    double height=v.c.alt-world->ground(v.c.lon,v.c.lat);
+                    auto frame=viewportFrame(1.6f);
+                    if(!(height>0 && height<1) || frame.backdropOnly || frame.solar[17].w!=44)
+                        throw runtime_error("Venus orbit-to-ground zoom failed");
+                    gpu->render(venusTarget.Get(),frame);
+                }
+                previewClouds=savedClouds;
+                previewFog=savedFog;
+                for(auto id:{"caloris","prokofiev","discoveryrupes","huygens","titandunes","titanshore","europaice","enceladusjets","orbitjupiter","tycho"}){
                     go(placeIndex(id));
                     auto f=viewportFrame(1.6f);
                     gpu->beginObjects();
@@ -1559,8 +1874,14 @@ int run(HINSTANCE instance, bool test, bool check, bool profile)
         if (v.map && live::follow < 0)
             c.alt = (scenario::activeLevel()?scenario::unitById(scenario::layoutHost)->origin.alt+35:world->ground(c.lon, c.lat)) + v.span / .62;
         streamViewport();
-        gpu->waterTime+=dt;
-        scenario::draw();
+        gpu->freezeWaves=!live::tape.active();
+        if(live::tape.active())gpu->waterTime=live::tape.frame.water;
+        else gpu->waterTime+=dt;
+        gpu->eyeSeconds=float(dt);
+        if(live::playback && live::tape.active()){
+            live::draft.clear();
+            live::drawPlayback();
+        }else scenario::draw();
         if (c.planet != Body::Earth&&!outerWorld(c.planet))
             site->draw(*gpu, *world, c);
         float aspect = float(width) / height;
@@ -1607,14 +1928,16 @@ try
         if (filesystem::is_directory(root / "data") && filesystem::is_directory(root / "build"))
         {
             filesystem::current_path(root);
-            return editor::run(instance, string(args) == "--smoke" || string(args) == "--truman-profile", string(args) == "--live-check", string(args) == "--truman-profile");
+            bool review=string(args)=="--venus-review";
+            bool recordingTest=string(args)=="--recording-test";
+            return editor::run(instance, recordingTest || review || string(args) == "--smoke" || string(args) == "--truman-profile", string(args) == "--live-check", string(args) == "--truman-profile", review, recordingTest);
         }
     }
     throw runtime_error("Cannot locate Sim2027 data and build folders beside or above WorldEditor.exe");
 }
 catch (const exception &e)
 {
-    if (string(args) == "--truman-profile" || string(args) == "--smoke" || string(args) == "--live-check")
+    if (string(args)=="--recording-test" || string(args) == "--truman-profile" || string(args) == "--smoke" || string(args) == "--live-check" || string(args)=="--venus-review")
         ofstream("build/world-editor-error.txt") << e.what();
     else
         MessageBox(nullptr, e.what(), "World Editor", MB_ICONERROR);

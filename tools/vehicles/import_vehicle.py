@@ -138,7 +138,7 @@ for s in sections:
     emit(s.get('Name'),s.findtext('Behavior'),'XYZ'.index(s.findtext('RotationType')[0]),
          *(float(s.findtext(k)) for k in 'Gain Min Max PreOffset Scale Offset Exponent'.split()),
          int(s.findtext('Squared')=='true'),int(s.findtext('Stairstep/Steps')) if s.findtext('Stairstep/Active')=='true' else 0,
-         *(float(s.findtext(k)) for k in 'SpeedScale Inertia Damping Floor Stairstep/Percent'.split()),s.findtext('VisibilityFilter',''),float(s.findtext('VisibilityValue','0')),effect,
+         *(float(s.findtext(k)) for k in 'SpeedScale Inertia Damping Floor Stairstep/Percent'.split()),s.findtext('VisibilityFilter',''),float(s.findtext('VisibilityValue','1')),effect,
          int(a.findtext('MotorIndex' if effect=='Motor' else 'Index')),float(a.findtext('Scaler')),float(a.findtext('Offset')),len(names),*names)
 sources={}
 for a in root.find('Avionics/Actions'):

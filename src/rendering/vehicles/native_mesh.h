@@ -342,7 +342,7 @@ struct Baker
                         if (color[3] >= 0 && (int(color[3]) & 127) >= 32)
                             transparent = false;
                     }
-                if(color[3]<=-40 && color[3]>=-45)transparent=false;
+                if((color[3]<=-40 && color[3]>=-45) || color[3]==-52 || color[3]==-53)transparent=false;
                 // Never replace camera, emitter, HUD or switched lamp metadata.
                 if(!combiner && color[3]>-3 && (color[3]<0 || (int(color[3])&127)<32)){
                     if(profile==6){
@@ -401,9 +401,17 @@ struct Baker
                         else for(int k=0;k<3;k++)rgb[k]*=ao;
                     }
                     // Square rotor displays use the first 340 units of each 1200-wide vector canvas.
-                    if(color[3]==-44 || color[3]==-45){
-                        vertices.back().u*=340.f/1200;
-                        vertices.back().color[3]=color[3]==-44?-40.f:-43.f;
+                    if(color[3]==-44 || color[3]==-45 || color[3]==-52 || color[3]==-53){
+                        if(color[3]<=-52 && r.radar){
+                            auto &screen=color[3]==-52?r.radar->ddd:r.radar->tid;
+                            double angle=-(90*screen.turns+screen.trim)*rad;
+                            double u=vertices.back().u-.5,v=vertices.back().v-.5;
+                            vertices.back().u=float(.5+u*cos(angle)-v*sin(angle));
+                            vertices.back().v=float(.5+u*sin(angle)+v*cos(angle));
+                        }
+                        // The second pair occupies a disjoint square in the same two tile grids.
+                        vertices.back().u=(vertices.back().u*340.f+(color[3]<=-52?480.f:0.f))/1200;
+                        vertices.back().color[3]=(color[3]==-44 || color[3]==-52)?-40.f:-43.f;
                     }
                 }
             }

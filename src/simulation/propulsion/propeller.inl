@@ -1,10 +1,12 @@
 // One rigid crankshaft with one or more geared disks. SI except RPM, degrees and inHg.
 struct PropDrive {
+    // Negative values follow the common lever when no split axis is bound.
+    double powerAxis=-1, governorAxis=-1, mixture=1;
     int startKey=0;
     bool starter=false;
     double starterTorque=0,cutout=0;
     struct Disk {
-        int foil, governor;
+        int foil, governor, bladeCount=0;
         V hub, axis;
         double radius,totalChord,inertia,ratio,low,high,minRPM,pFactor;
         double lever=1, pitch=0, turn=0, inflow=0;
@@ -44,3 +46,4 @@ struct PropDrive {
 };
 bool hasProps=false;
 double propCommand=1;
+float instrumentLight=.42f;

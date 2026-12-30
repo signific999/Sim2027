@@ -4,6 +4,16 @@ Texture2DArray<float> cloudClimate:register(t76);
 float2 weatherUV(float3 unit){
  return float2(.5+atan2(unit.y,unit.x)/(2*pi),.5-asin(clamp(unit.z,-1.,1.))/pi);
 }
+// Linear Black Marble radiance. Broaden the footprint with altitude and
+// fade before the upper decks. Heights are metres above sea level.
+float3 cityUplight(float2 uv,float altitude){
+ float km=max(0.,altitude)*.001;
+ float radiance=nightMap.SampleLevel(linearS,float2(frac(uv.x),uv.y),.85+.32*km);
+ return float3(1,.65,.40)*radiance*(1-smoothstep(1.,8.,km))/(1+.18*km);
+}
+float3 cloudUplight(float3 unit,float altitude,float solar){
+ return cityUplight(weatherUV(unit),altitude)*(.018*(1-smoothstep(-.16,-.025,solar)));
+}
 // The override follows the ground position even when the observer is in orbit.
 float naturalWeight(float3 unit){
  float4 anchor=lighting[cloudIndex+2], settings=lighting[cloudIndex+3];
@@ -79,6 +89,10 @@ float2 mainHeights(float3 ray){
  float3 u=normalize(cloudFixed(float3(0,6371000+geo.z,0)+ray*(ref.x+.4*ref.y)));
  return lerp(layer.xy,float2(3000,5000),naturalWeight(u));
 }
+// Both detailed cells and the distant deck see the same twilight spectrum.
+float3 cloudDeckTint(float elevation){
+ return lerp(float3(1,.42,.2),float3(.94,.97,1),smoothstep(-.015,.28,elevation));
+}
 struct WeatherSlice {float t;float4 value;};
 WeatherSlice sheet(float3 ray,float2 bounds,int kind,float mip,float limit){
  WeatherSlice s;
@@ -120,15 +134,18 @@ WeatherSlice sheet(float3 ray,float2 bounds,int kind,float mip,float limit){
  // Fade when traversing thin layers at their boundaries.
  a*=smoothstep(0.,.45*(bounds.y-bounds.x),path.y);
  float elevation=dot(u,cloudFixed(sun.xyz));
- float3 tint=lerp(float3(1,.42,.2),float3(.94,.97,1),smoothstep(-.015,.28,elevation));
  float space=smoothstep(15000,60000,geo.z);
  float day=smoothstep(lerp(-.07,-.035,space),.15,elevation);
  a=lerp(a,1-(1-a)*(1-a),space*(1-day));
  float light=lerp(.009*(1-space),.38+.57*saturate(elevation*1.55),day);
- float3 color=tint*light*(kind==1?.76:kind==3?1.08:.96);
+ float3 color=cloudDeckTint(elevation)*light*(kind==1?.76:kind==3?1.08:.96);
  color*=.82+.28*pattern;
  if(kind==0 || kind==1)color*=1-.14*field.z*lighting[cloudIndex+3].w;
- color=lerp(color,float3(.56,.69,.86)*(.012+.988*day),
+ [branch]if(kind==1 && lighting[airBase+7].z>0 && elevation<-.025 && a>0){
+    float underside=smoothstep(-.15,.15,dot(u,cloudFixed(ray)));
+    color+=cloudUplight(u,lerp(bounds.x,bounds.y,.45),elevation)*lerp(.08,.8,underside);
+ }
+ if(orbitMode()!=1)color=lerp(color,float3(.56,.69,.86)*(.012+.988*day),
     (1-exp2(-s.t/36500))*saturate(1-geo.z/15500));
  a*=saturate((limit-path.x)/max(1.,path.y));
  s.value=cloudAir(float4(color*a,a),ray,s.t);

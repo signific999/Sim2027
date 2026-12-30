@@ -180,7 +180,9 @@ inline void readHelicopter(const E &root, Rig &r, Spec &s, const Assets &assets,
     h.ratedPressure = num(engine, "RatedManifoldInHg");
     }
     for (auto &cmd : root.child("Commands").child("Cmds").children)
-        if (cmd.attr("Onpress") == "SetEngineStarterOn" && cmd.attr("Id").size() == 1)
+        if(!twin && cmd.attr("Onpress")=="TogglePistonClutch" && cmd.attr("Id")=="C")
+            h.beltClutch=true;
+        else if (cmd.attr("Onpress") == "SetEngineStarterOn" && cmd.attr("Id").size() == 1)
             h.startKey = char(toupper((unsigned char)cmd.attr("Id")[0]));
     if(!twin){
     h.starterTorque = num(engine, "StarterTorque");
@@ -189,6 +191,10 @@ inline void readHelicopter(const E &root, Rig &r, Spec &s, const Assets &assets,
         throw runtime_error("Invalid helicopter starter");
     h.idle = num(engine, "IdleRPM");
     h.idleTorque = num(engine, "IdleTorque");
+    if(h.beltClutch && !(h.idlePressure>0 && h.ratedPressure>h.idlePressure))
+        throw runtime_error("Invalid IdleManifoldInHg or RatedManifoldInHg");
+    if(h.beltClutch && (h.idle<=h.cutout || h.idleTorque<=0))
+        throw runtime_error("Invalid belt clutch idle or cutout");
     r.engines.at(r.rotorMotor).maxRPM = num(engine, "MaxRPM");
     for (auto &t : engine.child("Torque").child("TorqueCurve").children)
         h.curve.push_back(number(t.text, "TorqueCurve"));

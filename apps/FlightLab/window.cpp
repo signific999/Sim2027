@@ -419,7 +419,8 @@ void finish()
                 selected=int(data.rows.size()-1);
                 status=end.at("Strike") ? "Airframe strike" : end.at("Success") ? "Completed" : "Incomplete";
                 if (last.test=="takeoff")
-                    status+="   Tail up "+fmt(end.at("TailUp_KIAS"),4)+" kt   Liftoff "+
+                    status+=(end.count("NoseUp_KIAS") ? "   Nose up "+fmt(end.at("NoseUp_KIAS"),4)
+                                                     : "   Tail up "+fmt(end.at("TailUp_KIAS"),4))+" kt   Liftoff "+
                             fmt(end.at("Liftoff_KIAS"),4)+" kt   Run "+fmt(end.at("Run_m"),4)+" m";
                 status+="   Peak bank "+fmt(end.at("PeakBank_deg"),3)+" deg";
             }
@@ -766,8 +767,8 @@ void draw(HDC dc, int w, int h)
         }
         if (runwayTest(get(Test)))
         {
-            if (f.key=="hold") name="Throttle ramp / s";
-            if (f.key=="input") name=get(Test)=="taxi"?"Brake input":"Roll lead / +/-";
+            if (f.key=="hold") name=get(Test)=="gear-roll"?"Pulse start / s":"Throttle ramp / s";
+            if (f.key=="input") name=get(Test)=="gear-roll"?"Pedal pulse":get(Test)=="taxi"?"Brake input":"Roll lead / +/-";
             if (f.key=="speed") name="Starts at rest";
         }
         label(dc, f.x, f.y, 155, name, mute);
@@ -961,7 +962,9 @@ void draw(HDC dc, int w, int h)
     if (last.trace&&!heliTest(last.test))
         metrics = {"Roll_dps", "Pitch_dps", "Yaw_dps", "Bank_deg", "Alpha_deg", "Altitude_ft", "G", "RPM"};
     if (runwayTest(last.test))
-        metrics={"Ground_kt","Pitch_deg","Bank_deg","Tail_N","Left_N","Right_N","Offset_m","PropRoll_Nm"};
+        metrics={"Ground_kt","Pitch_deg","Bank_deg",!data.rows.empty() && data.rows.back().count("Nose_N")?"Nose_N":"Tail_N","Left_N","Right_N","Offset_m","PropRoll_Nm"};
+    if(last.test=="gear-roll")
+        metrics={"Ground_kt","Steer_deg","Yaw_dps","Heading_deg","Nose_N","NoseSlip_deg","LeftSlip_deg","Offset_m"};
     if(roadTest(last.test)){
         metrics={"Speed_mph","RPM","Lateral_g","Yaw_dps","PeakRoll_deg","Peak_g","Sustained_g","PeakError_m"};
         if(last.test=="acceleration")metrics={"Speed_mph","RPM","Gear","Distance_ft","T30_s","T60_s","Quarter_s","Trap_mph"};

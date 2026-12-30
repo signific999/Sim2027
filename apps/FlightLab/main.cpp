@@ -266,7 +266,7 @@ try
             cout << "\n--speed N --unit mph|kt|keas|mach|mps --planet earth|moon|mars --surface pavement|dirt|grass|ice|rock|regolith --altitude FT --isa DELTA_C\n--sweep FIELD START:END:STEP "
                     "--grid ALTSTART:END:STEP --trace --untrimmed --jobs N --output FILE.csv\n--parameters --set "
                     "KEY=VALUE --parameter KEY --variant NEW.veh --compare BASE.csv --metric COLUMN --tolerance "
-                    "ABS_ERROR\n--regression --parity ID\nInputs:";
+                    "ABS_ERROR\n--regression --parity ID --drag-check ID --airbrake-check ID\nInputs:";
             for (auto &[k, v] : r.values)
                 cout << " --" << k << " " << v;
             cout << "\n";
@@ -429,6 +429,16 @@ try
             return window(true);
         if (key == "--regression")
             return regression();
+        else if (key == "--airbrake-check")
+        {
+            checkAirbrake(arg());
+            return 0;
+        }
+        else if (key == "--drag-check")
+        {
+            checkDrag(arg());
+            return 0;
+        }
         else if (key == "--parity")
         {
             checkParity(arg());
@@ -472,6 +482,9 @@ try
             if (tolerance < 0)
                 throw runtime_error("Negative tolerance");
         }
+        else if (key == "--brake-at") r.brakeAt=numeric(arg());
+        else if (key == "--left-toe") r.leftToe=numeric(arg());
+        else if (key == "--right-toe") r.rightToe=numeric(arg());
         else if (key == "--metric")
             metric = arg();
         else if (key == "--output")

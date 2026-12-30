@@ -72,7 +72,8 @@ inline void readProps(const E &root,Rig &r,Spec &s,const Assets &assets,const ve
             d.hub=position(f.child("Position"));
             d.axis=position(f.child("RotationAxis")).unit();
             d.radius=num(xml,"Diameter")*.1524;
-            d.totalChord=num(xml,"MeanChord")*.3048*index(num(xml,"Blades"));
+            d.bladeCount=index(num(xml,"Blades"));
+            d.totalChord=num(xml,"MeanChord")*.3048*d.bladeCount;
             d.inertia=num(xml,"Inertia")*1.35581795;
             d.pitch=d.low=num(xml,"PitchMin");
             d.high=num(xml,"PitchMax");

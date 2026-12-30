@@ -14,7 +14,7 @@ inline double mib(UINT64 n) { return double(n)/1048576.; }
 struct Trace {
     static constexpr UINT queries=11;
     std::filesystem::path dir;
-    std::ofstream memory,passes,frames,uploads,system,ships;
+    std::ofstream memory,passes,frames,uploads,system,ships,desktop;
     Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;
     Time start=Clock::now(), last=start, frameStart{}, updateEnd{}, streamEnd{}, renderStart{};
     unsigned long long frame=0;
@@ -104,9 +104,27 @@ struct Trace {
         for(UINT i=1;i<queries;++i)passes<<','<<(ticks[i]-ticks[i-1])*scale;
         passes<<'\n';
     }
-    void end(double present=0) {
+    // Capture the simulation clock and DXGI's last reported display counters
+    // separately. A queued Present need not be visible on the same refresh.
+    void desktopFrame(IDXGISwapChain3 *swap,double dt,double pacing,Time now,Time inputEnd,Time physicsEnd,
+                      Time drawEnd,bool advanced) {
+        if(!desktop.is_open()){
+            desktop.open(dir/"desktop.csv");
+            desktop<<std::fixed<<std::setprecision(5)
+                   <<"frame,dt_ms,pacing_ms,messages_ms,input_ms,physics_ms,scene_ms,other_ms,advanced,"
+                     "queued,stats_hr,displayed,refresh\n";
+        }
+        DXGI_FRAME_STATISTICS stats{};
+        UINT queued=0;
+        swap->GetLastPresentCount(&queued);
+        HRESULT hr=swap->GetFrameStatistics(&stats);
+        desktop<<frame<<','<<dt*1000<<','<<pacing<<','<<ms(frameStart,now)-pacing<<','<<ms(now,inputEnd)
+               <<','<<ms(inputEnd,physicsEnd)<<','<<ms(physicsEnd,drawEnd)<<','<<ms(drawEnd,updateEnd)
+               <<','<<advanced<<','<<queued<<','<<hr<<','<<stats.PresentCount<<','<<stats.PresentRefreshCount<<'\n';
+    }
+    void end(double present=0,double pacing=0) {
         auto now=Clock::now();
-        frames<<scene<<','<<frame<<','<<measuring<<','<<view<<','<<ms(frameStart,now)<<','<<ms(frameStart,updateEnd)
+        frames<<scene<<','<<frame<<','<<measuring<<','<<view<<','<<ms(frameStart,now)<<','<<ms(frameStart,updateEnd)-pacing
               <<','<<ms(updateEnd,streamEnd)<<','<<preSubmit<<','<<wait<<','<<present<<','<<gpu<<'\n';
         if(frame==1||ms(last,now)>=1000)sample("periodic");
     }

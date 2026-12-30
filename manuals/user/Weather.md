@@ -34,7 +34,7 @@ For an in-flight change, put `<Water><Wind speedKts="15" directionDeg="270"/></W
 
 ## Atmospheric clarity
 
-In **Weather & Environment > Visibility**, choose **Background clarity** and click **Apply**. At Salt Lake International try **Exceptional** for a crisp mountain view that retains blue distance scattering. **Off** removes background scattering from terrain and objects. To isolate that effect, set the Earth atmospheric layer to **Standard** and disable any active regions. Clouds, fog and inversions remain separate.
+In **Weather & Environment > Visibility**, choose **Background clarity** and click **Apply**. At Salt Lake International try **Exceptional** for a crisp mountain view that retains blue distance scattering. **Off** removes the background aerosol contribution. Earth scattering still shows the effect of air molecules on the sky, terrain and objects. To isolate that effect, set the Earth atmospheric layer to **Standard** and disable any active regions. Clouds, fog and inversions remain separate.
 
 The command line accepts `--clarity off|exceptional|clear|standard|hazy`. The four active choices scale aerosols by 0.06, 0.38, 1 (default) and 2.4 respectively. Aerosol density falls exponentially with elevation, reaching about 39% of sea level at 1,320 m. Looking down from altitude still includes the denser air below. When clouds are enabled, sparse cover reduces the baseline by up to 30%. Thick cover increases it, especially under low manual decks and near sunrise or sunset. Cloud cover approximates moisture. These are simulated conditions, independent of measured air quality.
 
@@ -120,6 +120,8 @@ In **Weather & Environment > Visibility > Regional weather**, choose one of four
 The regional dialog and scenario values use metric units. Visibility, radius and fade are in kilometres. Height, depth and transition are in metres. The terrain analysis samples roughly 1.85 km north to south per cell. Very narrow passes and small fog banks may be smoothed. These regions remain geographically fixed while flying. The renderer evaluates the nearby air column out to 105 km and fades it between 35 and 60 km altitude.
 
 In **Graphics & Scenery > Volumetric lighting**, **Off** retains layer extinction without the extra lighting. Low, Balanced and High sample at quarter, third and half resolution per axis with 12, 22 and 34 integration steps and up to 2, 4 and 8 local lights. Cloud shafts require cloud quality Balanced or High. The terrain option follows existing ridge-shadow coverage. Local beams use finite light cones, runway lamps use an expanded scattering halo and city glow follows the night radiance map. The final pass uses the opaque scene depth, so glass and mirrors are approximate. No timed formation or dissipation is simulated.
+
+With **City Glow** enabled, low clouds can pick up light from cities at night even in clear air. The glow spreads and fades with altitude. Switch volumetric lighting to **Off** to disable city illumination in both haze and clouds.
 
 ### Try the Salt Lake and Utah Valley example
 

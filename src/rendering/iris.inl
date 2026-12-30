@@ -4,6 +4,9 @@ Resource hdrImage,eyeAdaptation,valleyMap;
 ComPtr<ID3D12PipelineState> tone,meter,valleyPass;
 bool autoExposure=false,exposureLock=false,eyeValid=false,valleyValid=false;
 float exposureBias=0,eyeSeconds=0;
+// Negative values in the iris control's z channel bypass the meter.
+enum class FixedTone { Clamp=-1, Simulator=-2, GlobeDemo=-3 };
+FixedTone fixedTone=FixedTone::Clamp;
 XMFLOAT4 valleyOrigin{},valleyPatch{};
 D3D12_CPU_DESCRIPTOR_HANDLE irisSlot(UINT index){
     auto h=srv->GetCPUDescriptorHandleForHeapStart();
@@ -84,7 +87,7 @@ void irisDispatch(const Frame& f,Resource& image,ID3D12PipelineState* pass,UINT 
 void prepareIris(const Frame& f,XMFLOAT4* data,bool secondEye){
     bool active=autoExposure && !studio && f.patch.z==1 && f.frustum.x<f.frustum.y;
     if(!active)eyeValid=false;
-    data[0]={eyeSeconds,exposureBias,active?(eyeValid?0.f:1.f):-1.f,exposureLock?1.f:0.f};
+    data[0]={eyeSeconds,exposureBias,active?(eyeValid?0.f:1.f):float(fixedTone),exposureLock?1.f:0.f};
     data[1]=data[2]={};
     if(studio || f.patch.z!=1 || abs(f.geo.y)>86 || f.geo.w>12000 || !textures[4])return;
     double lon=f.geo.x+(f.cellFraction&65535)/1073741824.,lat=f.geo.y+(f.cellFraction>>16)/1073741824.;

@@ -666,7 +666,7 @@ struct Painter
                     }
                 });
             if (live::connected())
-                group(8, "LIVE VEHICLES", [&](auto add) {
+                group(8, live::tape.active()?"RECORDED VEHICLES":"LIVE VEHICLES", [&](auto add) {
                     for (unsigned i = 0; i < live::frame.count; i++)
                     {
                         auto &u = live::frame.vehicles[i];
@@ -719,8 +719,9 @@ struct Painter
             const char *regions[] = {"Earth / Salt Lake", "Earth / Utah Valley", "Earth / Hawaii",
                                      "Earth / NW Hawaii", "Earth / Europe", "Earth / Japan", "Earth / Other",
                                      "Moon / Copernicus", "Moon / Tranquility", "Moon / Other",
-                                     "Mars / Jezero", "Mars / Other","Outer moon surfaces","Orbital views"};
+                                     "Mars / Jezero", "Mars / Other","Outer moon surfaces","Orbital views","Venus / Surface"};
             auto region = [](const Destination &p) {
+                if(p.body==Body::Venus && !orbitEntry(p))return 14;
                 if(outerWorld(p.body))return orbitEntry(p)?13:12;
                 if (p.body == Body::Moon)
                     return abs(p.lon+20)<3 && abs(p.lat-10)<3 ? 7 : abs(p.lon-23)<3 && abs(p.lat)<3 ? 8 : 9;
@@ -929,6 +930,16 @@ struct Painter
     {
         button(x, y, w, 31, v.c.planet==Body::Titan?"Entries + detail areas":"Entry locations + headings", [] { run(71); }, showEntries);
         y += 39;
+        if(showEntries && v.c.planet==Body::Venus){
+            int i=0;
+            for(auto id:maxwellPeakEntries){
+                int index=placeIndex(id);
+                const char *names[]={"Summit","West","North"};
+                button(x+w*i/3,y,w/3-2,26,names[i],[index]{run(100+index);},index==v.c.homeIndex);
+                ++i;
+            }
+            y+=32;
+        }
         label(x, y, w, 24, "SCENARIO LAYERS", teal, captionFont);
         y += 32;
         const char *names[] = {"Vehicles", "Boxes", "Lights"};
@@ -946,6 +957,8 @@ struct Painter
         y += 12;
         label(x, y, w, 23, "OVERLAYS", teal, captionFont);
         y += 31;
+        button(x, y, w, 31, live::tape.active()?"Close recording":"Open recording...", [] { run(390); }, live::tape.active());
+        y += 39;
         button(x, y, w, 31, "Live vehicle markers", [] { run(30); }, live::markers);
         y += 39;
         button(x, y, w, 31, "Draft labels", [] { live::labels = !live::labels; }, live::labels);
@@ -1368,6 +1381,46 @@ void checkUI()
         SendMessage(frame,WM_LBUTTONDOWN,0,MAKELPARAM(x,top+50+36+35+35*row+10));
     };
     for(weatherPage=0;weatherPage<5;++weatherPage)paint(nullptr);
+    weatherPage=1;
+    for(int mode=0;mode<3;++mode){
+        SendMessage(frame,WM_COMMAND,85+mode,0);
+        if(previewOrbit!=mode)throw runtime_error("Orbital atmosphere menu");
+        clickPanel(panelX+40,1);
+        if(previewOrbit!=(mode+1)%3)throw runtime_error("Orbital atmosphere inspector");
+    }
+    run(86);
+    for(int mode=0;mode<ToneCount;++mode){
+        SendMessage(frame,WM_COMMAND,90+mode,0);
+        SendMessage(frame,WM_INITMENUPOPUP,WPARAM(toneMenu),0);
+        if(previewTone!=mode || !(GetMenuState(toneMenu,90+mode,MF_BYCOMMAND)&MF_CHECKED))
+            throw runtime_error("Exposure menu");
+        clickPanel(panelX+40,3);
+        if(previewTone!=(mode+1)%ToneCount)throw runtime_error("Exposure inspector");
+    }
+    run(90+Manual);
+    clickPanel(panelX+int((right-26)*.75),4);
+    if(!commit)throw runtime_error("Manual exposure input");
+    SetWindowText(input,"-1.25");
+    SendMessage(input,WM_KEYDOWN,VK_RETURN,0);
+    if(previewEV!=-1.25f)throw runtime_error("Manual exposure value");
+    run(96);
+    if(previewEV!=-.75f)throw runtime_error("Exposure increment");
+    run(97);
+    if(previewEV!=0)throw runtime_error("Exposure reset");
+    run(90+Automatic);
+    paint("earth-exposure.bmp");
+    if(!previewOzone)throw runtime_error("Earth ozone default");
+    clickPanel(panelX+40,6);
+    if(previewOzone)throw runtime_error("Ozone inspector");
+    SendMessage(frame,WM_COMMAND,88,0);
+    SendMessage(frame,WM_INITMENUPOPUP,WPARAM(orbitMenu),0);
+    if(!previewOzone || !(GetMenuState(orbitMenu,88,MF_BYCOMMAND)&MF_CHECKED))
+        throw runtime_error("Ozone menu");
+    run(87);
+    SendMessage(frame,WM_INITMENUPOPUP,WPARAM(orbitMenu),0);
+    if(!(GetMenuState(orbitMenu,88,MF_BYCOMMAND)&MF_GRAYED))
+        throw runtime_error("GlobeDemo should keep legacy optics");
+    run(86);
     weatherPage=2;
     int seaBefore=environment.seaState;
     clickPanel(panelX+40,1);

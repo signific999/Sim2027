@@ -64,6 +64,7 @@ struct Session
 #include "src/simulation/marine/buoyancy.inl"
 #include "src/vehicles/carrier/deck.inl"
 #include "src/vehicles/carrier/deck_ops.inl"
+#include "src/vehicles/carrier/recovery.inl"
     vector<Region> regions = surfaceMap();
     double windSurface=0,windTime=0;
     Environment environment() const
@@ -73,6 +74,16 @@ struct Session
         auto planet=origin.planet==Body::Venus?Planet::Venus:origin.planet==Body::Io?Planet::Io:origin.planet==Body::Mercury?Planet::Mercury:origin.planet==Body::Europa?Planet::Europa:origin.planet==Body::Enceladus?Planet::Enceladus:
             origin.planet==Body::Titan?Planet::Titan:localWorld(origin.planet)?Planet::Airless:Planet(origin.planet);
         Environment env{planet, origin.alt, g * pow(r / (r + origin.alt), 2)};
+        if(origin.planet==Body::Venus){
+            // Slow near the local ground even on high plateaus. Above it
+            // superrotation is westward in our east-positive coordinates.
+            double west=venus::column(origin.alt).west;
+            double shear=clamp((origin.alt-windSurface)/3000.,0.,1.);
+            double flow=(min(.45,west)+max(0.,west-.45)*shear)*cos(origin.lat*rad);
+            double gust=clamp(1-abs(origin.alt-59000)/14000.,0.,1.);
+            double phase=windTime*.39+origin.lon*rad*13;
+            env.wind={-flow*(1+.045*gust*sin(phase)),gust*2*sin(phase*.72),gust*.6*cos(phase*1.9)};
+        }
         if(origin.planet==Body::Earth && (vehicle.spec.kind==Kind::Wing || vehicle.spec.kind==Kind::Rotor)){
             auto flow=windField.sample(sea::weather.velocity(),origin.lon,origin.lat,origin.alt,windTime);
             auto wind=flow.atHeight(origin.alt-windSurface);
@@ -165,15 +176,15 @@ struct Session
             if (rig->car.active())
             {
                 vehicle.manualCar = true;
-                if(fs::path(id).stem()=="Kestrel" && rig->car.electric){
+                if(auto &opt=model.options; rig->car.electric && (opt.referenceGravity>0 || opt.titanPower!=1 || opt.titanSlip>=0)){
                     if(origin.planet==Body::Titan){
                         auto &car=rig->car;
-                        car.peak*=1.25;
-                        car.powerKW*=1.25;
-                        car.fullThrottleSlipAllowance=.65;
+                        car.peak*=opt.titanPower;
+                        car.powerKW*=opt.titanPower;
+                        if(opt.titanSlip>=0)car.fullThrottleSlipAllowance=opt.titanSlip;
                     }
-                    // Match Titan's static sag in low gravity, capped at stock stiffness.
-                    double stiffness=min(1.,.64*surfaceGravity(origin.planet)/surfaceGravity(Body::Titan));
+                    double stiffness=opt.referenceGravity>0?
+                        min(1.,opt.suspensionScale*surfaceGravity(origin.planet)/opt.referenceGravity):1.;
                     double damping=sqrt(stiffness); // Preserve the damping ratio.
                     auto &road=vehicle.spec.road;
                     road.frontSpring*=stiffness; road.rearSpring*=stiffness;
@@ -362,11 +373,12 @@ struct Session
                 auto vel=b.velocity;
                 rig->flcs.curvatureG=(vel.x*vel.x+vel.y*vel.y)/((r+origin.alt)*env.gravity);
             }
+            V arm=host?delta(host->origin,origin)+host->vehicle.body.velocity*(elapsed-step):V{};
             auto demand=(orders.course || orders.speed)?bridgeCommand(step):u;
+            if(recovery.active && host)demand=flyRecovery(arm);
             Controls commands = rig ? rig->evaluate(demand, vehicle, origin, env, step) : u;
             applyWater(w,env.gravity,w.waterTime-elapsed+step);
             V before = b.velocity;
-            V arm=host?delta(host->origin,origin)+host->vehicle.body.velocity*(elapsed-step):V{};
             deckForces(arm,commands);
             if(commands.gear>=.99){
                 if(origin.planet==Body::Earth)roadsideForces();
@@ -470,6 +482,16 @@ struct Session
         if (rig)
         {
             if(rig->flcs.installed)falconKeys(pressed);
+            if(rig->radar && focused){
+                auto &radar=*rig->radar;
+                int mod=(GetAsyncKeyState(VK_SHIFT)<0)+2*(GetAsyncKeyState(VK_CONTROL)<0);
+                for(auto &key:radar.keys){
+                    bool down=GetAsyncKeyState(key.vk)<0;
+                    if(down && !key.held && mod==key.mod && GetAsyncKeyState(VK_MENU)>=0)
+                        radar.command(key.command);
+                    key.held=down;
+                }
+            }
             accessoryControls();
             bool deckParking=host&&(!drivetrain||none_of(rig->car.commands.begin(),rig->car.commands.end(),
                 [](auto &cmd){return cmd.fn=="ToggleControlGroup"&&cmd.target=="ParkBrake";}));
@@ -478,8 +500,10 @@ struct Session
             if (pressed(Gear) &&
                 none_of(vehicle.spec.wheels.begin(), vehicle.spec.wheels.end(), [](auto &w) { return w.load > 0; }))
                 rig->gear();
-            if (pressed(Canopy))
-                rig->command("C", "Canopy");
+            if (pressed(Canopy)){
+                if(rig->heli.beltClutch)rig->heli.toggleClutch();
+                else rig->command("C", "Canopy");
+            }
             if (pressed(Airbrake))
                 rig->command("B", "Airbrake");
             if (pressed(FlapStep))
@@ -515,6 +539,20 @@ struct Session
         if (rig)
         {
             if(rig->hasProps&&(!bindings[EngineLever][0].empty()||!bindings[EngineLever][1].empty()))rig->propCommand=value[EngineLever];
+            if(rig->hasProps){
+                auto bound=[](int action,double fallback){
+                    auto &slots=bindings[action];
+                    return any_of(slots.begin(),slots.end(),[](auto &s){return !s.empty();}) ?
+                        clamp(value[action],0.,1.) : fallback;
+                };
+                rig->instrumentLight=float(bound(PropPanel,.42));
+                if(rig->engines.size()==2)for(int i=0;i<2;i++){
+                    auto &p=rig->engines[i].prop;
+                    p.powerAxis=bound(PropLeftPower+i,-1);
+                    p.governorAxis=bound(PropLeftRPM+i,-1);
+                    p.mixture=bound(PropLeftMix+i,1);
+                }
+            }
             if(!rig->heli.hubs.empty())
                 rig->heli.command=bindings[EngineLever][0].empty()&&bindings[EngineLever][1].empty()?1.:value[EngineLever];
             u.brake = aircraftBrake;
@@ -532,7 +570,57 @@ struct Session
         }
     }
 #include "src/vehicles/instruments/falcon_display.inl"
+#include "src/vehicles/instruments/tomcat_display.inl"
+#include "src/vehicles/instruments/radar_display.inl"
+    double pilotDrawTime=-1,headingSampleTime=-1,pilotHeadingRad=0,pilotPitch=0,pilotBank=0;
+    V pilotVelocity{};
+    void pilotDisplays(GPU &gpu){
+        if(!instruments)instruments=make_unique<InstrumentList>();
+        auto &d=*instruments;
+        double now=rig->time;
+        auto due=[&](double last,double period){return last<0 || now<last || now-last>=period;};
+        auto *sensor=rig->radar?&*rig->radar:nullptr;
+        if(sensor && !pictures)pictures=make_unique<RadarPictures>();
+        bool changed=sensor && pictures->revision!=sensor->revision;
+        bool detail=sensor && sensor->ddd.period && (changed || due(pictures->detail.sampled,sensor->ddd.period));
+        bool tactical=sensor && (sensor->tid.period || sensor->repeat) &&
+            (changed || due(pictures->tactical.sampled,sensor->tid.period?sensor->tid.period:rig->headingPeriod));
+        bool nav=rig->headingScreen && (changed || due(headingSampleTime,rig->headingPeriod));
+        bool attitude=rig->attitudeScreen && due(pilotDrawTime,rig->attitudePeriod);
+        if(nav || attitude || detail || tactical){
+            auto &b=vehicle.body;
+            auto forward=b.attitude.rotate(X);
+            if(sensor){
+                pictures->revision=sensor->revision;
+                if(detail)pictures->detail.sample(*sensor,now,atan2(forward.x,forward.y));
+                if(tactical)pictures->tactical.sample(*sensor,now,atan2(forward.x,forward.y));
+            }
+            if(attitude){
+                pilotPitch=asin(clamp(forward.z,-1.,1.));
+                pilotBank=atan2(b.attitude.rotate(Y).z,b.attitude.rotate(Z).z);
+                pilotDrawTime=now;
+            }
+            if(nav){
+                pilotHeadingRad=atan2(forward.x,forward.y);
+                pilotVelocity=b.velocity;
+                headingSampleTime=now;
+            }
+            d.begin();
+            d.words[0]={0,0,0,1.5f};
+            if(rig->attitudeScreen)pilotAttitude(d,pilotPitch,pilotBank);
+            if(rig->headingScreen){
+                if(sensor && sensor->repeat)tacticalScope(d,pictures->tactical,0,rig->headingAspect);
+                else pilotHeading(d,pilotHeadingRad,pilotVelocity,rig->headingAspect,sensor);
+            }
+            if(sensor && sensor->ddd.period)detailScope(d,pictures->detail,sensor->ddd.aspect);
+            if(sensor && sensor->tid.period)tacticalScope(d,pictures->tactical,480,sensor->tid.aspect);
+            d.finish();
+        }
+        gpu.bridgeScreen=d.words;
+    }
     void rotorDisplays(GPU &gpu){
+        if(rig && (rig->attitudeScreen || rig->headingScreen ||
+            (rig->radar && (rig->radar->ddd.period || rig->radar->tid.period)))){pilotDisplays(gpu);return;}
         if(rig && rig->flcs.installed){falconDisplays(gpu);return;}
         if(!rig || rig->heli.shafts.size()!=2)return;
         if(!instruments)instruments=make_unique<InstrumentList>();
@@ -657,8 +745,8 @@ struct Session
                 double radius=fitted?.026:.04;
                 if(auto it=occupiedWires.find(i);it!=occupiedWires.end()){
                     auto &jet=*it->second;
-                    V tip=b.attitude.inverse().rotate(delta(origin,jet.origin)+jet.vehicle.body.attitude.rotate(jet.rig->tailHook));
-                    tip.z=max(tip.z,min(a.z,c.z)-(fitted?.074:.5));
+                    V tip=b.attitude.inverse().rotate(delta(origin,jet.origin)+jet.vehicle.body.attitude.rotate(jet.hookTip()));
+                    if(jet.rig->hookHinge.node<0)tip.z=max(tip.z,min(a.z,c.z)-(fitted?.074:.5));
                     cable(a,tip,radius);cable(tip,c,radius);
                 }else if(!fitted || rig->shipDetail.tier>1)cable(a,c,radius);
             }

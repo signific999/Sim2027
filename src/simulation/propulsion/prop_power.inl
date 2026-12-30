@@ -5,7 +5,7 @@ void propPower(EngineData &e,Vehicle &v,const Environment &env,double dt){
     auto q=b.attitude;
     V rate=b.omega(q,b.L);
     double omega=e.rpm*pi/30;
-    bool running=e.enabled&&(!e.metered||e.pounds>0)&&a.pressure>0;
+    bool running=e.enabled&&p.mixture>.05&&(!e.metered||e.pounds>0)&&a.pressure>0;
     double available=p.rated*min(1.,a.pressure/p.critical);
     p.mp=running?lerp(min(p.idleMP,available),available,clamp(e.throttle,0.,1.)):0;
     double fraction=clamp((p.mp-p.idleMP)/(p.rated-p.idleMP),0.,1.);
@@ -27,13 +27,15 @@ void propPower(EngineData &e,Vehicle &v,const Environment &env,double dt){
         double ratedOmega=e.maxRPM*pi/30;
         fraction=demand*(hp*745.699872/ratedOmega+min(p.cap,p.friction*ratedOmega))/p.referenceTorque;
     }
+    // Simplified automatic mixture positions. Below auto-lean, fade to cutoff.
+    double mixturePower=clamp((p.mixture-.05)/.45,0.,1.)*lerp(.90,1.,p.mixture);
     double x=clamp(e.rpm*.0001,0.,1.)*(p.curve.size()-1);
     size_t i=min(size_t(x),p.curve.size()-2);
     double loss=min(p.cap,p.friction*omega);
     double drive=running?max(fraction*lerp(p.curve[i],p.curve[i+1],x-i),
         p.idleTorque*clamp((e.idle-e.rpm)/(.15*e.idle),0.,1.)):0;
     bool cranking=!e.enabled && p.starter && p.cutout>0;
-    double net=drive-loss+(cranking && e.rpm<p.cutout?p.starterTorque:0);
+    double net=drive*mixturePower-loss+(cranking && e.rpm<p.cutout?p.starterTorque:0);
     e.force=0;
     V reaction, angularInertia;
     for(auto &d:p.disks){
@@ -70,7 +72,7 @@ void propPower(EngineData &e,Vehicle &v,const Environment &env,double dt){
     if(dt>0 && cranking && e.rpm>=p.cutout && (!e.metered||e.pounds>0) && a.pressure>0)
         e.enabled=true;
     e.spool=e.rpm/e.maxRPM;
-    e.flow=running?e.rate*max(.04,fraction*e.spool)/3600:0;
+    e.flow=running?e.rate*max(.04,fraction*e.spool)*mixturePower*lerp(.75,1.,p.mixture)/3600:0;
     if(e.metered)e.pounds=max(0.,e.pounds-dt*e.flow);
     v.externalThrust+=e.force;
     v.fuel+=e.pounds*.45359237;

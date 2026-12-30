@@ -136,6 +136,41 @@ if(mode=="--weather-test"){
         cout<<name<<" "<<ms<<" ms"<<endl;
         return readFile(path);
     };
+    // At Maui twilight the low sun lights the forward limb. The opposite
+    // tangent is in Earth's shadow, even with all weather layers disabled.
+    {
+        auto saved=camera;
+        int quality=gpu.clouds;
+        bool clear=gpu.editorClearAir;
+        gpu.clouds=0;gpu.editorClearAir=true;
+        camera.lon=-159.5805;camera.lat=25.4686;camera.hour=15.757757;
+        for(int metres:{8085,43586}){
+            camera.alt=metres;
+            auto sun=camera.frame(world,1.6f,0).sun;
+            double azimuth=atan2(sun.x,sun.z);
+            double horizon=-acos(6378137./(6378137.+metres));
+            auto warmth=[&](bool away){
+                auto pixels=photo(string(away?"shadow-":"sunward-")+to_string(metres),
+                                  metres,horizon,azimuth+(away?3.14159265:0.));
+                int peak=-255;
+                // Strongest row-averaged red excess within the central limb.
+                for(int y=410;y<490;y++){
+                    int sum=0;
+                    for(int x=640;x<800;x++){
+                        int i=4*(1440*y+x);
+                        sum+=int((unsigned char)pixels[i])-int((unsigned char)pixels[i+2]);
+                    }
+                    peak=max(peak,sum/160);
+                }
+                return peak;
+            };
+            int forward=warmth(false),opposite=warmth(true);
+            cout<<"Twilight at "<<metres<<" m, red excess "<<forward<<" / "<<opposite<<endl;
+            if(forward<24 || opposite>15 || forward-opposite<30)
+                throw runtime_error("Twilight horizon lost its solar direction");
+        }
+        gpu.editorClearAir=clear;gpu.clouds=quality;camera=saved;
+    }
     // Compare identical sightlines with and without a confined layer.
     {
         Camera saved=camera;
@@ -265,6 +300,18 @@ if(mode=="--weather-test"){
         air.cityGlow=true;
         auto glow=photo("urban-on",2800,-.25,2.2);
         if(filesystem::exists("data/night.r8") && noGlow==glow)throw runtime_error("Missing urban glow");
+        // Look up through clear air so only the cloud deck can catch city light.
+        if(filesystem::exists("data/night.r8")){
+            auto savedAir=air;
+            float savedCover=gpu.cloudCover;
+            air.presetAir(0);
+            gpu.clouds=2;gpu.cloudCover=.95f;
+            air.cityGlow=false;
+            auto darkDeck=photo("deck-off",1550,.85,2.2);
+            air.cityGlow=true;
+            if(photo("deck-on",1550,.85,2.2)==darkDeck)throw runtime_error("Missing cloud city glow");
+            air=savedAir;gpu.clouds=0;gpu.cloudCover=savedCover;
+        }
         air.presetAir(3);
         air.visibilityKm=1.5f;
         air.beams=false;

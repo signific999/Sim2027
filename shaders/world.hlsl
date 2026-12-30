@@ -382,6 +382,10 @@ Stone stoneAt(int2 cell,bool rounded,bool gravel){
     stoneRadius=(.008+.027*s.shape)*smoothstep(.34,.76,deposit+.32*s.seed);
     fade=1-smoothstep(3.3,4.4,d);
  }
+ if(lighting[224].w==4){
+    // Broad, low, angular fragments on the Venera plains.
+    stoneRadius=gravel?stoneRadius*1.6:(.048+.38*s.seed*s.seed)*(.36+.64*deposit);
+ }
  s.stoneRadius=stoneRadius*fade;
  return s;
 }
@@ -460,6 +464,10 @@ Vertex scree(uint id,float3 cam){
  }
  float2 xz=center+r*offset;
  float h=base+r*(index<2?-.65:index==4?.45+.39*top:.21+.25*top+.26*noise);
+ if(lighting[224].w==4 && !gravel){
+    float thickness=.13+.26*top;
+    h=base+r*(index<2?-.37:thickness*(index==4?1.06:.81+.32*noise));
+ }
  if(cobble)h=base+r*(.03+elevation);
  h+=r*dot(grade,offset);
  float3 p=float3(xz.x,h,xz.y)-cam-float3(rightAxis.w,upAxis.w,forwardAxis.w);
@@ -655,8 +663,11 @@ float3 solarDisc(float3 ray,float air){
  float disc=1-smoothstep(.89,1.12,x);
  float low=air*(1-smoothstep(-.015,.21,sun.y));
  float3 tint=lerp(float3(1,.97,.91),float3(1,.46,.145),low);
- return disc*tint*(2.55-.65*saturate(x*x));
+ return disc*tint*(lerp(12.,5.,air)-.65*saturate(x*x))*(1-.47*low);
 }
+static const uint airBase=237+3*4096+33+37+1+4096+512*320/4;
+#include "atmosphere/orbital.hlsli"
+#include "atmosphere/sky_air.hlsli"
 float3 sky(float3 ray,bool reflection,bool discEnabled=true,float sunGlow=1){
  float h=max(geo.z,0);
  float air=exp(-h/10500);
@@ -688,7 +699,9 @@ float3 sky(float3 ray,bool reflection,bool discEnabled=true,float sunGlow=1){
  }
  // From orbit the visible limb spans many local solar times. Find the
  // closest point on each forward ray in the WGS84 ellipsoid metric.
- [branch] if(patch.z==1 && h>20000){
+ float table=tableWeight();
+ [branch]if(table>0)c=tableAir(0,1,ray,1e15);
+ [branch] if(patch.z==1 && h>20000 && table<1){
    float3 axis=float3(0,sin(radians(geo.y)),cos(radians(geo.y)));
    const float a=6378137., e2=.00669438, k=e2/(1-e2);
    float N=a*rsqrt(1-e2*axis.y*axis.y);
@@ -705,7 +718,21 @@ float3 sky(float3 ray,bool reflection,bool discEnabled=true,float sunGlow=1){
    float3 upper=float3(.095,.34,.91)*smoothstep(-.14,.11,solar);
    float3 limb=tint*smoothstep(-.09,.16,solar)*exp(-altitude/8700.)
               +upper*(1-exp(-altitude/6500.))*exp(-altitude/14900.);
-   c=lerp(c,limb,smoothstep(20000.,65000.,h));
+   // At orbital distances one sky pixel can cover the entire aerosol
+   // layer. Integrate across its angular width normal to the horizon.
+   float3 up=normalize(normal);
+   float width=reflection ? 0 : length(float2(dot(up,ddx(ray)),dot(up,ddy(ray))));
+   [branch]if(orbitMode()!=0){
+     int samples=orbitMode()==1 && t*width>600 && altitude<5000+t*width ? 4 : 1;
+     limb=0;
+     [loop]for(int s=0;s<samples;s++){
+       float offset=((s+.5)/samples-.5)*width;
+       float3 dir=samples==1 ? ray : normalize(ray+up*offset);
+       limb+=orbitAir(0,1,dir,1e15);
+     }
+     limb/=samples;
+   }
+   c=lerp(c,limb,table>0 ? 1-table : smoothstep(20000.,65000.,h));
  }
  // Forward scattering belongs to the sky, including reflected views.
  c+=float3(1,.76,.47)*pow(mu,90)*air*.48*(patch.z==3?daylight:1)*sunGlow;
@@ -906,23 +933,13 @@ float3 artificial(float3 p,float3 n){
 float planetDay(float solar){
  return patch.z==2?smoothstep(0.,.055,solar):smoothstep(-.045,.15,solar);
 }
-// Optical depth between the eye and a surface. Endpoints may be in
-// either order (a valley observer looking uphill or a descending aircraft).
-float3 earthAir(float3 color,float path,float height,float3 ray,float solar,float day){
- float clarity=lighting[airBase+12].w;
- if(lighting[airBase+12].y>0 || clarity<=0)return color;
- // Integrate molecular and aerosol density separately along the ray.
- float2 scale=float2(8000,1400);
- float2 altitude=max(0,min(geo.z,height))/scale;
- float2 drop=(max(0,max(geo.z,height))-max(0,min(geo.z,height)))/scale;
- float2 integral=(1-exp(-drop))/max(drop,.0001);
- integral=lerp(1-.5*drop,integral,saturate(drop*500));
- float2 column=min(exp(-altitude)*path*integral,float2(260000,114000));
+float cloudAerosol(bool clearBypass){
  // Local cloud cover proxies moisture. The observer position is shared
  // between eyes, so a regional weather boundary cannot split the view.
  float aerosol=1;
  [branch]if(lighting[cloudIndex].w>0){
     float3 local=regionalProperties(cloudOrigin());
+    if(clearBypass && local.x<=0)return 1;
     float overcast=smoothstep(.35,.94,local.x)*saturate(local.y);
     float lowDeck=1-smoothstep(800,4100,lighting[cloudIndex].x);
     float dawn=1-smoothstep(.01,.28,abs(sun.y));
@@ -930,6 +947,19 @@ float3 earthAir(float3 color,float path,float height,float3 ray,float solar,floa
     aerosol-=.30*(1-smoothstep(.05,.45,local.x*saturate(local.y)));
     aerosol+=overcast*(.75+.65*lowDeck*(1-local.z)+.36*dawn);
  }
+ return aerosol;
+}
+// Optical depth between the eye and a surface. Endpoints may be in
+// either order (a valley observer looking uphill or a descending aircraft).
+float3 localEarthAir(float3 color,float path,float height,float3 ray,float solar,float day,float clarity){
+ // Integrate molecular and aerosol density separately along the ray.
+ float2 scale=float2(8000,1400);
+ float2 altitude=max(0,min(geo.z,height))/scale;
+ float2 drop=(max(0,max(geo.z,height))-max(0,min(geo.z,height)))/scale;
+ float2 integral=(1-exp(-drop))/max(drop,.0001);
+ integral=lerp(1-.5*drop,integral,saturate(drop*500));
+ float2 column=min(exp(-altitude)*path*integral,float2(260000,114000));
+ float aerosol=cloudAerosol(false);
  float3 transmission=exp(-column.x*float3(5.8,13.5,33.1)*1e-6-column.y*1.6e-5*clarity*aerosol);
  float mu=saturate(dot(ray,sun.xyz));
  float dusk=1-smoothstep(.02,.32,solar);
@@ -941,6 +971,22 @@ float3 earthAir(float3 color,float path,float height,float3 ray,float solar,floa
  float3 rim=lerp(float3(.34,.54,.84),float3(.94,.42,.19),pow(mu,5)*(1-smoothstep(.04,.30,solar)));
  return lerp(lerp(scatter,color,transmission),rim*smoothstep(-.09,.16,solar),.82*veil);
 }
+float3 earthAir(float3 color,float path,float height,float3 ray,float solar,float day){
+ float table=tableWeight();
+ [branch]if(table>0){
+    float3 air=tableAir(color,1,ray,path);
+    [branch]if(table<1)air=lerp(orbitAir(color,1,ray,path),air,table);
+    return air;
+ }
+ float clarity=lighting[airBase+12].w;
+ bool clearAir=lighting[airBase+12].y>0 || clarity<=0;
+ float w=orbitWeight();
+ if(clearAir && orbitMode()!=1)return color;
+ float3 localAir=color;
+ [branch]if(!clearAir && w<1)localAir=localEarthAir(color,path,height,ray,solar,day,clarity);
+ [branch]if(w>0)return lerp(localAir,orbitAir(color,1,ray,path),w);
+ return localAir;
+}
 float3 marsAir(float3 color,float path,float day){
  if(lighting[airBase+12].y>0)return color;
  float dust=saturate(lighting[irisBase+3].z);
@@ -948,9 +994,11 @@ float3 marsAir(float3 color,float path,float day){
  float veil=(.79+.18*dust)*(1-exp(-depth))*exp(-max(0.,geo.z)/14000);
  return lerp(color,float3(.7,.38,.21)*day,veil);
 }
+float3 venusObjectAir(float3 color,float3 p);
 float3 objectAir(float3 color,float3 position){
  float3 p=position-eyeOffset();
  float path=length(p);
+ [branch]if(lighting[228].w==44 && lighting[224].w==4)return venusObjectAir(color,p);
  [branch]if((patch.z!=1 && patch.z!=3) || path<12 || frustum.x>=frustum.y)return color;
  float solar=dot(normalize(p+float3(0,radius+geo.z,0)),sun.xyz);
  float3 distant;
@@ -1007,9 +1055,11 @@ float3 surfaceLight(float3 p,float3 n,float3 albedo,out float direct,float3 rece
  }
  if(lighting[228].w==44){
    if(lighting[224].w==4){
-     float diffuse=.035+.965*smoothstep(-.16,.35,sun.y);
-     direct=.32*diffuse*incidence;
-     return albedo*((.42+.2*n.y)*diffuse*float3(1,.68,.37)+direct*float3(1,.85,.61)+artificial(p,n));
+       float above=smoothstep(50000,72000,lighting[225].y+lighting[222].z+p.y);
+       float diffuse=.003+.997*smoothstep(-.13,.42,sun.y);
+       direct=lerp(.14*diffuse,1.85,above)*incidence;
+       float3 tint=lerp(float3(1,.49,.155),1,above);
+       return albedo*(tint*((.4+.46*n.y)*diffuse*(1-.92*above)+direct)+artificial(p,n));
    }
    if(lighting[224].w>0&&lighting[224].w<=3){
      float sky=.035+.965*smoothstep(-.18,.32,sun.y);
@@ -1114,7 +1164,10 @@ float rand01(uint seed);
 #include "terrain/station_cuts.hlsli"
 // Fracture fields share one metre samples with the walking camera.
 float frostHash(float2 p){
- float3 a=frac(p.xyx*float3(.1031,.11369,.13787));
+ // Adjacent cells must hash their shared corners identically. Distributing
+ // the multiply over (i + 1) changes rounding and leaves seams in the noise.
+ precise float3 scaled=p.xyx*float3(.1031,.11369,.13787);
+ float3 a=frac(scaled);
  a+=dot(a,a.yzx+19.19);
  return frac((a.x+a.y)*a.z);
 }
@@ -1312,17 +1365,12 @@ float3 mercuryGround(Vertex i){
  return lit+albedo*artificial(i.pos+eyeOffset(),n);
 }
 float3 mercurySky(float3 ray){
- float r=.00465*lighting[226].w;
- float a=length(ray-sun.xyz);
- float aa=max(.00001,fwidth(a));
- float disk=1-smoothstep(r-aa*.5,r+aa*.5,a);
- return float3(1,.975,.94)*(disk*6+.09*exp(-a/(r*2.4)));
+ return vacuumSun(ray,max(length(ddx(ray)),length(ddy(ray))));
 }
 // Register the orbital mosaic to the physical hit point, even when the
 // local terrain protrudes above the mathematical sphere.
 float3 bodySurface(float3 n,float3 ray,float d,float4 site,float R){
    float kind=lighting[224].w;
-   bool venus=kind==4;
    float3 color;
    float s=sin(site.y),c=cos(site.y);
    float2 uv=float2(frac(.5+(site.z+atan2(n.x,n.y*c-n.z*s))/6.2831853),
@@ -1350,7 +1398,7 @@ float3 bodySurface(float3 n,float3 ray,float d,float4 site,float R){
    color=albedo*(.018+1.45*lit);
    // Rotate from the observer basis into the body frame before sampling.
    // The origin must not move with a streamed page or either stereo eye.
-   [branch]if(!venus&&d<175000){
+   [branch]if(d<175000){
      float l=sin(site.z),m=cos(site.z);
      float u=n.y*c-n.z*s;
      float3 fixedPos=R*float3(u*m-n.x*l,u*l+n.x*m,n.y*s+n.z*c);
@@ -1386,7 +1434,6 @@ float3 bodySurface(float3 n,float3 ray,float d,float4 site,float R){
      }else tint*=1+.29*detail;
      color=lerp(tint*(.018+1.45*lit),color,smoothstep(26000,175000,d));
    }
-   if(venus)color+=float3(.39,.29,.16)*pow(1-saturate(-dot(n,ray)),3)*smoothstep(-.15,.25,mu);
    return color;
 }
 float3 iceColor(Vertex i){
@@ -1425,30 +1472,15 @@ float3 iceColor(Vertex i){
 }
 // The same site-centred tangent basis is used for the ground and orbital shell.
 // Compute the quadratic in metres without subtracting two squared planet radii.
-float3 venusAir(float3 ray){
- float alt=lighting[225].y;
- float day=.035+.965*smoothstep(-.16,.35,sun.y);
- float haze=exp(-abs(alt-58000)/14000);
- float forwardGlow=pow(saturate(dot(ray,sun.xyz)),6);
- // A broad, optically thick cloud layer. Anchor fine structure in world
- // space to keep camera motion and stereo disparity consistent.
- float2 q=(lighting[225].xz+ray.xz*clamp((58000-alt)*sign(ray.y)/max(.08,abs(ray.y)),500,80000))*.00018;
- float variation=.65*frost(q)+.23*frost(q*3)+.12*frost(q*8);
- haze*=.55+variation;
- return day*lerp(float3(.59,.273,.085),float3(1,.85,.56),smoothstep(0,53000,alt))*
-   (.73+.24*ray.y+.28*haze+forwardGlow*.23);
-}
+#include "space/venus.hlsli"
 float3 siteBackdrop(float3 ray){
  float kind=lighting[224].w;
  if(kind>=1&&kind<=3&&lighting[airBase+12].y==0)return titanSky(ray);
  float4 site=lighting[ridgeBase+2];
  float3 cam=lighting[225].xyz+eyeOffset();
- bool venus=kind==4;
  float h=max(.1,cam.y-site.w);
  float R=site.x;
- float air=venus?1-smoothstep(53000,79000,h):0;
- if(venus&&h<45000)return venusAir(ray);
- if(venus){R+=62000;h=max(.1,h-62000);}
+ [branch]if(kind==4)return venusSky(ray,sun.xyz,site.yz,venusAltitude(),h,mercurySky(ray));
  float3 eye=float3(eyeOffset().x,R+h,eyeOffset().z);
  float b=dot(ray,eye);
  float disc=b*b-h*(2*R+h)-dot(eye.xz,eye.xz);
@@ -1457,11 +1489,11 @@ float3 siteBackdrop(float3 ray){
    float d=(h*(2*R+h)+dot(eye.xz,eye.xz))/(-b+sqrt(disc));
    float3 n=normalize(eye+d*ray);
    color=bodySurface(n,ray,d,site,R);
- }else if(kind<0||venus)color=mercurySky(ray);
+ }else if(kind<0)color=mercurySky(ray);
  else color=geysers(systemSky(ray),ray,1e6);
- return venus?lerp(color,venusAir(ray),air):color;
+ return color;
 }
-float3 volcanicGround(Vertex i,bool venus){
+float3 ioGround(Vertex i){
  float2 p=i.local;
  float2 dx=float2(clamp(length(i.pos)*.007,1.,55.),0);
  float3 n=normalize(float3(iceHeight(p-dx)-iceHeight(p+dx),2*dx.x,iceHeight(p-dx.yx)-iceHeight(p+dx.yx)));
@@ -1471,13 +1503,11 @@ float3 volcanicGround(Vertex i,bool venus){
  float d=length(i.pos);
  float fine=(frost(p*6)-.5)*(1-smoothstep(10,90,d));
  float bands=sin(5*i.height+frost(p*.24)*3);
- float3 albedo=venus?lerp(float3(.11,.064,.033),float3(.54,.32,.14),stain):
-   lerp(float3(.047,.03,.037),lerp(float3(.76,.40,.078),float3(.95,.87,.56),smoothstep(.5,.92,stain)),smoothstep(.11,.52,stain));
+ float3 albedo=lerp(float3(.047,.03,.037),lerp(float3(.76,.40,.078),float3(.95,.87,.56),smoothstep(.5,.92,stain)),smoothstep(.11,.52,stain));
  albedo*=.88+.4*fine+.21*(frost(p*.37)-.5)+.08*bands;
  float direct=sun.w<0?0:saturate(dot(n,sun.xyz))*siteVisibility(p,i.height)*objectVisibility(i.pos+eyeOffset(),n);
- float3 color=albedo*(venus?(.42+.2*n.y+.38*direct)*(.035+.965*smoothstep(-.16,.35,sun.y)):.047+1.57*direct);
+ float3 color=albedo*(.047+1.57*direct);
  color+=albedo*artificial(i.pos+eyeOffset(),n);
- if(venus)color=lerp(color,venusAir(normalize(i.pos)),1-exp(-d/1700));
  return color;
 }
 float3 siteGround(Vertex i){
@@ -1486,8 +1516,7 @@ float3 siteGround(Vertex i){
  if(titan&&lighting[airBase+12].y==0)return titanGround(i);
  float extent=length(i.local-lighting[225].xz);
  float alt=lighting[225].y-lighting[ridgeBase+2].w;
- float blend=titan||k<=0||k>=5?max(smoothstep(16500,30600,extent),smoothstep(6800,26000,alt)):
-                  max(smoothstep(810,1950,extent),smoothstep(580,2250,alt));
+ float blend=max(smoothstep(16500,30600,extent),smoothstep(6800,26000,alt));
  float3 farColor=0;
  [branch]if(blend>0)farColor=siteBackdrop(normalize(i.pos));
  [branch]if(blend>=1)return farColor;
@@ -1527,7 +1556,8 @@ float3 siteGround(Vertex i){
    float beam=visible*saturate(dot(n,sun.xyz));
    local=regolith*(.043+1.6*beam+artificial(i.pos+eyeOffset(),n));
    local=lerp(local,map*(.66+.73*beam),.85*smoothstep(120,6500,d));
- }else if(k>=4)local=volcanicGround(i,k==4);
+ }else if(k==4)local=venusGround(i);
+ else if(k==5)local=ioGround(i);
  else local=iceColor(i);
  return lerp(local,farColor,blend);
 }
@@ -1900,7 +1930,17 @@ SkyV vsSky(uint i:SV_VertexID){
  o.dir=forwardAxis.xyz+a.x*rightAxis.xyz+a.y*upAxis.xyz;
  return o;
 }
-float4 psSky(SkyV i):SV_Target{if(frustum.x>frustum.y)return float4(.025,.035,.055,1);if(lighting[228].w==44)return display(siteBackdrop(normalize(i.dir)));if(lighting[228].w==43)return display(systemSky(normalize(i.dir)));if(lighting[228].w==42)return display(atlasSky(normalize(i.dir)));return display(sky(normalize(i.dir),false));}
+float4 psSky(SkyV i):SV_Target{
+ if(frustum.x>frustum.y)return float4(.025,.035,.055,1);
+ float3 ray=normalize(i.dir);
+ if(lighting[228].w==44)return display(siteBackdrop(ray));
+ if(lighting[228].w==43)return display(systemSky(ray));
+ if(lighting[228].w==42){
+    if(lighting[212].w==1)return display(venusAtlas(ray));
+    return display(atlasSky(ray));
+ }
+ return display(sky(ray,false));
+}
 
 
 // Reverse-Z. Reconstruct relative positions with the per-eye asymmetric frustum.
@@ -2121,13 +2161,25 @@ PartV vsGlare(uint id:SV_VertexID){
  if(bodies[4].x<0){
    uint k=id%6;
    o.uv=float2(k==1||k==4||k==5?1:-1,k==2||k==3||k==5?1:-1);
-   angular=.00465*max(.1,lighting[226].w);
+   angular=.00465*max(.001,lighting[226].w);
    float3 p=eyeOffset()+sun.xyz*10000000;
    center=projectObject(p);
    center.z=0;
-   float extent=.265;
+   // Scatter narrows more slowly than the source. Keep depth samples
+   // on the physical disc and shrink the rasterized quad in deep space.
+   float scale=sqrt(saturate(angular/.00465));
+   float extent=.265*scale;
    o.clip=projectObject(p+10000000*extent*(o.uv.x*rightAxis.xyz+o.uv.y*upAxis.xyz));
-   o.normal=float3(angular/extent,orbitalSun(geo.z),1);
+   float visible=orbitalSun(geo.z);
+   if(lighting[228].w==43)visible=1;
+   if(lighting[228].w==44){
+     float4 site=lighting[ridgeBase+2];
+     float h=max(.1,lighting[225].y+eyeOffset().y-site.w);
+     float dip=sqrt(saturate(h*(2*site.x+h)/((site.x+h)*(site.x+h))));
+     visible=smoothstep(-angular,angular,sun.y+dip);
+   }
+   float core=max(angular,.00465*scale);
+   o.normal=float3(core/extent,visible,scale);
  }else{
    o=vsPart(id);
    center=projectObject(o.pos);
@@ -2154,13 +2206,14 @@ float4 psGlare(PartV i):SV_Target{
  float peak=max(rgb.r,max(rgb.g,rgb.b));
  float night=1-smoothstep(-.12,.18,sun.y);
  float low=(1-smoothstep(-.015,.21,sun.y))*exp(-max(0,geo.z)/10500);
+ if(solar && (lighting[228].w>=43 || patch.z==2))low=0;
  float3 tint=solar?lerp(float3(1,.97,.91),float3(1,.52,.24),low):rgb/max(.0001,peak);
  float strength=i.normal.y*(solar?1-.48*low:i.normal.z*peak/(peak+1));
  float4 controls=bodies[2];
  float bloom=solar?1:controls.x*lerp(.32,1.28,night)*min(1.7,.55+.055*sqrt(peak));
- float inner=solar?1.26/(1+.36*r2):.48/(1+.52*r2);
- float outer=solar?.44/(1+.011*r2):.095/(1+.052*r2);
- float veil=solar?.28/(1+5*q):controls.z*lerp(.012,.125,night)/(1+11*q);
+ float inner=solar?1.38/(1+.36*r2):.48/(1+.52*r2);
+ float outer=solar?.46/(1+.011*r2):.095/(1+.052*r2);
+ float veil=solar?.28*i.normal.z/(1+5*q):controls.z*lerp(.012,.125,night)/(1+11*q);
  float streak=(solar?.22:controls.w*night)*ray/(1+.035*r2);
  float hot=solar?0:exp2(-1.7*r2);
  float scatter=edge*(bloom*(inner+outer)+veil+streak);

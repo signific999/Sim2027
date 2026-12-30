@@ -1,0 +1,184 @@
+"""Regression checks using temporary assets and the Release vehicle loader."""
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools/vehicles"))
+from check_fleet import catalog, check
+
+
+class VehicleDefinitions(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=ROOT / "build")
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name) / "Survey"
+        self.folder.mkdir()
+        source = ROOT / "vehicles/Kestrel"
+        for mesh in source.glob("*.fbx"):
+            shutil.copyfile(mesh, self.folder / mesh.name)
+        self.file = self.folder / "Six.veh"
+        self.original = source / "Kestrel.veh"
+        self.tree = ET.parse(self.original)
+
+    def resolve(self):
+        self.tree.write(self.file, encoding="utf-8")
+        return check(self.file)
+
+    def test_rename(self):
+        original = check(self.original)
+        copy = self.resolve()
+        self.assertFalse(original["errors"] + copy["errors"])
+        self.assertEqual(copy["profiles"], original["profiles"])
+        self.assertEqual(copy["components"], original["components"])
+        self.assertEqual(copy["profiles"]["titanPower"], "1.25")
+        self.assertEqual(copy["profiles"]["mast"], "1")
+        self.assertFalse(copy["warnings"])
+
+    def test_profile_override_and_legacy(self):
+        self.file = self.folder / "Kestrel.veh"
+        root = self.tree.getroot()
+        for key in ("ExpeditionMast", "SuspensionScale", "SuspensionReferenceGravity",
+                    "TitanPowerScale", "TitanSlipAllowance"):
+            root.attrib.pop(key)
+        self.assertIn("Legacy Kestrel", str(self.resolve()["warnings"]))
+        root.attrib.update(ExpeditionMast="false", SoundProfile="Sport")
+        report = self.resolve()
+        self.assertEqual(report["profiles"]["sound"], "Sport")
+        self.assertEqual(report["profiles"]["titanPower"], "1")
+        self.assertEqual(report["profiles"]["mast"], "0")
+
+    def test_wind_response(self):
+        self.assertEqual(self.resolve()["profiles"]["airflow"], "Standard")
+        aero = self.tree.getroot().find("Aerodynamics")
+        if aero is None:
+            aero = ET.SubElement(self.tree.getroot(), "Aerodynamics")
+        wind = aero.find("WindSound")
+        if wind is None:
+            wind = ET.SubElement(aero, "WindSound")
+        wind.set("Response", "Dynamic")
+        self.assertEqual(self.resolve()["profiles"]["airflow"], "Dynamic")
+        wind.set("Response", "Typo")
+        self.assertIn("WindSound Response", str(self.resolve()["errors"]))
+
+    def test_open_side_and_rotor_file(self):
+        seat = self.tree.find("Interior/OperatorPositions/XMLOperatorPosition")
+        seat.set("AcousticOpening", "Left")
+        self.assertEqual(self.resolve()["components"]["openSeats"], "1")
+        seat.set("AcousticOpening", "Typo")
+        self.assertIn("AcousticOpening", str(self.resolve()["errors"]))
+        seat.set("AcousticOpening", "None")
+        self.tree.find("Aerodynamics").set("RotorVortexFile", "blade.wav")
+        self.assertIn("RotorVortexFile", str(self.resolve()["errors"]))
+
+    def test_v12_profiles(self):
+        self.tree.getroot().set("SoundProfile", "TurboV12")
+        self.assertIn("V12 SoundProfile", str(self.resolve()["errors"]))
+        source = ROOT / "vehicles/P51"
+        for path in source.iterdir():
+            if path.is_file() and path.suffix.lower() in (".fbx", ".png", ".wav"):
+                shutil.copyfile(path, self.folder / path.name)
+            elif path.suffix.lower() == ".fbm" or path.name == "Airfoils":
+                shutil.copytree(path, self.folder / path.name)
+        shutil.copytree(source / "liveries/USA", self.folder / "liveries/USA")
+        self.tree = ET.parse(source / "p-51d.veh")
+        self.tree.getroot().set("Name", "Renamed piston aircraft")
+        renamed = self.resolve()
+        self.assertFalse(renamed["errors"])
+        self.assertEqual(renamed["profiles"]["sound"], "GearedV12")
+        self.tree.getroot().set("SoundProfile", "TurboV12")
+        self.assertEqual(self.resolve()["profiles"]["sound"], "TurboV12")
+        self.tree.find(".//Transmission/AirfoilLinks").clear()
+        self.assertIn("V12 SoundProfile", str(self.resolve()["errors"]))
+
+    def test_jet_starter(self):
+        source = ROOT / "vehicles/F16"
+        shutil.copytree(source, self.folder, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("*.blend*", "*.veh"))
+        self.tree = ET.parse(source / "f-16.veh")
+        self.tree.getroot().set("Name", "Renamed single turbofan")
+        report = self.resolve()
+        self.assertFalse(report["errors"])
+        self.assertEqual(report["components"]["jetStartKey"], "J")
+        motor = self.tree.find(".//XMLMotor[@JetStartKey]")
+        motor.set("JetStartKey", "12")
+        self.assertIn("JetStartKey", str(self.resolve()["errors"]))
+        del motor.attrib["JetStartKey"]
+        self.assertEqual(self.resolve()["components"]["jetStartKey"], "-")
+        self.tree.find(".//XMLActuator[@SoundRole]").set("SoundRole", "Unknown")
+        self.assertIn("PoweredCanopy", str(self.resolve()["errors"]))
+
+    def test_piston_rotor_sound(self):
+        source = ROOT / "vehicles/R44"
+        shutil.copyfile(source / "R44.fbx", self.folder / "R44.fbx")
+        for name in ("R44.fbm", "liveries/Yellow"):
+            shutil.copytree(source / name, self.folder / name)
+        self.tree = ET.parse(source / "r44.veh")
+        self.tree.getroot().set("Name", "Renamed helicopter")
+        aero = self.tree.find("Aerodynamics")
+        report = self.resolve()
+        self.assertFalse(report["errors"])
+        self.assertEqual(report["profiles"]["sound"], "PistonRotor")
+        self.assertEqual(report["components"]["mainSoundBlades"], "2")
+        self.assertEqual(report["components"]["beltClutch"], "1")
+        idle = self.tree.find(".//IdleRPM")
+        original = idle.text
+        idle.text = "100"
+        self.assertIn("belt clutch", str(self.resolve()["errors"]))
+        idle.text = original
+        rated = self.tree.find(".//RatedManifoldInHg")
+        pressure = rated.text
+        rated.text = "0"
+        self.assertIn("RatedManifoldInHg", str(self.resolve()["errors"]))
+        rated.text = pressure
+        del aero.attrib["MainSoundBlades"]
+        self.assertEqual(self.resolve()["components"]["mainSoundBlades"], "4")
+        for value in ("0", "1.5", "13", "NaN"):
+            aero.set("MainSoundBlades", value)
+            self.assertIn("MainSoundBlades", str(self.resolve()["errors"]))
+        aero.set("MainSoundBlades", "2")
+        self.tree.getroot().set("SoundProfile", "Standard")
+        self.assertIn("MainSoundBlades", str(self.resolve()["errors"]))
+
+    def test_twin_turboshaft_audio(self):
+        self.tree.getroot().set("SoundProfile", "TwinTurboshaft")
+        self.assertIn("TwinTurboshaft", str(self.resolve()["errors"]))
+        source = ROOT / "vehicles/AH64"
+        for name in ("AH64-VR.fbx", "MainWheel.fbx", "MainWheel.COB", "BH_Base.png"):
+            shutil.copyfile(source / name, self.folder / name)
+        for name in ("Airfoils", "AH64-VR.fbm"):
+            shutil.copytree(source / name, self.folder / name)
+        self.tree = ET.parse(source / "AH64.veh")
+        self.tree.getroot().set("Name", "Renamed turbine aircraft")
+        renamed = self.resolve()
+        self.assertFalse(renamed["errors"])
+        self.assertEqual(renamed["profiles"]["sound"], "TwinTurboshaft")
+        clip = self.tree.find(".//XMLMotorSound[@SoundRole='MainRotor']")
+        clip.set("SoundRole", "Typo")
+        self.assertIn("SoundRole", str(self.resolve()["errors"]))
+        del clip.attrib["SoundRole"]
+        self.assertIn("SoundRole", str(self.resolve()["errors"]))
+
+    def test_invalid(self):
+        for key, value in dict(SoundProfile="Typo", ExpeditionMast="yes", TitanSlipAllowance="2",
+                               SuspensionScale="nan", FlyByWire="unknown", FlightSystem="unknown").items():
+            with self.subTest(key=key):
+                self.tree = ET.parse(self.original)
+                self.tree.getroot().set(key, value)
+                self.assertIn(key, str(self.resolve()["errors"]))
+
+    def test_ambiguous_default(self):
+        self.tree.getroot().set("DefaultVariant", "true")
+        self.tree.write(self.file)
+        self.tree.write(self.folder / "Second.veh")
+        results = list(catalog(self.folder))
+        self.assertEqual(len(results), 2)
+        for result in results:
+            self.assertIn("Multiple DefaultVariant", str(result["errors"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

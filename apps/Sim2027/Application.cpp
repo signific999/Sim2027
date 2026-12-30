@@ -15,11 +15,15 @@
 #include "src/simulation/orbital/orbit.h"
 #include "src/xr/xr.h"
 #include "src/xr/vr_mirror.h"
+#include "src/rendering/d3d12/desktop_pacing.h"
 #include "src/input/water_controls.h"
 #include "src/core/diagnostics/live_telemetry.h"
 #include "src/audio/sim_sound.h"
 #include "tests/simulation/coast_test.h"
 #include "tests/simulation/tire_test.h"
+#include "src/recording.h"
+#include "tests/integration/recording_test.h"
+static int tapeRequest=0;
 Camera camera;
 bool running = true;
 static bool orbitKeyDown=false, toggleVR=false;
@@ -31,6 +35,10 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM w, LPARAM l)
         running = false;
         return 0;
     case WM_KEYDOWN:
+        if(w>=VK_F1 && w<=VK_F3 && GetKeyState(VK_CONTROL)<0 && GetKeyState(VK_SHIFT)<0){
+            if(!(l&(1LL<<30)))tapeRequest=int(w);
+            return 0;
+        }
         if (w == VK_TAB && (GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_SHIFT) & 0x8000))
         {
             if (!(l & (1LL << 30))) toggleVR = true;
@@ -80,6 +88,13 @@ int runSimulator(int argc, char **argv)
     if(mode=="--corvette-preview" && argc==3)return simsound::roadPreview(argv[2]);
     if(mode=="--r44-preview" && argc==3)return simsound::preview(argv[2],false,true);
     if(mode=="--jet-preview" && argc==3)return simsound::preview(argv[2],true);
+    if(mode=="--air-preview" && argc==3)return simsound::airPreview(argv[2]);
+    if(mode=="--air-flight-preview" && argc==3)return simsound::flightAirPreview(argv[2]);
+    if(mode=="--piston-preview" && argc==3)return simsound::pistonPreview(argv[2]);
+    if(mode=="--shaft-preview" && argc==3)return simsound::shaftPreview(argv[2]);
+    if(mode=="--f16-audio" && argc==3)return simsound::falconPreview(argv[2]);
+    if(mode=="--raceta-audio" && argc==3)return simsound::rocketPreview(argv[2]);
+    if(mode=="--r44-cycle" && argc==3)return simsound::shaftPreview(argv[2],true);
     if(mode=="--sound-preview" && argc==3)return simsound::preview(argv[2]);
     if(mode=="--sound-test"||mode=="--sound-device-test")return simsound::test(mode=="--sound-device-test");
     if(mode!="--session-test")entries::publish(entries::readText());
@@ -93,6 +108,7 @@ int runSimulator(int argc, char **argv)
         cout << "Earth imagery: --imagery 0..3 (1/8, 1/4, 1/2, full). Also supported by --profile-bench and --imagery-test." << endl;
         cout << "Sim2027 --check-vehicle path/to/definition.veh" << endl;
         cout<<"Sim2027 --inspect-vehicle path/to/definition.veh"<<endl;
+        cout<<"Sim2027 --p38-view (stereo cockpit regression captures)"<<endl;
         for (auto &name : pilot::scenarios())
             cout << "Scenario " << name << endl;
         for (auto &id : fleet::catalog())
@@ -108,6 +124,22 @@ int runSimulator(int argc, char **argv)
         auto m = fleet::loadNative(argv[2],argc==5 ? argv[4] : "");
         auto &r = *m.native;
         if(mode=="--inspect-vehicle")fleet::inspectVehicle(argv[2],m);
+        auto &o=m.options;
+        cout<<"Resolved vehicle: "<<filesystem::path(argv[2])<<endl
+            <<"Profiles: sound="<<o.sound<<" mast="<<o.mast<<" airflow="<<(o.dynamicAir?"Dynamic":"Standard")
+            <<" referenceGravity="<<o.referenceGravity<<" suspensionScale="<<o.suspensionScale
+            <<" titanPower="<<o.titanPower<<" titanSlip="<<o.titanSlip<<endl
+            <<"Components: wheels="<<m.spec.wheels.size()<<" panels="<<m.spec.panels.size()
+            <<" articulatedHook="<<(r.hookHinge.node>=0)<<" hookLengthM="<<(r.tailHook-r.hookHinge.pivot).length()
+            <<" jetStartKey="<<(r.engines.empty() || !r.engines.front().jetStartKey?'-':r.engines.front().jetStartKey)
+            <<" beltClutch="<<(r.heli.beltClutch?1:0)
+            <<" mainSoundBlades="<<(o.mainSoundBlades?o.mainSoundBlades:r.heli.hubs.empty()?0:r.heli.hubs.front().blades)
+            <<" openSeats="<<count_if(r.views.begin(),r.views.end(),[](auto &view){return view.openSide!=0;})
+            <<" rotors="<<r.heli.hubs.size()<<" jets="<<r.hasJets<<" props="<<r.hasProps
+            <<" electric="<<r.car.electric<<" deck="<<!r.deckFaces.empty()
+            <<" f16="<<r.flcs.installed<<" raceta="<<m.raceta<<endl;
+        if(o.legacySound)cerr<<"Legacy folder fallback for SoundProfile"<<endl;
+        if(o.legacyRover)cerr<<"Legacy Kestrel fallback for expedition settings"<<endl;
         cout << r.nodes.size() << " pivots, " << r.sections.size() << " sections, " << r.groups.size()
              << " groups, " << r.images.size() << " textures, " << r.normalImages.size() << " normal maps, dry kg " << setprecision(12) << m.spec.dry
              << ", cache " << r.folder << endl;
@@ -122,31 +154,59 @@ int runSimulator(int argc, char **argv)
     if (mode == "--f14-test")return pilot::testTomcat();
     if (mode == "--scene-test")
         return pilot::testScene();
-    bool utility = imageryTest;
+    bool utility = imageryTest || mode=="--p38-view";
     for (auto option : {"--test", "--math", "--probe", "--vr-test", "--runway-sweep", "--terrain-sweep", "--mirror-test", "--stereo", "--cloud-test", "--weather-test", "--cloud-pan", "--cloud-flight", "--cloud-shape", "--cloud-entry",
-                        "--tour", "--tour-preview", "--bench", "--effects-test", "--carrier-test", "--titan-test", "--outer-test", "--ice-test", "--orbit-test", "--star-test", "--space-test", "--glare-test", "--airport-test", "--hawaii-test", "--water-test", "--lighting-test", "--route", "--smoke", "--session-test", "--planet-test", "--dynamics-test",
+                        "--tour", "--tour-preview", "--bench", "--effects-test", "--carrier-test", "--titan-test", "--callisto-test", "--outer-test", "--ice-test", "--orbit-test", "--star-test", "--space-test", "--glare-test", "--airport-test", "--hawaii-test", "--water-test", "--lighting-test", "--route", "--smoke", "--recording-test", "--session-test", "--planet-test", "--dynamics-test",
                         "--cabin-test", "--svs-test", "--raceta-test", "--canopy-test", "--clutter-test", "--spin-test", "--cockpit-glass-test", "--glass-test", "--ah64-view", "--f16-view", "--vehicle-test", "--scene-render", "--f15-test"})
         if (mode == option)
             utility = true;
     bool cloudStress=mode=="--cloud-test" && argc==3 && string(argv[2])=="--supersample";
+    bool recoveryTest=mode=="--carrier-test" && argc==3 && string(argv[2])=="--recovery";
     bool placementTest=mode=="--carrier-test" && argc==3 && string(argv[2])=="--placement";
     bool motionTest = mode=="--carrier-test" && argc==3 && string(argv[2])=="--seakeeping";
     bool bridgeTest = motionTest || (mode=="--carrier-test" && argc==3 && string(argv[2])=="--bridge");
     const bool imageryOverride=(profileBenchmark||imageryTest||mode=="--hawaii-test") && argc==4 && string(argv[2])=="--imagery";
-    if (utility && argc > 2 && !imageryOverride && !cloudStress && !placementTest && !bridgeTest && !(mode=="--cloud-test" && argc==3 && (string(argv[2])=="--ridge" || string(argv[2])=="--iris")))
+    if (utility && argc > 2 && !imageryOverride && !cloudStress && !placementTest && !recoveryTest && !bridgeTest && !(mode=="--cloud-test" && argc==3 && (string(argv[2])=="--ridge" || string(argv[2])=="--iris")))
         throw runtime_error("Use a single diagnostic switch.");
     if (mode == "--f15-test")
         return fleet::testF15();
     if (mode == "--dynamics-test")
         return fleet::test();
+    if(mode=="--recording-test")return recording::test();
     if (mode == "--session-test")
         return verifySessions();
 #include "tests/vehicles/raceta_cabin_test.inl"
 #include "tests/vehicles/raceta_svs_test.inl"
-    if(mode=="--outer-test"){
+#include "tests/rendering/venus_test.inl"
+    if(mode=="--outer-test"||mode=="--callisto-test"){
         GPU g;g.init();g.pipeline();
         auto target=g.make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,1440,900,1,1,g.format,{1,0},
             D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+        if(mode=="--callisto-test"){
+            World w(Body::Callisto);
+            auto &p=places[placeIndex("basins")];
+            w.init(g,p.lon,p.lat,true);
+            w.native->seekDay=true;
+            g.beginObjects();
+            int index=0;
+            for(auto pose: {array<double,5>{-22.6807770960296,52.080266727662,466.471117016128,68.4585768378022,-34.3560585760179},
+                            array<double,5>{-23.3764861381917,53.379379216959,-389.035948788383,118.428716567018,-39.22619983463}}){
+                Camera fly;fly.planet=p.body;
+                fly.lat=pose[0];fly.lon=pose[1];fly.alt=pose[2]*.3048;
+                fly.yaw=pose[3]*rad;fly.pitch=pose[4]*rad;
+                vector<double> timing;
+                for(int j=0;j<100;++j){
+                    w.stream(g,fly.lon,fly.lat,fly.alt);
+                    double cost=g.render(target.Get(),fly.frame(w,1.6f,0));
+                    if(j==10)dump(g,target,"build/callisto-"+to_string(index)+".rgba");
+                    if(j>=20)timing.push_back(cost);
+                    if(j>=10)fly.translate(.35,0);
+                }
+                sort(timing.begin(),timing.end());
+                cout<<"Callisto "<<index++<<" moving GPU ms "<<timing[40]<<" p95 "<<timing[75]<<endl;
+            }
+            return 0;
+        }
         pilot::Actor actor;actor.load("actors/Actor1.XML");
         Launch opts;
         launcher::Panel panel{opts};
@@ -162,7 +222,7 @@ int runSimulator(int argc, char **argv)
             ++orbitCount;
         }
         if(orbitCount!=16)throw runtime_error("Orbital catalogue count");
-        cout<<"Verified all 32 outer world launcher previews"<<endl;
+        cout<<"Verified all outer world launcher previews"<<endl;
         for(string id:{"grooves","basins","mimasice","tethysice","dioneice","rheaice","pele","venera13","caloris","prokofiev","discoveryrupes","huygens","europaice","enceladusjets","titandunes","titanshore"}){
             opts.selectLocation(placeIndex(id));
             auto &p=places[opts.location];
@@ -753,7 +813,8 @@ int runSimulator(int argc, char **argv)
     if(profileBenchmark)config.loadDensity();
     if(imageryOverride)config.arguments(argc-1,argv+1);
     bool tour = mode=="--tour" || mode=="--tour-preview";
-    if(placementTest)config.selectScenario("MauiAirWing.xml");
+    if(recoveryTest)config.selectScenario("TrumanRecovery.xml");
+    else if(placementTest)config.selectScenario("MauiAirWing.xml");
     else if(tour || mode=="--carrier-test")config.selectScenario("Truman.xml");
     if (!utility)
     {
@@ -880,6 +941,10 @@ int runSimulator(int argc, char **argv)
     if(trace)trace->sample("pipeline");
     const auto &entry = places[config.location];
     world.init(gpu, entry.lon, entry.lat,!orbitEntry(entry));
+    if(world.body==Body::Venus && world.native){
+        world.native->venusView=config.venusView;
+        if(config.venusDay)world.native->seekDay=true;
+    }
     if(trace)trace->sample("world_gpu");
     if(imageryTest){
         auto check=[&](int slot,UINT width,int levels){
@@ -915,6 +980,7 @@ int runSimulator(int argc, char **argv)
     fleet::PlanetSite sites[3];
     SpaceFlight flight;
     OrbitAtlas atlas;
+    atlas.venusView=config.venusView;
     if(!config.orbitName.empty()){
         if(config.space||!config.vehicle.empty()||!config.scenario.empty()||world.body!=Body::Earth)
             throw runtime_error("Use --orbit NAME on its own or with --vr");
@@ -1372,7 +1438,9 @@ if(mode=="--titan-test"){
         s.lift=1;s.advance(.1,world);
         scene.effects.update(scene.units,world,s.origin,.1);
         if(scene.effects.jets.size()!=4 || scene.effects.pool.empty())throw runtime_error("Lift effects");
-        if(!simsound::capture(s).jet)throw runtime_error("Cruiser sound");
+        auto liftAudio=simsound::capture(s);
+        if(liftAudio.jet || liftAudio.rocket.lift<=0 || abs(liftAudio.rocket.lift-s.wash)>1e-5)
+            throw runtime_error("Cruiser lift audio must follow live lift thrust");
         s.lift=1;run(2);
         if(s.clearanceM>4 || s.vehicle.body.velocity.z>3.3)throw runtime_error("Excessive hover thrust");
         run(4);s.lift=0;run(5);
@@ -1662,7 +1730,7 @@ if(mode=="--titan-test"){
         camera.enter(placeIndex("runway"),world,19);
         camera.alt+=180;
         auto measure=[&](string label){
-            auto frame=camera.frame(world,1.6f,0);
+            auto frame=label=="enceladus"?atlas.frame(camera,world,1.6f,0,false):camera.frame(world,1.6f,0);
             vector<double> costs[2],delta;
             for(int i=0;i<74;i++){
                 double pair[2];
@@ -1720,6 +1788,20 @@ if(mode=="--titan-test"){
         auto blocked=readFile("build/glare-blocked.rgba");
         if(pixel(blocked,720,290)>12 || pixel(lamps,745,290)<pixel(blocked,745,290)+10)
             throw runtime_error("Occluded emitter did not suppress its halo");
+        gpu.parts.clear();
+        gpu.lights.clear();
+        atlas.select(gpu,int(Body::Enceladus)-3);
+        atlas.land(gpu);
+        atlas.lift=1500;
+        auto source=atlas.frame(camera,world,1.6f,0,false).sun;
+        if(source.w<0 || source.y<=0)throw runtime_error("Enceladus test requires daylight");
+        atlas.heading=atan2(source.x,source.z);
+        atlas.tilt=asin(source.y);
+        measure("enceladus");
+        auto ice=readFile("build/glare-enceladus.rgba");
+        // The physical disc is less than one pixel wide at this resolution.
+        if(pixel(ice,720,450)<200 || pixel(ice,724,450)<pixel(ice,750,450)+15)
+            throw runtime_error("Missing Enceladus solar core or halo");
         return 0;
     }
     if (mode=="--hawaii-test")
@@ -2308,7 +2390,7 @@ if(mode=="--titan-test"){
         series("tail","vehicles/R44/r44.veh",{-6,0,.5},{.6,2.2,.35},{0,80,180,1630},2);
         return 0;
     }
-    if (mode == "--vehicle-test" || mode=="--ah64-view" || mode=="--f16-view")
+    if (mode == "--vehicle-test" || mode=="--ah64-view" || mode=="--f16-view" || mode=="--p38-view")
     {
         auto target = gpu.make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                                 0,
@@ -2321,6 +2403,9 @@ if(mode=="--titan-test"){
                                 D3D12_TEXTURE_LAYOUT_UNKNOWN,
                                 D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},
                                D3D12_RESOURCE_STATE_COMMON);
+        if(mode=="--p38-view"){
+#include "tests/vehicles/p38_view.inl"
+        }
         if(mode=="--f16-view"){
             Camera entry;entry.enter(placeIndex("slc"),world,0);
             fleet::Session a("F16",entry,world);
@@ -2677,32 +2762,58 @@ if(mode=="--titan-test"){
         log.open(route ? "build/route.csv" : "build/desktop.csv");
         log << "seconds,frame_ms,gpu_ms,width,height\n";
     }
+    recording::Panel tape;
+    auto pendingPlayback=config.playback;
+    unique_ptr<pilot::Scene> liveScene;
+    Camera liveCamera;
+    double liveWater=0,lightOffset=0;
+    auto closeTape=[&]{
+        tape.finish();
+        if(liveScene){
+            scene=move(*liveScene);liveScene.reset();
+            camera=liveCamera;world.waterTime=liveWater;
+            drive=scene.occupied<0?nullptr:scene.units[scene.occupied].sim;
+        }
+    };
+    auto tapeError=[&](const exception &e){
+        closeTape();MessageBoxA(h,e.what(),"Session recording",MB_ICONWARNING);
+    };
     telemetry::Channel broadcast;
     if (!utility) broadcast.open(true);
     ComPtr<IDXGISwapChain3> swap;
+    DesktopPacing pacing;
+    char legacyFlag[2]{};
+    const bool legacyPresent = GetEnvironmentVariableA("SIM2027_VENUS_LEGACY_PRESENT", legacyFlag, 2) == 1 &&
+                               legacyFlag[0] == '1';
+    // For unattended A/B runs, keep the dynamics running when Windows
+    // launches the profiled window in the background. Device polling still
+    // respects focus. Normal flights retain the usual pause on focus loss.
+    char flightFlag[2]{};
+    const bool profileFlight = trace && config.vehicle=="F15D" &&
+        GetEnvironmentVariableA("SIM2027_PROFILE_FLIGHT",flightFlag,2)==1 && flightFlag[0]=='1';
     UINT width = 0, height = 0;
     unique_ptr<VRMirror> display;
-    auto windowBuffer = [&]() -> Resource {
+    auto prepareWindow = [&](bool paced) {
         RECT rc{};
         GetClientRect(h, &rc);
-        if (!rc.right || !rc.bottom || IsIconic(h)) return {};
+        if (!rc.right || !rc.bottom || IsIconic(h)) return false;
         UINT w = rc.right, hgt = rc.bottom;
-        if (!swap)
+        if (swap && !pacing.matches(paced))
         {
-            DXGI_SWAP_CHAIN_DESC1 d = {w, hgt, gpu.format, FALSE, {1, 0}, DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                                       2, DXGI_SCALING_STRETCH, DXGI_SWAP_EFFECT_FLIP_DISCARD};
-            ComPtr<IDXGISwapChain1> chain;
-            DX(gpu.factory->CreateSwapChainForHwnd(gpu.queue.Get(), h, &d, nullptr, nullptr, &chain));
-            DX(chain.As(&swap));
+            pacing.reset();
+            swap.Reset();
         }
+        if (!swap)
+            pacing.create(gpu, h, w, hgt, paced, swap);
         else if (width != w || height != hgt)
-            DX(swap->ResizeBuffers(2, w, hgt, gpu.format, 0));
+            DX(swap->ResizeBuffers(0, w, hgt, gpu.format, pacing.resizeFlags()));
         width = w;
         height = hgt;
-        Resource back;
-        DX(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back)));
-        return back;
+        return true;
     };
+    simsound::System audio(!utility && playing);
+    if (!vr && !utility && playing && world.body == Body::Venus)
+        audio.preload(scene);
     using Clock = chrono::steady_clock;
     auto start = Clock::now(), prev = start, report = start;
     unsigned stereoFrames = 0;
@@ -2724,7 +2835,6 @@ if(mode=="--titan-test"){
         xrLog.open("build/openxr.csv");
         xrLog << "seconds,frame_ms,gpu_ms,period_ms,submitted\n";
     }
-    simsound::System audio(!utility && playing);
     if(trace)trace->sample("scene_ready");
     // Keep the device alive until the worker finishes. Only the main thread
     // changes output pipelines or uses the new session after handoff.
@@ -2735,6 +2845,14 @@ if(mode=="--titan-test"){
         auto frameStart = Clock::now();
         double presentMS=0;
         if(trace)trace->begin(frameStart,vr?"vr":"desktop",true);
+        const bool venusFlight = !vr && !utility && playing && world.body == Body::Venus;
+        const bool paced = venusFlight && !legacyPresent;
+        double pacingMS = 0;
+        if (paced && !IsIconic(h))
+        {
+            if (!swap || !pacing.matches(true)) prepareWindow(true);
+            pacingMS = pacing.wait();
+        }
         MSG msg;
         while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
         {
@@ -2762,6 +2880,7 @@ if(mode=="--titan-test"){
                 {
                     // DXGI allows only one flip chain per window. The desktop
                     // VSync chain must never become the headset mirror.
+                    pacing.reset();
                     swap.Reset();
                     xr = std::move(candidate);
                     stereoFrames = 0;
@@ -2783,15 +2902,63 @@ if(mode=="--titan-test"){
             }
         }
         auto now = Clock::now();
+        auto inputEnd = now, physicsEnd = now, drawEnd = now;
+        bool advanced = false;
+        const bool traceFlight = trace && venusFlight && !vr;
         double dt = chrono::duration<double>(now - prev).count();
         prev = now;
-        world.waterTime += min(dt,.1);
+        if(!utility && playing)try{
+            int request=exchange(tapeRequest,0);
+            if(!pendingPlayback.empty())request=VK_F2;
+            if(request==VK_F3){
+                if(tape.window)ShowWindow(tape.window,IsWindowVisible(tape.window)?SW_HIDE:SW_SHOWNOACTIVATE);
+            }
+            else if(tape.stop || (request==VK_F1 && tape.saving()) || (request==VK_F2 && tape.active()))closeTape();
+            else if(request && !tape.window && !flight.active){
+                auto startup=exchange(pendingPlayback,filesystem::path{});
+                if(tape.choose(h,request==VK_F1,true,startup.empty()?nullptr:startup.c_str())){
+                    if(tape.saving()){
+                        tape.frame.capture(scene,0,scene.hours+chrono::duration<double>(now-start).count()/3600,world.waterTime);
+                        tape.append();
+                    }else{
+                        liveCamera=camera;liveWater=world.waterTime;
+                        liveScene=make_unique<pilot::Scene>(move(scene));
+                        auto &samples=tape.frame.units;
+                        bool same=samples.size()==liveScene->units.size();
+                        for(size_t i=0;i<samples.size();++i){
+                            auto &x=samples[i];
+                            if(x.body!=int(world.body))throw runtime_error("Start playback on the recorded world.");
+                            if(same && (x.id!=liveScene->units[i].id || x.type!=liveScene->units[i].sim->type))same=false;
+                        }
+                        if(same)scene.init(config,world,actor);
+                        else{
+                            scene=move(*tape.frame.display());
+                            scene.walker=liveCamera;
+                            scene.boardingKey=actor.boardingKey;
+                            scene.mode="Follow";
+                        }
+                        scene.occupied=scene.viewed=tape.frame.player;
+                        lightOffset=0;
+                    }
+                }
+                dt=0;prev=Clock::now();
+            }
+            if(tape.window)tape.update(dt,&scene,lightOffset);
+            if(tape.stop)closeTape();
+            if(tape.active()){
+                tape.frame.apply(scene);
+                scene.hours=tape.frame.hour+lightOffset-chrono::duration<double>(now-start).count()/3600;
+                tape.direct(scene,lightOffset);
+                world.waterTime=tape.frame.water;
+            }
+        }catch(const exception &e){tapeError(e);}
+        if(!tape.active())world.waterTime += min(dt,.1);
         gpu.waterTime = world.waterTime;
         gpu.eyeSeconds=float(clamp(dt,0.,.1));
         if (!utility)
         {
             bool foreground = GetForegroundWindow() == h;
-            if(orbitKeyDown&&foreground&&playing)
+            if(!tape.active()&&orbitKeyDown&&foreground&&playing)
                 if(auto s=scene.driver();s&&s->model.raceta)s->orbitTap=true;
             orbitKeyDown=false;
             // Ctrl+Shift with Page Up/Down adjusts EV, End locks, Home resets.
@@ -2809,7 +2976,7 @@ if(mode=="--titan-test"){
             waterControls.update(world,camera,foreground,min(dt,.1),gpu);
             input::pollDevices(foreground);
             auto actions = actor.poll(playing ? scene.mode : "Normal", min(dt, .1), vr, foreground);
-            if (auto pilot = playing ? scene.driver() : nullptr; pilot && pilot->rig && !pilot->rig->heli.hubs.empty())
+            if (auto pilot = playing && !tape.active() ? scene.driver() : nullptr; pilot && pilot->rig && !pilot->rig->heli.hubs.empty())
             {
                 auto &heli = pilot->rig->heli;
                 int key = heli.startKey;
@@ -2817,7 +2984,13 @@ if(mode=="--titan-test"){
                 if (heli.holdingStart)
                     actions.consumed[key] = true;
             }
-            if(auto pilot=playing?scene.driver():nullptr;pilot && pilot->rig && pilot->rig->hasProps)
+            if(auto pilot=playing&&!tape.active()?scene.driver():nullptr;pilot && pilot->rig && pilot->rig->hasJets && foreground)
+                for(auto &engine:pilot->rig->engines)
+                    if(engine.jetStartKey && !engine.enabled && (GetAsyncKeyState(engine.jetStartKey)&0x8000)){
+                        engine.requestJetStart();
+                        actions.consumed[engine.jetStartKey]=true;
+                    }
+            if(auto pilot=playing&&!tape.active()?scene.driver():nullptr;pilot && pilot->rig && pilot->rig->hasProps)
                 for(auto &engine:pilot->rig->engines){
                     auto &p=engine.prop;
                     if(!p.startKey)continue;
@@ -2843,7 +3016,7 @@ if(mode=="--titan-test"){
             else if (looking && GetCapture() == h)
                 ReleaseCapture();
             looking = look;
-            if (foreground || vr)
+            if (foreground || vr || tape.active() || (profileFlight && traceFlight))
             {
                 if (vr)
                 {
@@ -2857,9 +3030,11 @@ if(mode=="--titan-test"){
                 resetting = restart;
                 if (playing)
                 {
-                    if (value[Reset])
+                    if (value[Reset] && !tape.active()){
+                        if(tape.saving())closeTape();
                         scene.init(config, world, actor);
-                    if(vr && scene.driver() && (scene.driver()->model.raceta || scene.driver()->atHelm())){
+                    }
+                    if(!tape.active() && vr && scene.driver() && (scene.driver()->model.raceta || scene.driver()->atHelm())){
                         auto &ship=*scene.driver();
                         ship.aimValid=xr->controls.rayValid;
                         if(ship.aimValid){
@@ -2874,7 +3049,14 @@ if(mode=="--titan-test"){
                             ship.aimDirection=convert(local(pose.orientation).rotate({0,0,-1}));
                         }
                     }
-                    scene.update(actions, dt, world, camera, vr, mouseX, mouseY);
+                    if (traceFlight) inputEnd = Clock::now();
+                    if(tape.active())lightOffset+=actions.hours;
+                    scene.update(actions, dt, world, camera, vr, mouseX, mouseY,tape.active());
+                    if(tape.saving() && dt>0)try{
+                        tape.frame.capture(scene,tape.frame.time+min(dt,.1),scene.hours+chrono::duration<double>(now-start).count()/3600,world.waterTime);
+                        tape.append();
+                    }catch(const exception &e){tapeError(e);}
+                    if (traceFlight) { physicsEnd = Clock::now(); advanced = true; }
                     if(vr && scene.driver() && scene.driver()->panelPulse){
                         xr->controls.pulse(xr->session);scene.driver()->panelPulse=false;
                     }
@@ -2902,7 +3084,9 @@ if(mode=="--titan-test"){
             }
             if (playing)
             {
+                if (traceFlight && !advanced) inputEnd = physicsEnd = Clock::now();
                 scene.draw(camera, gpu, world, vr);
+                if (traceFlight) drawEnd = Clock::now();
                 drive = scene.occupied < 0 ? nullptr : scene.units[scene.occupied].sim;
             }
             input::wheel = 0;
@@ -2932,11 +3116,11 @@ if(mode=="--titan-test"){
             camera.yaw = 1.52 + .65 * sin(u * .45) + 1.2 * sin(u * .18);
             camera.hour = 19.5 + 7.5 * sin(u * .029);
         }
-        if(playing && drive && drive->model.raceta && scene.units.size()!=1 && drive->requestedBody>=0){
+        if(!tape.active() && playing && drive && drive->model.raceta && scene.units.size()!=1 && drive->requestedBody>=0){
             drive->requestedBody=-1;
             drive->announce("TRANSFER NEEDS SINGLE SHIP");
         }
-        if(playing && drive && drive->model.raceta && scene.units.size()==1){
+        if(!tape.active() && playing && drive && drive->model.raceta && scene.units.size()==1){
             auto &ship=*drive;
             if(!flight.active && ship.origin.alt>=100000 && !ship.walking && ship.rig->view<4){
                 int dest=ship.requestedBody;
@@ -2971,7 +3155,7 @@ if(mode=="--titan-test"){
             }
         }else if(flight.active)flight.step(camera,world,gpu,t,min(dt,.05),vr);
         if(!utility)gpu.weatherEpoch=camera.hour;
-        audio.update(scene,camera,dt,playing && (vr || GetForegroundWindow()==h));
+        audio.update(scene,camera,dt,playing && (!tape.active() || tape.rate>0) && (vr || GetForegroundWindow()==h));
         if (!utility) broadcast.publish(scene, camera.hour + t / 3600.);
         if(trace)trace->updateEnd=Clock::now();
         if(atlas.id>=0)camera.alt=1e9;else world.stream(gpu, camera.lon, camera.lat, camera.alt);
@@ -3039,22 +3223,25 @@ if(mode=="--titan-test"){
         }
         else
         {
-            auto back = windowBuffer();
-            if (!back)
+            if (!prepareWindow(paced))
             {
                 Sleep(50);
                 continue;
             }
+            Resource back;
+            DX(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back)));
             gpuMS = gpu.render(back.Get(), atlas.frame(camera,world,float(width)/height,t,false));
             // Back-buffer availability can stall the fence inside render(). Use
             // CPU preparation plus timestamped GPU work to exclude that wait.
-            workMS += chrono::duration<double, milli>(gpu.drawReady - frameStart).count() + gpuMS;
+            workMS += chrono::duration<double, milli>(gpu.drawReady - frameStart).count() - pacingMS + gpuMS;
             auto presentStart=trace?Clock::now():Clock::time_point{};
             DX(swap->Present(1, 0));
+            pacing.presented();
             if(trace)presentMS=simperf::ms(presentStart,Clock::now());
             frameMS += chrono::duration<double, milli>(Clock::now() - frameStart).count();
         }
-        if(trace)trace->end(presentMS);
+        if(trace)trace->end(presentMS,pacingMS);
+        if(traceFlight)trace->desktopFrame(swap.Get(),dt,pacingMS,now,inputEnd,physicsEnd,drawEnd,advanced);
         gpu.stars.update(gpuMS,vr?xr->period:1000./120,dt);
         if (log.is_open())
             log << t << ',' << dt * 1000 << ',' << gpuMS << ',' << width << ',' << height << '\n';
@@ -3159,6 +3346,7 @@ if(mode=="--titan-test"){
             report = now;
         }
     }
+    if(tape.window)closeTape();
     if (vrTest)
     {
         cout << xr->submitted << " stereo submissions, predicted period " << xr->period << " ms" << endl;

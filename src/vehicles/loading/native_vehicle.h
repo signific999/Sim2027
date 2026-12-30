@@ -20,6 +20,7 @@ inline double attr(const E &e, string k)
 {
     return number(e.attr(k), k);
 }
+#include "vehicle_options.inl"
 inline int index(double x)
 {
     if (abs(x) > 100000 || trunc(x) != x)
@@ -97,6 +98,7 @@ inline void controls(const E &root, Rig &r, Assets &assets)
         return ids.at(name);
     };
     map<string, pair<string, int>> sources;
+    set<string> pairedDial;
     string flapLink, flapKind;
     for (auto &e : av.child("Actions").children)
         if (e.child("Active").text == "true")
@@ -120,7 +122,10 @@ inline void controls(const E &root, Rig &r, Assets &assets)
                 continue;
             }
             int i = 0;
-            if(e.child("Name").text=="EngineRPMController"||e.child("Name").text=="ManifoldPressureIndicatorController"){
+            if(e.child("Name").text=="AirspeedIndicatorController" && e.child("Data").children.size()==2)
+                for(auto &channel:e.child("Data").children)pairedDial.insert(channel.text);
+            if(e.child("Name").text=="EngineRPMController"||e.child("Name").text=="ManifoldPressureIndicatorController"||
+               e.child("Name").text=="PropPitchMeterController"){
                 i=index(number(e.child("Arguments").children.at(0).text,"motor index"));
                 if(i<0||i>=int(r.engines.size()))throw runtime_error("Invalid instrument motor");
             }
@@ -253,8 +258,14 @@ inline void controls(const E &root, Rig &r, Assets &assets)
         s.percent = num(stairs, "Percent");
         if (!s.scale || s.low > s.high)
             throw runtime_error("Invalid section " + s.name);
-        s.filter = e.child("VisibilityFilter").text;
-        s.threshold = e.child("VisibilityValue").text.empty() ? 0 : num(e, "VisibilityValue");
+        if(s.behavior=="Visibility"){
+            s.setVisibility(e.child("VisibilityFilter").text);
+            // XMLObject omits scalar values equal to the serializer default of one.
+            s.threshold=e.child("VisibilityValue").text.empty()?1:num(e,"VisibilityValue");
+            if(!e.child("VisibilityValueLow").text.empty())s.visibilityLow=num(e,"VisibilityValueLow");
+            if(!e.child("VisibilityValueHigh").text.empty())s.visibilityHigh=num(e,"VisibilityValueHigh");
+            if(s.visibilityLow>s.visibilityHigh)throw runtime_error("Inverted visibility range "+s.name);
+        }
         auto &a = e.child("Affects");
         s.target = a.child("Disabled").text == "true" ? "None" : a.child("Target").text;
         if (s.target == "ParkBrakes")
@@ -310,6 +321,8 @@ inline void controls(const E &root, Rig &r, Assets &assets)
         auto &g = r.groups.emplace_back();
         g.name = e.attr("Name");
         g.units = units[g.name];
+        g.pairedDial=pairedDial.count(g.name)!=0;
+        r.combinedAirspeed |= g.pairedDial;
         if (r.wheelRimsOutward)
             g.exponent = attr(e, "Exponent");
         if (!g.name.empty() && !groups.emplace(g.name, int(r.groups.size() - 1)).second)
@@ -329,12 +342,13 @@ inline void controls(const E &root, Rig &r, Assets &assets)
         for(auto &alias:root.child("InputAliases").children)if(alias.attr("Source")==g.source)g.source=alias.attr("Input");
         static const set<string> supported{"WheelRPM","Accelerator","Brake",
                                            "Steering",
+                                           "TaxiSteering",
                                            "ManifoldPressure","EngineRPMController","ManifoldPressureIndicatorController",
-                                           "BankAngle",
+                                           "BankAngle","BodyTurnRate","SideslipAngle",
                                            "PitchAngle",
                                            "DirectionGyro",
                                            "ShaftRotationVelocity",
-                                           "Throttle2",
+                                           "Throttle2","PropThrottle","PropGovernorLever","PropMixture","PropPitchMeterController",
                                            "RadarAltitude",
                                            "ParkingBrake",
                                            "F14SweepGoverner",
@@ -368,7 +382,10 @@ inline void controls(const E &root, Rig &r, Assets &assets)
                                            "WingAOA",
                                            "Time"};
         if (!supported.count(g.source))
-            unsupported.insert(g.source);
+            unsupported.insert(g.source+" (group "+g.name+")");
+        if((g.source=="PropThrottle" || g.source=="PropGovernorLever" || g.source=="PropMixture" ||
+            g.source=="PropPitchMeterController") && (g.index<0 || g.index>=int(r.engines.size())))
+            throw runtime_error("Invalid propeller control motor "+g.name);
         if ((g.source == "Actuator" && (g.index < 0 || g.index >= int(acts.size()))) ||
             ((g.source == "EngineTemp" || g.source == "EngineSpeed" || g.source == "FuelFlow" ||
               g.source == "FuelQty") &&
@@ -377,6 +394,17 @@ inline void controls(const E &root, Rig &r, Assets &assets)
         for (auto &l : e.child("Sections").children)
             g.links.push_back(
                 {lookup(sections, l.attr("SectionName")), attr(l, "Scaler"), l.attr("Relative") == "true"});
+        if(g.source=="VerticalVelocity" && g.units=="FeetPerMinute" && g.links.size()==3){
+            double lo=0,hi=0;
+            bool segmented=true;
+            for(auto &link:g.links){
+                auto &s=r.sections.at(link.section);
+                segmented &= s.range && s.behavior=="Rotate" && link.scale==1 && !link.relative;
+                lo=min(lo,s.from);
+                hi=max(hi,s.to);
+            }
+            if(segmented && hi==-lo)g.vsiLimit=hi;
+        }
     }
     if (!flapLink.empty())
     {
@@ -410,8 +438,10 @@ inline Model assemble(const fs::path &file,const E &root,const string &livery = 
         throw runtime_error("No motors or buoyant hull defined");
     if (meshes.empty())
         throw runtime_error("Empty MeshList");
+    auto options=vehicleOptions(file,root);
     if(root.attr("FlightSystem")=="Raceta"){
         Model ship;
+        ship.options=options;
         ship.pcfs=ship.raceta=true;
         ship.native=make_shared<Rig>();
         // The cruiser flight computer owns rocket thrust. Rig defaults to two
@@ -467,7 +497,7 @@ inline Model assemble(const fs::path &file,const E &root,const string &livery = 
         }
         for(auto &seat:seats){
             V eye=position(seat.child("Location"));
-            ship.native->views.push_back({seat.attr("Name"),eye,eye,-5});
+            ship.native->views.push_back({seat.attr("Name"),eye,eye,-5,openSide(seat)});
         }
         ship.native->selectView(0);
         return ship;
@@ -494,6 +524,7 @@ inline Model assemble(const fs::path &file,const E &root,const string &livery = 
     if((shafts&&!helicopter)||rotorDrives.size()!=size_t(helicopter))throw runtime_error("Rotorcraft require one linked transmission");
     bool car=!drives.empty();
     Model model;
+    model.options=options;
     model.pcfs = true;
     model.native = make_shared<Rig>();
     auto &r = *model.native;
@@ -630,6 +661,7 @@ inline Model assemble(const fs::path &file,const E &root,const string &livery = 
                  num(m, "AfterburnerFuelRate"),
                  num(m, "FuelLbs")};
             e.controlled=controlled;
+            if(auto key=m.attr("JetStartKey");!key.empty())e.jetStartKey=key.front();
             e.configured=true;
             e.metered=e.rate>0||e.abRate>0;
             for(auto &n:m.child("Nozzles").children){
@@ -649,6 +681,10 @@ inline Model assemble(const fs::path &file,const E &root,const string &livery = 
                 e.egtIdle = num(m, "IdleEgtC");
                 e.egtMil = num(m, "MilEgtC");
                 e.egtAb = num(m, "AbEgtC");
+                if(!m.child("EgtLagSec").text.empty()){
+                    e.egtLag=num(m,"EgtLagSec");
+                    if(e.egtLag<0)throw runtime_error("Negative EgtLagSec");
+                }
             }
             if (min(e.up, e.down) <= 0 || e.maxRPM <= 0 || e.mil <= 0 || e.mil >= 1 || e.pounds < 0)
                 throw runtime_error("Invalid turbofan limits");
@@ -678,7 +714,7 @@ inline Model assemble(const fs::path &file,const E &root,const string &livery = 
         auto eye = position(seat.child("Location"));
         r.views.push_back({seat.attr("Name"), eye,
                            seat.child("VRLocation").tag.empty() ? eye : position(seat.child("VRLocation")),
-                           num(seat.child("Orientation"), "X")});
+                           num(seat.child("Orientation"), "X"),openSide(seat)});
     }
     if (helicopter || car || r.hasProps || s.hull.volume)
         for (auto &view : r.views)

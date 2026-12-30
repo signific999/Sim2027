@@ -176,6 +176,27 @@ inline int testR44()
     check(ground.vehicle.body.velocity.length() < .05 && ground.vehicle.body.attitude.rotate(Z).z > .99,
           "skid settling");
     auto &cold = ground.rig->heli;
+    auto gauge=[&](const string &name)->const auto &{
+        for(auto &section:ground.rig->sections)
+            if(section.name==name)return section;
+        throw runtime_error("Missing R44 gauge "+name);
+    };
+    auto panel=[&](const char *phase){
+        auto &engine=gauge("EngineRPMPct");
+        auto &rotor=gauge("RotorRPMPct");
+        auto &mp=gauge("ManifoldPressure");
+        for(auto needle:{&engine,&rotor,&mp}){
+            check(needle->nodes.size()==1,"tachometer or manifold mesh missing");
+            auto &node=ground.rig->nodes.at(needle->nodes.front());
+            double angle=2*atan2(node.rotation.v.dot(node.axis[needle->axis]),node.rotation.w)*180/pi;
+            check(!node.hidden && abs(angle+needle->value)<.01,"cockpit needle rotation");
+        }
+        cout<<phase<<" E "<<engine.input<<" R "<<rotor.input<<" MAP "<<mp.input
+            <<" angles "<<engine.value<<" "<<rotor.value<<" "<<mp.value<<endl;
+        check(mp.input<=ground.environment().atmosphere().pressure/3386.389+.01,"ambient limit");
+        return mp.input;
+    };
+    check(abs(panel("parked")-ground.environment().atmosphere().pressure/3386.389)<.01,"static MAP");
     check(!cold.running && cold.rpm == 0 && cold.startKey == 'S', "cold start");
     input::bindings[input::Throttle] = {"test", ""};
     input::value[input::Throttle] = 1;
@@ -190,7 +211,7 @@ inline int testR44()
     ground.controls(1./60);
     check(ground.u.throttle == 0 && cold.starter, "separate collective");
     ground.advance(.1,w);
-    check(cold.rpm > 0 && !cold.running, "cranking");
+    check(cold.engineSpeed() > 0 && cold.rpm==0 && !cold.running, "cranking");
     cold.startKeyDown(false);
     check(!cold.starter && !cold.running, "starter release");
     cold.startKeyDown(true);
@@ -198,6 +219,14 @@ inline int testR44()
     start = ground.origin.alt;
     for (int i=0; i<7200; ++i) {
         ground.advance(1./60,w);
+        if(i==360){
+            cout<<"idle crank "<<cold.engineSpeed()<<" shaft "<<cold.rpm<<endl;
+            check(cold.running && abs(cold.engineSpeed()-cold.idle)<2 && cold.rpm==0 &&
+                  cold.hubs.front().turn==0 && cold.hubs.back().turn==0,"idle with stationary rotors");
+            check(panel("idle")<13 && gauge("EngineRPMPct").value < -10 &&
+                  gauge("RotorRPMPct").value==0,"independent tach needles");
+            cold.toggleClutch();
+        }
         if (cold.running && cold.holdingStart) {
             cout << "starter cutout at " << i/60. << " seconds" << endl;
             cold.startKeyDown(false);
@@ -206,6 +235,9 @@ inline int testR44()
         }
         check(ground.origin.alt < start+.1, "uncommanded liftoff");
     }
+    double groundMP=panel("governed");
+    check(abs(gauge("EngineRPMPct").input-1)<.01 && abs(gauge("RotorRPMPct").input-1)<.01 &&
+          gauge("EngineRPMPct").value < -65 && gauge("RotorRPMPct").value>65,"governed needles");
     cout << "ground RPM " << cold.rpm << " pitch " << cold.hubs.front().collective << endl;
     check(cold.running && abs(cold.rpm-cold.target)<5 && abs(cold.hubs.front().collective-4.4)<.001, "run-up");
     start = ground.origin.alt;
@@ -215,6 +247,7 @@ inline int testR44()
         ground.advance(1. / 60, w);
     }
     check(ground.origin.alt > start + 2 && ground.vehicle.body.attitude.rotate(Z).z > .95, "vertical takeoff");
+    check(panel("liftoff")>groundMP+1,"MAP rises under load");
     auto &power = ground.rig->heli;
     check(power.rpm < power.target && power.rpm > power.target * .95, "governor droop");
     for (auto &b : power.hubs)

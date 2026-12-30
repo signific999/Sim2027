@@ -32,6 +32,14 @@ target_compile_definitions(FlightLab PRIVATE WIN32_LEAN_AND_MEAN)
 target_compile_options(FlightLab PRIVATE /EHsc)
 set_property(TARGET FlightLab PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
+add_library(PlanetSurface INTERFACE)
+target_include_directories(PlanetSurface INTERFACE .)
+target_compile_features(PlanetSurface INTERFACE cxx_std_20)
+add_library(PlanetSurfaceVenus INTERFACE)
+target_link_libraries(PlanetSurfaceVenus INTERFACE PlanetSurface)
+add_library(PlanetSurfaceD3D12 INTERFACE)
+target_link_libraries(PlanetSurfaceD3D12 INTERFACE PlanetSurfaceVenus d3d12 dxgi)
+
 add_library(VehicleRendering STATIC
     src/rendering/vehicles/vehicle_render.cpp
     deps/astronomy.c
@@ -49,7 +57,7 @@ set_source_files_properties(src/rendering/vehicles/vehicle_render.cpp PROPERTIES
 target_compile_options(VehicleRendering PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)
 target_compile_definitions(VehicleRendering PUBLIC NOMINMAX XR_USE_PLATFORM_WIN32 XR_USE_GRAPHICS_API_D3D12)
 target_include_directories(VehicleRendering PUBLIC . deps/include)
-target_link_libraries(VehicleRendering PUBLIC SimulationEngine windowscodecs d3d12 dxgi user32 gdi32 comctl32 shell32 ole32 dinput8 dxguid)
+target_link_libraries(VehicleRendering PUBLIC SimulationEngine PlanetSurfaceD3D12 windowscodecs user32 gdi32 comctl32 shell32 ole32 dinput8 dxguid)
 
 add_executable(Sim2027
     apps/Sim2027/main.cpp
@@ -59,6 +67,9 @@ add_executable(Sim2027
 )
 target_compile_options(Sim2027 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:/O2>)
 target_link_libraries(Sim2027 PRIVATE VehicleRendering "${XR}/lib/openxr_loader.lib")
+# The launcher runs driver callbacks inside runSimulator, whose Release frame
+# alone approaches the default 1 MiB stack. Reserve address space, commit on demand.
+target_link_options(Sim2027 PRIVATE /STACK:8388608)
 
 add_executable(VehicleEditor WIN32
     apps/VehicleEditor/editor.cpp

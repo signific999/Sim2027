@@ -57,6 +57,14 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
         Pose p = n.parent < 0 ? body : nodes.at(n.parent).pose;
         n.pose.q = p.q * n.rotation;
         n.pose.offset = p.apply(n.pivot + n.shift) - n.pose.q.rotate(n.pivot);
+        if (n.suspensionWheel >= 0)
+        {
+            // Follow the axle through steering and oleo travel, without tire spin.
+            auto &w = v.spec.wheels.at(n.suspensionWheel);
+            double turn = w.coordinated || w.rearRatio != 0 ? w.roadAngle : w.steers ? steering : 0.;
+            n.pose.q = p.q * Q::rotation(Z * turn);
+            n.pose.offset = p.apply(w.steeredMount(turn) + Z * w.compression) - n.pose.q.rotate(w.mount);
+        }
         if (n.parent >= 0)
             n.hidden |= nodes.at(n.parent).hidden;
     }
@@ -183,7 +191,7 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
         if (gpu.studio) gpu.meshes.back().node = d.node;
         auto &params = gpu.meshes.back().transform;
         params.z.w = float(model.base);
-        params.origin.w = car.active() ? float(car.brightness) : .42f;
+        params.origin.w = car.active() ? float(car.brightness) : instrumentLight;
         params.y.w = float(lamps);
     };
     struct Exposure {double mix, arc; bool drawn=false;};

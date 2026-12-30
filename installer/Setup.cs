@@ -78,6 +78,7 @@ class Setup : Form {
         var wanted=new HashSet<string>(ids);
         wanted.Add("core");wanted.Add("runtime");
         // The same resolver is used by both installers and the size estimate.
+        if(wanted.Contains("venus"))wanted.Add("solar-terrain");
         if(wanted.Contains("solar-terrain"))wanted.Add("orbit");
         if(wanted.Any(id=>!options.Any(o=>Id(o)==id)))throw new Exception("Unknown selection");
         return parts.Where(p=>wanted.Contains(Group(p)) ||

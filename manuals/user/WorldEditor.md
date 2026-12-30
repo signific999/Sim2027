@@ -2,6 +2,14 @@
 
 Run `Run-WorldEditor.cmd`. Choose an entry from a planet menu, then click **New scenario** (Ctrl+N). Select a vehicle in the Library and click the ground, water or a carrier deck. Set its starting conditions and click **Add vehicle**. Press Tab for an overhead view.
 
+## Recorded sessions
+
+Choose **Live > Open recording** to review a saved flight without running the simulator. See [Recording and playback](Recording-and-Playback.md) for the transport, overlays and analysis controls.
+
+## Venus
+
+Choose **Solar system → Venus → Venus - Orbital view** and use the mouse wheel to descend. **View → Venus terrain layer** cycles through survey, stereo, coverage and material diagnostics. In Natural view, use **View → Atmosphere** to toggle clouds and haze independently. See [Planetary surfaces](PlanetarySurfaces.md) for the colors and height references.
+
 ## Weather and ocean preview
 
 Open **View > Atmosphere > Weather inspector** or choose **Weather** in the Inspector. Use perspective on Earth for the full preview. Click a choice to cycle through it, or type a number and press Enter. Scroll within the panel for additional controls.
@@ -13,6 +21,26 @@ Open **View > Atmosphere > Weather inspector** or choose **Weather** in the Insp
 - **Zones** edits four atmospheric regions. Cycle the region number and choose departure, fixed coordinates or connected basin. The maximum basin radius is 90 km.
 
 Changes preview locally. **Reload startup settings** reads the simulator preferences. **Restore scenario weather** reads the active draft. **Write cloud layer to scenario** copies the Sky layer and Area values into the draft for undo and save. Renderer quality, ocean and other preview settings stay local. Existing Water and airRegion elements can be edited on the Scenario page.
+
+### Comparing Earth's atmosphere
+
+Choose an Earth perspective view and pause the timeline near sunrise or sunset. In **View > Atmosphere**, turn off **Clouds** and **Fog and haze** to see the clear sky. Face the Sun, then turn 90° and 180° at the same altitude. The amber band should fade toward Earth's shadow. A faint pink arch can appear above the shadow.
+
+**Earth scattering** works from sea level to orbit. Clear air still scatters light over land, water and clouds. Enabling haze restores the aerosol contribution at the selected clarity. Between 48 and 65 km (about 157,500 to 213,300 feet), the renderer blends from a lookup table to direct integration along each sightline.
+
+Use **Orbital atmosphere** to switch between **Previous Sim2027**, **Earth scattering** and **GlobeDemo**. The last option uses the legacy optical parameters with the current renderer. Choose the display curve independently under **Earth exposure**. Both controls are also in **Weather > Air**.
+
+**Ozone absorption** is on by default in **Earth scattering**. To compare it, choose **Simulator auto**, wait for the exposure to settle, then choose **Lock meter** and toggle **Ozone absorption**. Look along the horizon, where light passes through a long section of the ozone layer. The two legacy modes keep their original settings.
+
+| Exposure mode | Use |
+|---|---|
+| Simulator auto | The default. Adapts to scene brightness and compresses highlights as in flight. |
+| Lock meter | Holds the current automatic reading while you switch atmospheric models. If no reading exists, it meters the first frame. |
+| Manual EV | Uses a fixed exposure with the simulator highlight curve. Set 0 EV for a repeatable starting point. |
+| GlobeDemo HDR | Applies the legacy exponential curve with an exposure factor of 2 at 0 EV. |
+| Original clamp | Reproduces the original editor display, clipping values above white. |
+
+Use **Darker** and **Brighter** for half-stop changes or enter a value from −8 to +8 in **Weather > Air**. Each additional stop doubles the light before the display curve. **Reset to 0 EV** clears the adjustment. The editor keeps these preview settings until you close it. They do not change the saved scenario or the simulator settings.
 
 ## Editing entries
 

@@ -222,6 +222,15 @@ float3 atlasSky(float3 ray){
 
 // Distances are in parent equatorial radii. Solve in scaled space to keep
 // sub-pixel satellites stable even thousands of satellite radii away.
+// Keep radiance independent of distance. Approximate pixel coverage
+// with an area-scaled footprint for unresolved discs.
+float3 vacuumSun(float3 ray,float pixel){
+ float r=.00465*lighting[226].w;
+ float footprint=max(r,.56*pixel);
+ float ratio=r/max(footprint,1e-7);
+ float coverage=saturate(.5+(footprint-length(ray-sun.xyz))/max(pixel,1e-7));
+ return float3(1,.98,.94)*(12*coverage*ratio*ratio);
+}
 float3 systemSky(float3 ray){
  float4 meta=lighting[224],axis=lighting[223];
  float3 pole=axis.xyz;
@@ -250,8 +259,7 @@ float3 systemSky(float3 ray){
  }
  float3 color=0;
  float3 center0=lighting[211].xyz;
- float solarRadius=.00465*lighting[226].w;
- if(hit<0 && sun.w>=0)color=3.5*saturate(.5+(solarRadius-length(ray-sun.xyz))/pixel)*float3(1,.98,.93);
+ if(hit<0 && sun.w>=0)color=vacuumSun(ray,pixel);
  if(hit>=0){
    float4 meridian=lighting[218+min(hit,4)];
    if(hit>=5){

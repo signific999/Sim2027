@@ -173,6 +173,34 @@ inline int testComponents()
         if (!ok)
             throw runtime_error("Components: " + msg);
     };
+    if (fs::exists("vehicles/F16/f-16.veh"))
+    {
+        auto model = loadNative("vehicles/F16/f-16.veh");
+        Vehicle jet(model.spec);
+        auto &rig = *model.native;
+        Camera origin{};
+        Environment env{};
+        Controls pedals{};
+        pedals.yaw=1;
+        auto run = [&](double knots, double l, double r, double expectedL, double expectedR) {
+            jet.body.velocity=X*(knots*1852/3600);
+            pedals.leftToe=l;
+            pedals.rightToe=r;
+            Controls result{};
+            for(int i=0;i<2/step;i++)
+                result=rig.evaluate(pedals,jet,origin,env,step);
+            check(abs(jet.spec.wheels.at(0).brake-expectedL)<1e-5 &&
+                  abs(jet.spec.wheels.at(1).brake-expectedR)<1e-5,"toe brake balance");
+            return result.steer*.5/rad;
+        };
+        check(abs(run(5,.5,.46,.5,.46)-55)<.1,"taxi steering");
+        check(abs(run(80,.5,.46,.48,.48))<2,"rollout steering");
+        run(80,.7,.5,.6352,.5648);
+        run(45,.5,.46,.49,.47);
+        pedals.yaw=-1;
+        check(run(5,0,1,0,1)<-54,"opposite taxi steering");
+        run(100,1,0,1,0);
+    }
     // Glass at z=1 reflects an object at z=-3 to a virtual point at z=5.
     // Intersect each sightline with the glass and match its feed coordinate.
     for (float x : {-.032f, .032f, .15f})

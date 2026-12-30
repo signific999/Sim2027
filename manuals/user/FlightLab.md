@@ -2,6 +2,64 @@
 
 For the Corvette, Bavaria and ArmoredCar, see the [Vehicle Lab guide](VehicleLab.md).
 
+## P-38 twin-propeller calibration
+
+Run `python apps/FlightLab/p38_calibration.py` from the repository root with a Release build.
+The [Wright Field report of 5 July 1944, sections II and III](https://www.wwiiaircraftperformance.com/org/p-38/p-38-28392.html)
+provides the P-38J-15 reference at 60 inHg and 3,000 rpm. The generic P38 uses this
+rating at full throttle. The report's 70 inHg tests are outside this calibration.
+
+| Clean, standard atmosphere | Published | Before tuning | Tuned |
+| --- | ---: | ---: | ---: |
+| 19,800 ft, mph TAS | 402.5 | 384.1 | 401.3 |
+| 24,000 ft, mph TAS | 413 | 396.3 | 414.5 |
+| Sea-level peak climb, ft/min | 3,570 | 3,840 | 3,607 |
+
+Both runs approximate all points at the reported 17,363 lb takeoff weight,
+without in-flight fuel burn. Use `--fuel 1 --ballast 2103` to supplement the
+12,800 lb empty aircraft and 2,460 lb fuel load. The fixed-wing bench accepts
+`--ballast` in pounds from 0 (default) through 100,000. It adds mass at the
+center of gravity without altering inertia, fuel capacity or saved aircraft data.
+Climb uses a 120–210 mph sweep at 5 mph intervals (10 mph before tuning).
+The 0–35,000 ft sweep checks solver continuity only.
+
+Multi-engine CSV columns use one-based motor numbers. For example,
+`Engine1_RPM` measures crankshaft speed, `Engine1_PropRPM` gives signed
+first-disk speed, `Engine1_Thrust_N` sums axial body thrust and
+`Engine1_Manifold_inHg` reports boost. Check both engines for equal
+thrust and opposite propeller rotation. The maximum-speed solver tries
+four initial blade pitches and retains the fastest converged solution.
+
+The P38 generator sets the governor limit and critical altitude from the report.
+The torque plateau and effective zero-lift drag are fitted values. Regenerate
+with `python tools/vehicles/p38/definition.py` and reload the aircraft after edits.
+
+### P-38 low-speed checks
+
+At 17,363 lb the aggregate lift curve uses fitted LiftSlope, MaxLift and
+FlapMaxLift. Compare the quasi-static stall estimate in ideal indicated mph
+against section V of the Wright Field report. The gear adds drag but has no
+independent lift correction. The fit therefore shares a single full-flap
+value between the two measurements. Half flap gives 90.2 mph.
+
+| Power off | Published mph IAS | FlightLab mph IAS |
+| --- | ---: | ---: |
+| Gear up, flaps up | 97.5 | 98.6 |
+| Gear down, flaps up | 99.5 | 98.6 |
+| Gear up, flaps down | 86.0 | 83.8 |
+| Gear down, flaps down | 80.5 | 83.8 |
+
+The [pilot's operating instructions, takeoff procedure](https://www.airwar.ru/other/bibl/p-38pilot.pdf#page=30)
+give 90–100 mph for liftoff. The tricycle test pilot starts pulling at 61 KIAS
+(70 mph) and uses bank feedback without anticipatory roll. Run
+`build/Release/FlightLab.exe --vehicle P38 --test takeoff --ballast 2103 --throttle .86 --flaps 0:1:0.5`.
+The six-second ramp reaches about 53.7 inHg. This differs from a brake-held
+power run-up. Runway tests burn fuel and keep the gear down. At zero, half
+and full flap the confirmed liftoff speeds are 94.8, 92.2 and 90.1 mph IAS
+and runs are 255, 248 and 243 m. Only normal flaps-up liftoff has a speed
+target. Distances are predictions. BoundFlaps records the actuator output
+before the bench applies the requested flap fraction.
+
 Run **Run-FlightLab.cmd** or select **FlightLab** in the Sim2027 launcher or Vehicle Editor. The editor passes its saved file. Save external edits and click **Reload .veh** to refresh the definition and mesh dimensions. Choose a native fixed-wing turbo-piston or turbofan aircraft, or open a [helicopter](HelicopterLab.md) for rotor, trim and stability tests. If the launching selection is unsupported, check which aircraft is selected in FlightLab.
 
 ## First experiment
@@ -88,12 +146,49 @@ ctest --test-dir build -C Release -R FlightLab --output-on-failure
 
 After an engine change, rebuild Sim2027 as well to relink the static library. The simulator has no dependency on the FlightLab application or its test runner.
 
+## Body and landing gear drag
+
+Run `build/Release/FlightLab.exe --drag-check P38` with an aircraft folder ID.
+The check compares forces from independent copies at 40 and 80 m/s, sea
+level, zero incidence and still air. BodyCdA_m2 is the forward body drag
+area. The check removes just that term to isolate it from panel, rotor and
+propulsion forces. It also samples both endpoints and the midpoint of travel using
+the resolved gear actuator on native fixed-wing aircraft. It bypasses gear
+sequencing and ground contact.
+
+MidStrokeGear reports the command reaching the force model. For example,
+the F14B actuator spans 0–2 and the leg rotation reaches its limit at 1,
+so the midpoint produces zero gear drag. The aggregate gear term does
+not evaluate individual XMLParasiteBody entries. Their areas, positions,
+interference factors and deployment curves do not contribute separate
+forces or moments. This affects the authored F14B gear, bays, probe and
+canopy, the P38 canopy and the P51 canopy and cooling body.
+
+The current native fixed-wing model adds 0.025 to the drag coefficient at
+full extension in this speed range. Compact aircraft and helicopters have
+no separate gear drag increment in their normal configurations. Body and
+gear drag act through the center of gravity. The pitch columns measure
+direct moments in body axes, separate from subsequent trim changes.
+This check verifies the implementation without establishing real aircraft
+coefficients. Use tunnel sweeps for the combined effects of flap deployment.
+
+## Airbrakes
+
+Run `build/Release/FlightLab.exe --airbrake-check F15D` with F14B, F15D or F16.
+The test toggles the simulator's airbrake command on a constrained aircraft
+and compares it with an identical run without the command. It checks each
+brake panel for movement, positive combined drag increment and recovery of
+drag and pitch moment after retraction. Both runs use sea level, gear and
+flaps up, 80 and 160 m/s, and 0 and 3 degrees angle of attack. DeltaPitch_Nm
+is body-axis torque, positive nose-down. Panel drag acts at each panel's
+location. This test checks function, not agreement with flight-test data.
+
 ## Taxi and takeoff
 
-Select P51 and **taxi** or **takeoff**. FlightLab starts at rest, gear down, full
+Select P51 or P38 and **taxi** or **takeoff**. FlightLab starts at rest, gear down, full
 fuel, sea level and standard temperature. Both tests use the parked startup profile,
 two seconds of brake settling and a flat, dry, windless runway. The aircraft must
-have a propeller, two main wheels and one tailwheel. The speed box is ignored.
+have a propeller, two main wheels and one nosewheel or tailwheel. The speed box is ignored.
 Set the altitude to the runway elevation in feet. Use the time history metric list
 to inspect wheel loads, bank, roll rate, propeller torque, stick and pedal positions.
 Pin the first run to compare changes. Clear Time history for a parameter sweep.
@@ -114,8 +209,8 @@ Pin the first run to compare changes. Clear Time history for a parameter sweep.
   and taxi braking schedules still run. The test ends on an airframe strike.
 - Valid means a numerical sample was obtained. Success separately flags a taxi
   stop after motion or a climb above 5 m relative to the starting stance after
-  tail rise and liftoff. Check Strike and RunwayOffset_m separately. The runway
-  has no imposed width. TailUp and Liftoff are confirmed after 0.2 s below
+  nose or tail rise and liftoff. Check Strike and RunwayOffset_m separately. The runway
+  has no imposed width. NoseUp or TailUp and Liftoff are confirmed after 0.2 s below
   10 N wheel load. Time -1 indicates an event was never confirmed. OneWheel_s
   is the longest single-main-wheel interval before liftoff. Run_m is distance
   along the centerline at confirmed liftoff. Data are sampled at 20 Hz from a

@@ -1,5 +1,7 @@
 #pragma once
 #include "src/world/roaming.h"
+#include "src/rendering/d3d12/planet_surface.h"
+#include "src/environment/venus.h"
 // Shared by the inspection camera, vehicle scenes and world editor.
 struct OrbitAtlas {
     struct Target {const char *name;float polar,air,gain;};
@@ -69,16 +71,25 @@ struct OrbitAtlas {
     double pan=0,oldPan=0;
     astro_utc_t utc{};
     string clockLabel() const {
+        string label;
+        if(id==1){
+            constexpr const char* views[]={"Natural","Neutral","Radar","Elevation","Thermal","UV","Clear"};
+            label=string("  |  ")+views[venusView]+"   I change view";
+            if(!surface)return label;
+        }
         if(!family(id)&&!((id==0||id==1)&&surface))return "";
         char text[80];
         sprintf_s(text,"  |  %04d-%02d-%02d %02d:%02d UTC%s",utc.year,utc.month,utc.day,utc.hour,utc.minute,
                   phase==0?"":"  light override");
-        return text;
+        return label+text;
     }
     bool surface=false,seekDay=false;
     float east=0,north=0,heading=0,tilt=.13f,lift=0;
     vector<short> heights;
     bool infrared=false;
+    int venusView=0;
+    bool venusSurvey=false;
+    planet::d3d12::RegionStream regionalStream;
     int site=0;
     enum Ride {Foot,Rotor,Wing,Probe} ride=Foot;
     float vx=0,vz=0,vy=0,speed=14,descent=0;
@@ -162,7 +173,7 @@ struct OrbitAtlas {
     }
     float datum=0;
     mutable shared_ptr<roaming::Source> survey;
-    unique_ptr<roaming::Page> page;
+    shared_ptr<roaming::Page> page;
     future<unique_ptr<roaming::Page>> pending;
     roaming::Chart homeChart()const{
         Body b=Body(id+3);
@@ -177,6 +188,15 @@ struct OrbitAtlas {
         if(!surface){
             float altitude=float(max(.035,double(distance)-1)*bodyRadius(Body(id+3)));
             land(g);
+            // A survey-backed globe can descend at the selected coordinate.
+            // Rebase before computing clearance, even at a remote site.
+            if(id==1 && venusSurvey){
+                double lon=longitude/rad,lat=latitude/rad;
+                stream(g,lon,lat);
+                auto at=chart().xy(lon,lat);
+                east=at.first;north=at.second;
+                altitude-=ground(east,north)+1.7f;
+            }
             lift=altitude;tilt=-1.54f;
         }
         if(id==13)ride=Foot;
@@ -191,40 +211,31 @@ struct OrbitAtlas {
     }
     void stream(GPU& g,double lon,double lat,bool overview=false){
         if(!global())return;
+        if(id==1 && venusSurvey)regionalStream.update(g,lon,lat);
         auto origin=homeChart();
-        auto [sx,sz]=origin.xy(lon,lat);
-        float homeDist=max(abs(sx),abs(sz));
         auto [x,z]=chart().xy(lon,lat);
         float distance=max(abs(x),abs(z));
-        if(page&&distance<490)return;
+        // Venus jets can travel hundreds of metres during a full chart
+        // rebuild. Start ahead of the handoff, without moving contact early.
+        planet::StreamPolicy policy{id==1?320.f:490.f};
+        if(page&&distance<policy.prefetch)return;
         if(!survey)survey=make_shared<roaming::Source>(Body(id+3));
         auto build=[&](){
-            auto c=chart();
-            // Reuse the same lattice across adjacent pages. Re-anchor on
-            // long traverses to bound projection distortion near the poles.
-            if(homeDist<7800){
-                c=origin;
-                c.shiftX=round(sx/512)*512;
-                c.shiftZ=round(sz/512)*512;
-            }else if(distance>1300||abs(c.shiftX)>7200||abs(c.shiftZ)>7200)
-                c={lon,lat,origin.r};
-            else{
-                c.shiftX+=round(x/512)*512;
-                c.shiftZ+=round(z/512)*512;
-            }
-            return [source=survey,c,base=datum](){return make_unique<roaming::Page>(*source,c,base);};
+            auto c=policy.next(origin,chart(),lon,lat);
+            return [source=survey,c,base=datum,previous=page](){
+                return make_unique<roaming::Page>(*source,c,base,previous.get());
+            };
         };
         if(!pending.valid())pending=async(launch::async,build());
+        if(page&&distance<policy.commit)return;
         // Editors can keep rendering the 64 m grid while a fine page
         // catches up. Keep synchronous coverage for contact and teleports.
-        const float limit=overview?16000.f:850.f;
-        if(page&&distance<limit&&pending.wait_for(chrono::seconds(0))!=future_status::ready)return;
+        if(page&&distance<policy.limit(overview)&&pending.wait_for(chrono::seconds(0))!=future_status::ready)return;
         auto next=pending.get();
         auto [u,v]=next->chart.xy(lon,lat);
-        if(max(abs(u),abs(v))>480){
-            if(distance<limit && (!overview || max(abs(u),abs(v))>=distance))return;
-            if(distance>=limit)next=build()();
-        }
+        auto decision=policy.assess(distance,max(abs(u),abs(v)),overview);
+        if(decision==planet::StreamPolicy::Decision::Discard)return;
+        if(decision==planet::StreamPolicy::Decision::Rebuild)next=build()();
         auto [plon,plat]=next->chart.ll(0,0);
         auto [dx,dz]=origin.xy(plon,plat);
         // Preserve lattice phase beyond the authored field. Saturating a
@@ -232,6 +243,13 @@ struct OrbitAtlas {
         if(max(abs(dx),abs(dz))>65536){
             next->ox=98304.f+float(next->chart.shiftX);
             next->oz=98304.f+float(next->chart.shiftZ);
+            if(id==1){
+                // Give each remote Venus chart its own material and stone
+                // pattern, preserving phase as the page slides in that chart.
+                auto &c=next->chart;
+                next->ox+=float(round(remainder(c.r*cos(c.lat*rad)*sin(c.lon*rad),49152.)));
+                next->oz+=float(round(remainder(c.r*sin(c.lat*rad),49152.)));
+            }
         }else{
             next->ox=roundf(dx);next->oz=roundf(dz);
         }
@@ -239,7 +257,8 @@ struct OrbitAtlas {
             int size=slot==0?512:1024;
             g.texture(slot,size,size,data.data(),data.size()*sizeof(float),false,1,false,false,1,DXGI_FORMAT_R32_FLOAT);
         };
-        upload(0,next->nearGrid);upload(1,next->farGrid);
+        if(id==1)g.stageTerrain(next->nearGrid,next->farGrid,!page);
+        else{upload(0,next->nearGrid);upload(1,next->farGrid);}
         g.ridgeValid=false;
         page=move(next);
     }
@@ -269,9 +288,7 @@ struct OrbitAtlas {
             }
             return id==13&&site==2&&max(abs(s),abs(t))<1800?max(0.f,globalHeight):globalHeight;
         };
-        float i=floorf(x),j=floorf(z),u=x-i,v=z-j;
-        float a=vertex(i+1,j),b=vertex(i,j+1);
-        return u+v<=1?vertex(i,j)*(1-u-v)+a*u+b*v:vertex(i+1,j+1)*(u+v-1)+a*(1-v)+b*(1-u);
+        return planet::triangle(x,z,vertex);
     }
 
     // The globe follows the observer, independent of the last resident DEM.
@@ -314,6 +331,11 @@ struct OrbitAtlas {
         setup(date);
         f.solar[13]={0,0,0,float(findSite(planet,site)->material)};
         f.solar[14]={east,ground(east,north)-datum+lift+1.7f,north,t};
+        if(id==1){
+            double h=f.backdropOnly?double(f.geo.z):f.solar[14].y+datum;
+            f.solar[11]={float(venusView),float(venus::column(h).density),datum,t};
+            f.solar[10].w=venusSurvey?1.f:0.f;
+        }
         return f;
     }
     void land(GPU &g){
@@ -356,7 +378,7 @@ struct OrbitAtlas {
         if(global())stream(g,homeChart().lon,homeChart().lat);
         east=id==9?-95.f:0.f;north=lift=heading=0;tilt=.13f;
         if(id==13)home();
-        if(id==1)phase=0;
+        if(id==1){phase=0;tilt=-.12f;}
         if(id==0){phase=0;heading=float((site==1?176:site==2?284:15)*rad);tilt=-.07f;}
     }
     float nativeGround(float x,float z,bool bed=false) const {
@@ -487,9 +509,14 @@ struct OrbitAtlas {
         f.sun=pack(source,blocked?-1:0);
     }
     void select(GPU &g,int i){
-        if(id<0||id==0)upload(g,"Rings",25);
+        if(id<0||id==0||id==1)upload(g,"Rings",25);
         if(id!=i)site=0;
         id=(i+int(size(targets)))%int(size(targets));
+        regionalStream={};
+        if(id==1){
+            venusSurvey=planet::d3d12::bindVenus(g,regionalStream);
+            if(venusSurvey)resident=0;
+        }
         if(family(id)){
             if(family(id)==7)loadTracks();
             if(resident!=family(id)){
@@ -518,6 +545,10 @@ struct OrbitAtlas {
             if(descending)descending=false;else beginLanding(g);
         }
         endHeld=end;
+        if(id==1){
+            if(key('I')&&!lastKey)venusView=(venusView+1)%7;
+            lastKey=key('I');
+        }
         if(descending&&(key('E')||key('Q')||key(VK_HOME)))descending=false;
         if(descending){approach(dt);return;}
         if(surface){walk(g,dt,mx,my);return;}
@@ -589,6 +620,10 @@ struct OrbitAtlas {
         f.solar[0]={0,0,1,1/distance};
         f.solar[1]={longitude,latitude,distance,float(id)};
         f.solar[2]={targets[id].polar,targets[id].air,targets[id].gain,phase};
+        if(id==1){
+            f.solar[11]={float(venusView),0,0,t};
+            f.solar[10].w=venusSurvey?1.f:0.f;
+        }
         f.solar[17].w=42;
         f.sun={sinf(phase),0,-cosf(phase),0};
         return f;

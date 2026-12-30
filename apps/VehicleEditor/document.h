@@ -284,6 +284,8 @@ enum Page
 };
 struct Document
 {
+    string livery; // Preview only. Empty follows the per-mesh defaults.
+    vector<pair<string,wstring>> liveries;
     Doc doc;
     fs::path file;
     vector<Item> items;
@@ -373,7 +375,18 @@ struct Document
         }
         fleet::Model next;
         next.native = make_shared<fleet::Rig>();
-        auto assets = fleet::legacy::prepareVehicle(file, e, next, car, true, true);
+        vector<pair<string,wstring>> choices;
+        for(auto &m:e.child("MeshList").children){
+            auto &list=m.child("Liveries");
+            for(auto &entry:list.child("Liveries").children){
+                auto id=entry.attr("Name");
+                if(id.empty() || any_of(choices.begin(),choices.end(),[&](auto &c){return !_stricmp(c.first.c_str(),id.c_str());}))continue;
+                auto desc=entry.child("Description").text;
+                choices.emplace_back(id,wide(desc.empty()?id:desc+"  ("+id+")"));
+            }
+        }
+        string selected=any_of(choices.begin(),choices.end(),[&](auto &c){return c.first==livery;})?livery:"";
+        auto assets = fleet::legacy::prepareVehicle(file, e, next, car, true, true,selected);
         auto &rig = *next.native;
         rig.engines.resize(e.child("Motors").child("Motors").children.size());
         for (auto &f : e.child("Aerodynamics").child("Airfoils").children)
@@ -411,6 +424,8 @@ struct Document
         controlError = diagnostic;
         vehicle = make_unique<Vehicle>(next.spec);
         model = move(next);
+        liveries=move(choices);
+        livery=move(selected);
         items = move(result);
     }
     void open(fs::path path)

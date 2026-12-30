@@ -1,7 +1,62 @@
 namespace live
 {
 telemetry::Channel channel;
-telemetry::Snapshot frame{};
+int follow = -1;
+recording::Panel tape;
+unique_ptr<pilot::Scene> playback;
+size_t lastSample=0;
+struct TrailPoint {double time,lon,lat,alt;};
+vector<deque<TrailPoint>> trails;
+double trailTime=-1;
+void updateTrails(){
+    auto &f=tape.frame;
+    if(abs(f.time-trailTime)>1 || trails.size()!=f.units.size()){
+        trails.clear();trails.resize(f.units.size());
+    }
+    if(abs(f.time-trailTime)<.1)return;
+    trailTime=f.time;
+    // Cap both the total point count and the history per participant.
+    size_t cap=min<size_t>(300,60000/max<size_t>(1,f.units.size()));
+    for(size_t i=0;i<f.units.size();i++){
+        auto &q=trails[i];auto &x=f.units[i];
+        while(!q.empty() && q.back().time>=f.time)q.pop_back();
+        q.push_back({f.time,x.lon,x.lat,x.alt});
+        while(q.size()>cap || (!q.empty() && f.time-q.front().time>30))q.pop_front();
+    }
+}
+void drawPlayback(){
+    if(!playback || !tape.active() || playback->units.empty() || playback->units.front().sim->origin.planet!=v.c.planet){
+        gpu->beginObjects();gpu->lights.clear();return;
+    }
+    try{
+        if(lastSample!=tape.current){tape.frame.apply(*playback);lastSample=tape.current;}
+        auto c=v.c;
+        playback->walker=c;playback->hours=c.hour;
+        playback->draw(c,*gpu,*world,false);
+    }catch(const exception &e){
+        playback.reset();MessageBoxA(nullptr,e.what(),"Recording - markers only",MB_ICONWARNING);
+    }
+}
+struct MarkerFrame {
+    DWORD pid=0;
+    ULONGLONG timestamp=0,sequence=0;
+    unsigned count=0,total=0;
+    int player=-1;
+    double hour=0;
+    vector<telemetry::Vehicle> vehicles;
+} frame;
+Clock::time_point lastTick;
+void toggleTape(HWND h){
+    frame={};playback.reset();follow=-1;trails.clear();trailTime=-1;
+    if(tape.window){tape.finish();return;}
+    try{
+        if(!tape.choose(h,false))return;
+        try{playback=tape.frame.display();lastSample=0;}
+        catch(const exception &e){MessageBoxA(h,e.what(),"Recording - markers only",MB_ICONWARNING);}
+        lastTick=Clock::now();
+    }
+    catch(const exception &e){tape.finish();MessageBoxA(h,e.what(),"Recording",MB_ICONWARNING);}
+}
 HMENU menu;
 struct DraftMarker
 {
@@ -17,7 +72,7 @@ void (*layoutOverlay)(HDC,int,int)=nullptr;
 map<int,RECT> draftLabels;
 int draftHit(POINT click, int width, int height);
 HWND overlay;
-int follow = -1;
+
 bool labels = true;
 bool markers = true, clockSync = false;
 ULONGLONG paintTime = 0;
@@ -29,7 +84,7 @@ string status()
 {
     if (!connected())
         return "Offline";
-    string s = "Live  " + to_string(frame.count);
+    string s = (tape.active()?"Playback  ":"Live  ") + to_string(frame.count);
     if (frame.total > frame.count)
         s += " of " + to_string(frame.total);
     s += " vehicles";
@@ -42,6 +97,7 @@ void populate()
     while (GetMenuItemCount(menu) > 0)
         DeleteMenu(menu, 0, MF_BYPOSITION);
     AppendMenu(menu, MF_GRAYED, 0, status().c_str());
+    AppendMenu(menu, MF_STRING, 390, tape.active()?"Close recording":"Open recording...");
     AppendMenu(menu, MF_STRING | (markers ? MF_CHECKED : 0), 30, "Show markers");
     AppendMenu(menu, MF_STRING | (clockSync ? MF_CHECKED : 0), 31, "Use simulator UTC");
     AppendMenu(menu, follow < 0 ? MF_GRAYED : MF_STRING, 32, "Stop following");
@@ -87,7 +143,29 @@ void select(int index)
 void update()
 {
     DWORD prev = frame.pid;
-    channel.read(frame);
+    if(tape.stop){tape.finish();playback.reset();frame={};follow=-1;}
+    if(tape.active())try{
+        auto now=Clock::now();
+        tape.update(chrono::duration<double>(now-lastTick).count());lastTick=now;
+        updateTrails();
+        auto &f=tape.frame;
+        frame.timestamp=GetTickCount64();frame.pid=0;frame.hour=f.hour;frame.player=f.player;
+        frame.count=frame.total=unsigned(f.units.size());frame.vehicles.resize(frame.count);
+        for(unsigned i=0;i<frame.count;++i){
+            auto &x=f.units[i];auto &u=frame.vehicles[i];
+            strncpy_s(u.id,x.id.c_str(),_TRUNCATE);strncpy_s(u.type,x.type.c_str(),_TRUNCATE);
+            u.body=x.body;u.lon=x.lon;u.lat=x.lat;u.alt=x.alt;u.heading=x.heading;u.speed=x.speed;
+        }
+    }catch(const exception &e){
+        tape.finish();playback.reset();frame={};MessageBoxA(nullptr,e.what(),"Recording",MB_ICONWARNING);
+    }else{
+        telemetry::Snapshot snap{};
+        if(channel.read(snap)){
+            frame.pid=snap.pid;frame.timestamp=snap.timestamp;frame.sequence=snap.sequence;
+            frame.hour=snap.hour;frame.player=snap.player;frame.count=snap.count;frame.total=snap.total;
+            frame.vehicles.assign(snap.vehicles,snap.vehicles+snap.count);
+        }
+    }
     if (!connected() || frame.pid != prev || unsigned(follow) >= frame.count)
         follow = -1;
     if (clockSync && connected() && abs(frame.hour) < 1e8)
@@ -194,6 +272,102 @@ void handles(HDC dc, POINT p, const DraftMarker &m)
     SelectObject(dc, old);
     DeleteObject(pen);
 }
+// Surface destinations are map pins. The saved camera can be kilometres
+// above the ground and coincides with the eye immediately after a jump.
+map<int,RECT> venusLabels;
+int venusHit(POINT mouse)
+{
+    if(showEntries && v.c.planet==Body::Venus)
+        for(auto &[index,box]:venusLabels)
+            if(PtInRect(&box,mouse))return index;
+    return -1;
+}
+void drawVenusEntries(HDC dc,int width,int height,vector<RECT> &used)
+{
+    venusLabels.clear();
+    if(!showEntries || !world || v.c.planet!=Body::Venus || width<100 || height<32)return;
+    struct Pin { int index; POINT point; bool below; string text; };
+    vector<Pin> pins;
+    for(int i=0;i<int(places.size());++i){
+        auto &p=places[i];
+        if(p.body!=Body::Venus || orbitEntry(p))continue;
+        telemetry::Vehicle marker{};
+        marker.body=int(p.body);
+        marker.lon=p.lon;marker.lat=p.lat;
+        marker.alt=world->ground(p.lon,p.lat);
+        POINT point;
+        bool below=!project(marker,width,height,point);
+        if(below){
+            if(i!=v.c.homeIndex || abs(p.lon-v.c.lon)>1e-7 || abs(p.lat-v.c.lat)>1e-7)continue;
+            point={width/2,height-9};
+        }
+        pins.push_back({i,point,below});
+    }
+    // Reserve space for the three close summit labels before nearby sites.
+    stable_sort(pins.begin(),pins.end(),[](const Pin &a,const Pin &b){
+        return isMaxwellPeak(places[a.index]) && !isMaxwellPeak(places[b.index]);
+    });
+    int state=SaveDC(dc);
+    SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
+    SelectObject(dc,GetStockObject(DC_PEN));
+    SelectObject(dc,GetStockObject(DC_BRUSH));
+    SetBkMode(dc,OPAQUE);
+    SetBkColor(dc,RGB(15,30,46));
+    for(auto &pin:pins){
+        auto &entry=places[pin.index];
+        POINT p=pin.point;
+        string name=entry.name;
+        if(name.starts_with("Venus - "))name.erase(0,8);
+        string text=pin.below?" Below camera / "+name+" ":" "+name+" ";
+        if(!pin.below && (v.map?v.span:v.c.alt)<300000)
+            text+=" HDG "+to_string(int(round(entry.heading)))+" ";
+        pin.text=text;
+        SIZE sz;
+        GetTextExtentPoint32A(dc,text.c_str(),int(text.size()),&sz);
+        int w=min(width-6,int(sz.cx)),h=sz.cy;
+        RECT label{};
+        bool placed=false;
+        for(int step=0;step<=height/(h+4)+1 && !placed;++step){
+            for(int side:{1,-1}){
+                int x=clamp(int(p.x)+(side>0?16:-16-w),3,width-3-w);
+                for(int dir:{1,-1}){
+                    int y=clamp(int(p.y)-h/2+dir*step*(h+4),3,height-3-h);
+                    RECT padded{x-2,y-2,x+w+2,y+h+2};
+                    if(any_of(used.begin(),used.end(),[&](const RECT &other){
+                        RECT hit;return IntersectRect(&hit,&padded,&other)!=0;
+                    }))continue;
+                    label={x,y,x+w,y+h};placed=true;break;
+                }
+                if(placed)break;
+            }
+        }
+        if(!placed)continue;
+        used.push_back(label);
+        venusLabels[pin.index]=label;
+        COLORREF color=isMaxwellPeak(entry)?RGB(255,215,99):RGB(255,159,222);
+        SetDCPenColor(dc,color);
+        SetDCBrushColor(dc,RGB(15,30,46));
+        MoveToEx(dc,p.x,p.y,nullptr);
+        LineTo(dc,clamp(p.x,label.left,label.right),label.top+h/2);
+        if(!pin.below){
+            double angle=entry.heading*rad-v.c.yaw;
+            MoveToEx(dc,p.x,p.y,nullptr);
+            LineTo(dc,p.x+int(12*sin(angle)),p.y-int(12*cos(angle)));
+            Ellipse(dc,p.x-4,p.y-4,p.x+5,p.y+5);
+        }
+    }
+    // Paint labels last so leaders never cross the text.
+    for(auto &pin:pins){
+        auto it=venusLabels.find(pin.index);
+        if(it==venusLabels.end())continue;
+        auto &entry=places[pin.index];
+        SetTextColor(dc,isMaxwellPeak(entry)?RGB(255,215,99):RGB(255,159,222));
+        auto &text=pin.text;
+        ExtTextOutA(dc,it->second.left,it->second.top,ETO_CLIPPED|ETO_OPAQUE,&it->second,
+                    text.c_str(),UINT(text.size()),nullptr);
+    }
+    RestoreDC(dc,state);
+}
 constexpr COLORREF keyColor = RGB(255, 0, 255);
 LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -225,7 +399,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         telemetry::Vehicle marker{};
         if (entry)
         {
-            if (entry->body != v.c.planet) continue;
+            if (entry->body != v.c.planet || (entry->body==Body::Venus && !orbitEntry(*entry))) continue;
             marker.body = int(entry->body);
             marker.lon = entry->lon;
             marker.lat = entry->lat;
@@ -239,6 +413,21 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         bool selected = editing && draft[i - liveCount].selected;
         COLORREF color = entry ? RGB(255,159,222) : editing ? (selected ? RGB(255, 255, 255) : RGB(108, 246, 155))
                                  : (int(i) == frame.player ? RGB(255, 205, 70) : RGB(92, 236, 255));
+        if(tape.active() && i<liveCount && i<trails.size()){
+            auto pen=CreatePen(PS_SOLID,1,color);
+            auto oldPen=SelectObject(dc,pen);
+            bool linked=false;
+            for(auto &sample:trails[i]){
+                auto pos=u;pos.lon=sample.lon;pos.lat=sample.lat;pos.alt=sample.alt;
+                POINT t;
+                if(!project(pos,rc.right,rc.bottom,t)){linked=false;continue;}
+                if(linked)LineTo(dc,t.x,t.y);
+                else MoveToEx(dc,t.x,t.y,nullptr);
+                linked=true;
+            }
+            if(linked)LineTo(dc,p.x,p.y);
+            SelectObject(dc,oldPen);DeleteObject(pen);
+        }
         SetTextColor(dc, color);
         char text[256];
         if (entry)
@@ -310,6 +499,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             if (project(m.u, rc.right, rc.bottom, p))
                 handles(dc, p, m);
         }
+    drawVenusEntries(dc,rc.right,rc.bottom,used);
     BitBlt(screen, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
     DeleteObject(image);

@@ -1,4 +1,6 @@
 #include "src/vehicles/pcfs.h"
+#include "src/simulation/aerodynamics/air_data.h"
+#include "src/vehicles/instruments/combined_asi.h"
 namespace fleet
 {
 void Rig::power(Vehicle &v, const Environment &env, double dt)
@@ -51,7 +53,21 @@ void Rig::power(Vehicle &v, const Environment &env, double dt)
                minDensity = e.configured ? e.minDensity : this->minDensity;
         double lapse = e.configured ? e.lapse : this->lapse;
         bool ramDrag = e.configured ? e.ramDrag : this->ramDrag;
-        e.spool += (e.throttle - e.spool) * (1 - exp(-dt / (e.throttle > e.spool ? e.up : e.down)));
+        // The optional starter turns the core before light-off. Throttle
+        // authority returns at idle, with the standard spool lag.
+        double startFraction=1;
+        if(e.jetStartKey && !e.enabled){
+            e.spool=0;
+            if(e.startSeconds>=0){
+                if(ft>ceiling || density<minDensity || (e.metered && e.pounds<=0))
+                    e.startSeconds=-1;
+                else if((e.startSeconds+=dt)>=e.startDuration){
+                    e.startSeconds=-1;
+                    e.enabled=true;
+                }
+            }
+            startFraction=clamp(e.startSeconds/e.startDuration,0.,1.);
+        }else e.spool += (e.throttle - e.spool) * (1 - exp(-dt / (e.throttle > e.spool ? e.up : e.down)));
         double rpmFraction = lerp(e.idle / e.maxRPM, 1., min(1., e.spool / e.mil));
         // Low-RPM response sampled from JetEngine's normalized speed curve.
         static const double forceCurve[] = {0, .001, .001, .002, .002, .01, .03, .10, .20, .40, .70, 1, 1};
@@ -63,8 +79,16 @@ void Rig::power(Vehicle &v, const Environment &env, double dt)
         dry = max(dry, e.idleForce);
         double ab = rpmFraction > e.mil ? max(0., (e.throttle - e.mil) / (1 - e.mil)) : 0;
         bool running = e.enabled && ft <= ceiling && density >= minDensity && (!e.metered || e.pounds > 0);
-        e.burner = running && e.extra > 0 ? ab : 0;
-        e.rpm = running ? e.maxRPM * rpmFraction : 0;
+        double light=clamp((startFraction-.22)/.78,0.,1.);
+        if(e.startSeconds>=0)running=light>0;
+        e.burner = running && e.extra > 0 && e.startSeconds<0 ? ab : 0;
+        if(e.egtLag>0){
+            double target=running ? lerp(e.egtIdle,e.egtMil,clamp(e.spool/e.mil,0.,1.))
+                                  + e.burner*(e.egtAb-e.egtMil) : max(0.,a.temperature-273.15);
+            if(e.indicatedEgt<0)e.indicatedEgt=target;
+            else if(dt>0)e.indicatedEgt+= (target-e.indicatedEgt)*(-expm1(-dt/max(.2,e.egtLag)));
+        }
+        e.rpm = e.startSeconds>=0 ? e.idle*startFraction : running ? e.maxRPM*rpmFraction : 0;
         // Interpolate installed thrust and fuel flow between dry and wet
         // ratings. Switching the entire engine to the wet lapse at ignition
         // otherwise leaves a gap in attainable steady thrust at altitude.
@@ -72,10 +96,11 @@ void Rig::power(Vehicle &v, const Environment &env, double dt)
         double dryFactor=running ? clamp(ram*pow(density,lapse),0.,1.) : 0.;
         double wetFactor=e.burner>0 ? clamp(ram*lookup(altitude,ft),0.,1.) : dryFactor;
         double core=dry*e.dry*lerp(dryFactor,wetFactor,e.burner);
+        core*=light*light;
         double augment=e.burner*e.extra*wetFactor;
         double flow=(core*e.rate+augment*e.abRate)/3600;
         if (running && e.idlePph > 0)
-            flow = max(flow, e.idlePph / 3600);
+            flow = max(flow, light*e.idlePph / 3600);
         e.flow = !e.metered ? 0. : dt > 0 ? min(flow, e.pounds / dt) : flow;
         e.pounds = max(0., e.pounds - e.flow * dt);
         e.force = 4.448221615 * (core + augment);
@@ -217,6 +242,23 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
         servo(c.servo.y,input.pitch,c.trim.y+pitch);
         servo(c.servo.z,input.yaw,c.trim.z+input.yaw+authority*(-.55*w.z+.4*atan2(local.y,max(1.,local.x))));
     }
+    const double groundKnots = hypot(b.velocity.x, b.velocity.y) * 3600 / 1852;
+    auto ramp = [](double t) {
+        t = clamp(t, 0., 1.);
+        return t*t*(3-2*t);
+    };
+    double leftBrake = input.leftToe, rightBrake = input.rightToe;
+    if (v.spec.wings && !car.active() && heli.hubs.empty())
+    {
+        // Preserve total pedal demand while suppressing small rollout imbalances.
+        double difference = leftBrake - rightBrake;
+        double assist = ramp((groundKnots-10)/70) * (1-ramp((abs(difference)-.10)/.25));
+        leftBrake -= .5*difference*assist;
+        rightBrake += .5*difference*assist;
+    }
+    double asiDegrees=0;
+    if(combinedAirspeed)
+        asiDegrees=gauges::needle(dyn::airdata::indicated(speed,env.atmosphere()));
     auto read = [&](const Group &g) -> double {
         if(flcs.active){
             if(g.name=="Ailerons")return flcs.servo.x;
@@ -232,29 +274,56 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
         if (s == "EngineTemp")
         {
             auto &e = engines.at(i);
+            if(e.egtLag>0)return max(0.,e.indicatedEgt);
             return e.spool < e.mil ? lerp(e.egtIdle, e.egtMil, e.spool / e.mil)
                                    : lerp(e.egtMil, e.egtAb, (e.spool - e.mil) / (1 - e.mil));
         }
         if (s == "TwoAxisInputController")
             return i % 2 ? input.pitch : input.roll;
+        if (s == "AirspeedIndicatorController" && g.pairedDial)
+            return i ? gauges::machDisk(asiDegrees,machNow) : asiDegrees;
         if (s == "AirspeedIndicatorController")
             return i ? machNow : speed * 3600 / 1852;
         if (s == "RotorTurn")
             return heli.hubs.at(i).turn;
-        if (s == "ManifoldPressure")
-            return lerp(heli.idlePressure, heli.ratedPressure, heli.throttle);
+        if (s == "ManifoldPressure"){
+            if(!heli.beltClutch)
+                return lerp(heli.idlePressure, heli.ratedPressure, heli.throttle);
+            // Naturally aspirated intake. At rest the manifold equalizes
+            // with local static pressure. Cranking establishes suction.
+            double ambient=env.atmosphere().pressure/3386.389;
+            double pumping=clamp(heli.engineSpeed()/heli.cutout,0.,1.);
+            double demand=heli.running?heli.throttle:0.;
+            double manifold=lerp(heli.idlePressure,heli.ratedPressure,demand);
+            return lerp(ambient,min(manifold,ambient),pumping);
+        }
         if (s == "EngineRPMController")
             return engines.at(i).rpm;
         if (s == "ManifoldPressureIndicatorController")
             return engines.at(i).prop.mp;
         if (s == "Throttle2")
             return hasProps ? propCommand : heli.command;
+        if(s=="PropThrottle" || s=="PropGovernorLever" || s=="PropMixture" || s=="PropPitchMeterController"){
+            auto &p=engines.at(i).prop;
+            if(s=="PropThrottle")return p.powerAxis<0?input.throttle:p.powerAxis;
+            if(s=="PropGovernorLever")return p.governorAxis<0?propCommand:p.governorAxis;
+            if(s=="PropMixture")return p.mixture;
+            return p.disks.empty()?0.:p.disks.front().pitch;
+        }
+        if (s == "BodyTurnRate")
+            return -b.attitude.inverse().rotate(b.omega(b.attitude,b.L)).z/rad;
+        if (s == "SideslipAngle")
+            return atan2(-local.y,max(1.,hypot(local.x,local.z)))/rad;
         if (s == "BankAngle")
             return atan2(left.z, up.z) / rad;
         if (s == "PitchAngle")
             return asin(clamp(f.z, -1., 1.)) / rad;
         if (s == "DirectionGyro")
             return fmod(atan2(f.x, f.y) / rad + 360, 360);
+        // Percent tachometers share the governed reference, even while
+        // the crank and rotor turn independently during belt take-up.
+        if (s=="EngineSpeed" && g.units=="Percent" && heli.beltClutch && i==int(rotorMotor))
+            return heli.engineSpeed()/heli.target;
         if (s == "ShaftRotationVelocity")
             return heli.rpm / heli.target;
         if (s == "WheelRPM")
@@ -277,6 +346,15 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
             return input.roll;
         if (s == "Elevator")
             return input.pitch;
+        if (s == "TaxiSteering")
+        {
+            // Linear taxi response, taper to fine directional control on rollout.
+            // Retain full lock through walking speed and blend back to the
+            // original high-speed limit between 35 and 75 knots.
+            double scale = 18 - 6*ramp((groundKnots-35)/40);
+            double ratio = max(0., groundKnots-5) / scale;
+            return -input.yaw / (1 + ratio*ratio);
+        }
         if (s == "Rudder")
             return -input.yaw; // Legacy rudder is positive for right pedal.
         if (s == "Throttle")
@@ -284,9 +362,9 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
         if (s == "ParkingBrake")
             return parking ? 1. : 0.;
         if (s == "LeftToe")
-            return max(input.leftToe, input.brake);
+            return max(leftBrake, input.brake);
         if (s == "RightToe")
-            return max(input.rightToe, input.brake);
+            return max(rightBrake, input.brake);
         if (s == "Actuator")
             return actuators.at(i).value;
         if (s == "AttdGyroController")
@@ -294,7 +372,10 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
         if (s == "AltimeterController" || s == "AltitudeMSL")
             return env.altitude / .3048;
         if (s == "VerticalSpeedIndicatorController" || s == "VerticalVelocity")
-            return b.velocity.z * 60 / .3048;
+        {
+            double fpm=b.velocity.z * 60 / .3048;
+            return g.vsiLimit>0?clamp(fpm,-g.vsiLimit,g.vsiLimit):fpm;
+        }
         if (s == "AccelerometerController" || s == "Acceleration")
             return gLoad;
         if (s == "DirectionGyroController")
@@ -321,8 +402,27 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
             return engines.at(i).rpm / engines.at(i).maxRPM;
         if (s == "FuelFlow")
             return engines.at(i).flow * 3600;
-        if (s == "WingAOA")
+        if (s == "WingAOA"){
+            // Jet panel probes sample the same swept arm and sectional flow
+            // as the force solver, before any control deflection.
+            if(hasJets && !hasProps && i>=0 && i<int(v.spec.panels.size())){
+                auto &p=v.spec.panels[i];
+                if(p.area>0){
+                    V arm=p.arm;
+                    if(p.pivot>0){
+                        double angle=p.baseSweep+v.sweepDegrees*rad;
+                        double length=(abs(arm.y)-p.pivot)/cos(p.baseSweep);
+                        arm.x-=length*(sin(angle)-sin(p.baseSweep));
+                        arm.y=copysign(p.pivot+length*cos(angle),arm.y);
+                    }
+                    V rate=b.attitude.inverse().rotate(b.omega(b.attitude,b.L));
+                    V flow=local+rate.cross(arm);
+                    flow=flow-p.span*flow.dot(p.span);
+                    return (atan2(-flow.dot(p.normal),max(.1,flow.x))+p.incidence)/rad;
+                }
+            }
             return atan2(-local.z, max(.1, local.x)) / rad;
+        }
         if (s == "Time" || s == "ClockController")
             return fmod(fmod(origin.hour / 24 + time / 86400, 1.) + 1, 1.);
         return 0;
@@ -471,6 +571,10 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
         }
         v.spec.contacts.at(c.index).mount=p;
     }
+    // Center the fork during the initial gear dwell while the leg is still down.
+    if (centerSteeringOnRetract)
+        if (auto a = findAct(gearName); a && a->open != a->shut)
+            steering *= clamp(1. - 8. * (a->value - a->shut) / (a->open - a->shut), 0., 1.);
     input.steer = steering / .5;
     if (car.active())
     {
@@ -542,7 +646,7 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
         }
         if (dt > 0)
             heli.tick(v, env, radarFeet * .3048, dt);
-        engines[rotorMotor].rpm = heli.rpm;
+        engines[rotorMotor].rpm = heli.engineSpeed();
         for(size_t i=0;i<heli.shafts.size();++i){
             auto &e=engines.at(i);
             auto &shaft=heli.shafts[i];

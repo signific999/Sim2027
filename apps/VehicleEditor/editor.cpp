@@ -213,6 +213,7 @@ struct Editor
     }
     void refresh()
     {
+        syncLiveries();
         auto a = current();
         if (a)
             category = a->type;
@@ -348,6 +349,7 @@ struct Editor
     {
         Document next;
         next.file = d.file;
+        next.livery = d.livery;
         next.doc = parse(s.xml);
         next.rebuild();
         d = move(next);
@@ -618,6 +620,24 @@ struct Editor
     }
     void command(int id, int event)
     {
+        if(id>=paintBase && id<=paintBase+40000){
+            int index=id-paintBase-1;
+            if(!d.doc || index>=int(d.liveries.size()))return;
+            string choice=index<0?"":d.liveries[index].first;
+            if(choice==d.livery)return;
+            if(tool)finish(false);
+            if(pending)command(Apply,0);
+            Document next;
+            next.file=d.file;
+            next.doc=d.doc;
+            next.livery=choice;
+            next.rebuild();
+            d=move(next);
+            failed=false;
+            refresh();
+            status(L"Livery preview only. Vehicle default unchanged.");
+            return;
+        }
         if(id==ExitApp){SendMessage(w,WM_CLOSE,0,0);return;}
         if(id==CloseFile){
             if(tool)finish(false);
@@ -1133,6 +1153,7 @@ int run(HINSTANCE instance)
         root = fs::current_path();
     int argc;
     auto args = CommandLineToArgvW(GetCommandLineW(), &argc);
+    const bool paintTest=argc>1 && wstring(args[1])==L"--p38-paint-test";
     const bool apachePreview = argc > 1 && wstring(args[1]) == L"--ah64-preview-test";
     if (apachePreview || (argc > 1 && wstring(args[1]) == L"--preview-test"))
     {
@@ -1167,7 +1188,7 @@ int run(HINSTANCE instance)
         return selfTest();
     }
     fs::path path;
-    if (argc > 1)
+    if (!paintTest && argc > 1)
         path = fs::absolute(args[1]);
     LocalFree(args);
     fs::current_path(root);
@@ -1187,6 +1208,45 @@ int run(HINSTANCE instance)
                            CW_USEDEFAULT, min(1580L,work.right-work.left), min(930L,work.bottom-work.top), nullptr, nullptr, instance, editor.get());
     if (!w)
         throw runtime_error("Cannot create editor window");
+    if(paintTest){
+        ofstream log("build/editor-paint.log");
+        try{
+            editor->open(fs::absolute("vehicles/P38/P-38.veh"));
+            auto &doc=editor->d;
+            auto &view=editor->view;
+            auto xml=doc.xml();
+            auto menu=editor->paintMenu;
+            if(GetMenuItemCount(menu)!=19)throw runtime_error("Livery menu count");
+            view.yaw=view.elevation=0;
+            view.center={3,0,0};
+            view.distance=2.25;
+            vector<unsigned char> initial;
+            for(string id:{"","yippee","USAAFBF",""}){
+                int pos=0;
+                if(!id.empty()){
+                    for(auto &choice:doc.liveries){++pos;if(choice.first==id)break;}
+                }
+                editor->command(GetMenuItemID(menu,pos),0);
+                log<<id<<" "<<doc.model.native->folder<<endl;
+                if(doc.xml()!=xml || doc.livery!=id || editor->dirty ||
+                   !(GetMenuState(menu,pos,MF_BYPOSITION)&MF_CHECKED))
+                    throw runtime_error("Preview selection");
+                view.render(doc,960,540);
+                auto &pixels=view.pixels;
+                if(initial.empty())initial=pixels;
+                if(id!="yippee" && initial!=pixels)throw runtime_error("Default preview changed");
+                for(int x:{460,500}){
+                    int p=4*(320*960+x);
+                    int blue=int(pixels.at(p))-pixels.at(p+2);
+                    if(id=="yippee"?blue>-50:blue<15)throw runtime_error("Nose paint mismatch");
+                }
+                ofstream("build/editor-paint-"+id+".bgra",ios::binary).write(
+                    reinterpret_cast<const char*>(pixels.data()),pixels.size());
+            }
+            DestroyWindow(w);
+            return 0;
+        }catch(...){wofstream("build/editor-paint-error.log")<<message();return 1;}
+    }
     if(!restoreWindow(w))ShowWindow(w, SW_SHOW);
     if (!path.empty())
         try

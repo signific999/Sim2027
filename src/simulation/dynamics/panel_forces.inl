@@ -25,6 +25,7 @@ static void panelForces(Vehicle &v, const Controls &u, V velocity, V rate, doubl
         induced*=1-fade/(1+256*h*h);
     }
     constexpr double rad=pi/180;
+    double deficit=0,weight=0;
     for (auto &p:v.spec.panels)
     {
         if (!p.area) continue;
@@ -101,6 +102,12 @@ static void panelForces(Vehicle &v, const Controls &u, V velocity, V rate, doubl
             double slat=clamp(u.flaps+p.slatOffset,0.,1.);
             angle-=p.slatShift*slat*clamp(angle/(14+p.slatShift*slat),0.,1.);
             auto point=lookup(*p.polar,p.mirror?-angle:angle);
+            if(p.attachedSlope>0){
+                double expected=p.attachedOffset+p.attachedSlope*point.alpha;
+                if(std::abs(expected)>.25)
+                    deficit+=qs*clamp(1-point.cl/expected,0.,1.);
+                weight+=qs;
+            }
             if (p.mirror) { point.cl=-point.cl; point.cm=-point.cm; }
             double increment=p.flapGain*sin(p.trimScale*rad*flap);
             cl=(point.cl*a.liftScale+increment+p.slatLift*slat)*sweepFactor;
@@ -119,4 +126,5 @@ static void panelForces(Vehicle &v, const Controls &u, V velocity, V rate, doubl
         body.apply(q.rotate(force),q.rotate(arm));
         body.torque=body.torque-q.rotate(p.span)*(cm*qs*p.chord);
     }
+    v.liftDeficit=weight>0?deficit/weight:0;
 }

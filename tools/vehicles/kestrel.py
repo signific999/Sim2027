@@ -156,6 +156,8 @@ bpy.context.preferences.filepaths.save_version=0
 bpy.ops.wm.save_as_mainfile(filepath=str(out/'Kestrel.blend'))
 root=ET.parse('vehicles/ArmoredCar/ArmoredCarEV.veh').getroot()
 root.attrib.update(Name='Kestrel 6x6 Expedition Rover',Pressurized='false')
+root.attrib.update(ExpeditionMast='true',SuspensionReferenceGravity='1.352',
+                   SuspensionScale='0.64',TitanPowerScale='1.25',TitanSlipAllowance='0.65')
 mesh=root.find('MeshList')[0]
 mesh.attrib.update(Filename='Kestrel.fbx',MeshScale='1')
 ET.SubElement(mesh,'CoordinateSystem',ScaleMode='Meters')

@@ -549,7 +549,7 @@ void open(E root)
                 v.c.lon=sim.origin.lon;
                 v.c.lat=sim.origin.lat;
                 v.c.alt=sim.origin.alt;
-                double distance=sim.type=="Truman"?370:52;
+                double distance=sim.isDeck()?370:52;
                 v.c.translate(0,-distance);
                 v.c.alt+=distance*.65;
                 v.c.pitch=-atan(.65);

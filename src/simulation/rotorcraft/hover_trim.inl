@@ -18,6 +18,10 @@ double trimHelicopter(Vehicle &v, const Camera &origin, const Environment &env, 
             radarFeet=agl;
         }
         heli.running = false;
+        if(heli.beltClutch){
+            heli.engaged=heli.locked=false;
+            heli.crank=heli.tension=0;
+        }
         heli.throttle = heli.rpm = v.rpm = 0;
         evaluate(Controls{}, v, origin, env, 0);
         return 0;

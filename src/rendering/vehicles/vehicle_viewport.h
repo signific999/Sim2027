@@ -34,10 +34,11 @@ struct VehicleViewport
         if (!gpu.dev)
         {
             gpu.init();
-            gpu.format = DXGI_FORMAT_B8G8R8A8_UNORM;
             gpu.density.fill(0);
             gpu.studio = true;
             gpu.pipeline();
+            // pipeline() selects RGBA. GDI consumes BGRA pixels.
+            gpu.selectOutput(DXGI_FORMAT_B8G8R8A8_UNORM, false);
         }
         if (width != w || height != h || !target)
         {

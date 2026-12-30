@@ -21,17 +21,25 @@ float3 cloudOrigin(){
  return cloudFixed(float3(-wind.x,6371000+geo.z,-wind.y));
 }
 // Group cells into broad banks in the same advected coordinates as the lobes.
-float cloudBank(float3 q,float cover){
- return (.23*(cloudNoise(q/31000)-.5)+.13*(cloudNoise(q/11200)-.5)+.21*(cloudNoise(q/94000)-.5))*saturate(4*cover*(1-cover));
+float cloudRelief(float3 q){
+ return .23*(cloudNoise(q/31000)-.5)+.13*(cloudNoise(q/11200)-.5)+.21*(cloudNoise(q/94000)-.5);
 }
-float cloudShape(float3 q,float cover,out float meanField){
- float bank=cloudBank(q,cover);
+float cloudBank(float3 q,float cover){
+ return cloudRelief(q)*saturate(4*cover*(1-cover));
+}
+float cloudCells(float3 q,float cover,float bank,out float meanField){
  meanField=bank+.5-.77+.56*cover+.22*smoothstep(.90,1,cover);
  return bank+.54*cloudNoise(q/3600)+.30*cloudNoise(q/1320)+.16*cloudNoise(q/510)-.77+.56*cover+.22*smoothstep(.90,1,cover);
 }
+float cloudShape(float3 q,float cover,out float meanField){
+ return cloudCells(q,cover,cloudBank(q,cover),meanField);
+}
 float cloudShape(float3 q,float cover){
  float unused;
- return cloudShape(q,cover,unused);
+ // At full cover the bank weight is zero on every Sun probe.
+ float bank=0;
+ [branch]if(cover<1)bank=cloudBank(q,cover);
+ return cloudCells(q,cover,bank,unused);
 }
 float fieldCoverage(float3 p);
 float3 regionalProperties(float3 p);
@@ -123,7 +131,6 @@ float2 cloudRange(float3 ray,float2 heights){
  else if(d.x>0 && b<0)end=-b-root.x;
  return float2(start,max(0,end-start));
 }
-static const uint airBase=237+3*4096+33+37+1+4096+512*320/4;
 float4 cloudAir(float4 source,float3 ray,float distanceM);
 float4 backgroundAir(float2 pixel);
 #include "weather.hlsli"
@@ -218,6 +225,8 @@ float4 psCloud(SkyV i):SV_Target{
     if(outer>0)spanCloud.y=-b+sqrt(outer)-spanCloud.x;
  }
  float distant=lighting[cloudIndex+4].w*smoothstep(350000.,950000.,geo.z);
+ bool earthLight=orbitMode()==1 && patch.z==1;
+ float orbital=orbitWeight();
  float mip=clamp(log2(max(1.,spanCloud.x/max(side,256.)/6000.)),0.,6.);
  bool extra=lighting[cloudIndex+2].w>0 && lighting[cloudIndex+3].w>0;
  if(spanCloud.y<=0 && !extra)return 0;
@@ -227,7 +236,7 @@ float4 psCloud(SkyV i):SV_Target{
  float thickness=layer.y-layer.x;
  float mu=saturate(dot(ray,sun.xyz));
  float phase=.18*pow(mu,8)+1.2*pow(mu,64);
- float remain=1, distanceMoment=0;
+ float remain=1, distanceMoment=0, heightMoment=0;
  float3 rgb=0;
  // March along planes in the same Earth-fixed, wind-advected frame as
  // the density. The eye determines the visible interval, not the sample phase.
@@ -298,43 +307,88 @@ float4 psCloud(SkyV i):SV_Target{
     }
     if(cover<=0)continue;
     thickness=bounds.y-bounds.x;
-    float h=(length(pos)-6371000-bounds.x)/thickness;
+    float sampleAltitude=length(pos)-6371000;
+    float h=(sampleAltitude-bounds.x)/thickness;
     if(h<=0 || h>=1)continue;
     // Filter against the continuous spacing, including the fade between grids.
-    float field=cloudShape(q,cover);
+    float meanField,relief=cloudRelief(q);
+    float field=cloudCells(q,cover,relief*saturate(4*cover*(1-cover)),meanField);
+    // Sculpt only the upper fade. Reuse the cells before the overcast
+    // floor and the regional noise before full coverage suppresses it.
+    float hollow=saturate(.42-1.45*(field-meanField)-relief);
+    float crownH=h+.21*smoothstep(.78,1.,cover)*hollow;
     float ceiling=smoothstep(.95,1.,cover);
     field=max(field,lerp(-1.,.34,ceiling));
-    float base=.085*cloudNoise(q/2300);
-    float shape=field-.22*h*h-.26*(1-smoothstep(base,base+.14,h));
-    [branch] if(shape<-.082)continue;
-    // Suppress subpixel breakup as the footprint grows toward the horizon.
-    float detail=(cloudNoise(q/205)-.5)*(1-smoothstep(210,600,footprint));
-    if(layer.w>=2)detail+=.48*(cloudNoise(q/82)-.5)*(1-smoothstep(85,240,footprint));
-    if(layer.w>=3)detail+=.22*(cloudNoise(q/33)-.5)*(1-smoothstep(25,85,footprint));
-    float density=saturate((shape+.125*detail*(1-smoothstep(12000,52000,t)))*6)*smoothstep(0,.07,h)*(1-smoothstep(.79,1,h));
+    // The highest possible base (.085) finishes fading by h = .225.
+    float shape=field-.22*h*h;
+    [branch]if(h<.225){
+        float base=.085*cloudNoise(q/2300);
+        shape-=.26*(1-smoothstep(base,base+.14,h));
+    }
+    bool fine=t<52000 && footprint<600;
+    [branch]if(shape<(fine?-.082:0) || crownH>=1)continue;
+    // Skip noise lookups once the corresponding detail has faded out.
+    [branch]if(fine){
+        float detail=(cloudNoise(q/205)-.5)*(1-smoothstep(210,600,footprint));
+        if(layer.w>=2 && footprint<240)detail+=.48*(cloudNoise(q/82)-.5)*(1-smoothstep(85,240,footprint));
+        if(layer.w>=3 && footprint<85)detail+=.22*(cloudNoise(q/33)-.5)*(1-smoothstep(25,85,footprint));
+        shape+=.125*detail*(1-smoothstep(12000,52000,t));
+    }
+    float density=saturate(shape*6)*smoothstep(0,.07,h)*(1-smoothstep(.79,1,crownH));
     if(density<=0)continue;
     float solar=dot(normalize(pos),sun.xyz);
     float day=smoothstep(-.105,.12,solar);
     float3 sunlight=lerp(float3(1,.37,.13),float3(1,.96,.88),smoothstep(.015,.35,solar));
-    // Stop Sun probes at the layer top. Otherwise tall lobes darken their own rims.
-    float rise=max(.001,solar)/thickness;
-    float shade=max(0,cloudShape(q+lightDir*260,cover)-.22*h*h)*(1-smoothstep(.8,1,h+260*rise));
-    if(layer.w>=2 && h+730*rise<1)shade+=.74*max(0,cloudShape(q+lightDir*730,cover)-.22*h*h);
-    if(layer.w==3 && h+120*rise<1)shade+=.38*max(0,cloudShape(q+lightDir*120,cover)-.22*h*h);
-    float transmission=exp2(-localOpacity*(shade*7.4+density*.85)*(1-smoothstep(.42,1,h)));
+    // Use the sample's horizon, so a crown can catch light after its base
+    // enters shadow. Skip all shadow probes when neither beam contributes.
+    float dip=sqrt(2*max(0,sampleAltitude)/6371000.);
+    float direct=smoothstep(-.035,.12,solar);
+    float beam=earthLight && orbital<1 ? smoothstep(0,.029,solar+dip) : 0;
+    float transmission=0;
+    [branch]if(direct>0 || beam>0){
+        // Stop Sun probes at the layer top. Otherwise tall lobes darken their own rims.
+        float rise=max(.001,solar)/thickness;
+        float shade=max(0,cloudShape(q+lightDir*260,cover)-.22*h*h)*(1-smoothstep(.8,1,h+260*rise));
+        if(layer.w>=2 && h+730*rise<1)shade+=.74*max(0,cloudShape(q+lightDir*730,cover)-.22*h*h);
+        if(layer.w==3 && h+120*rise<1)shade+=.38*max(0,cloudShape(q+lightDir*120,cover)-.22*h*h);
+        transmission=exp2(-localOpacity*(shade*7.4+density*.85)*(1-smoothstep(.42,1,h)));
+    }
     float3 ambient=lerp(float3(.18,.235,.315),float3(.49,.54,.62),h)*(.014+.986*day);
-    float3 lit=ambient+sunlight*(.67+phase)*transmission*smoothstep(-.035,.12,solar);
-    float haze=(1-exp2(-t/36500))*saturate(1-geo.z/15500);
+    float3 lit=ambient+sunlight*(.67+phase)*transmission*direct;
+    float twilight=earthLight ? 1-smoothstep(.10,.28,solar) : 0;
+    [branch]if(twilight>0){
+        float3 tint=cloudDeckTint(solar);
+        float exposure=beam*transmission*lerp(.24,1,smoothstep(.12,.75,h));
+        float3 local=lerp(ambient,tint*(.43+.60*direct+phase*(.39+.61*direct)),exposure);
+        // Keep cool shadows up close. At orbital distances the unresolved
+        // cells follow the same extinction and color as the distant deck.
+        float3 remote=tint*lit.r*smoothstep(-dip,.035,solar);
+        lit=lerp(lit,lerp(local,remote,orbital),twilight);
+    }
+    // Earth scattering already integrates the air up to the visible cells.
+    float haze=earthLight ? 0 : (1-exp2(-t/36500))*saturate(1-geo.z/15500);
     lit=lerp(lit,lerp(float3(.84,.36,.16),float3(.56,.69,.86),smoothstep(.01,.24,solar))*(.012+.988*day),haze);
     lit*=lerp(1,smoothstep(-.065,.01,solar),smoothstep(15000,60000,geo.z));
     float alpha=1-exp2(-min(2500.,stepSize)*density*max(.005*localOpacity,ceiling*14./thickness));
     // Weight by visible opacity so the far side of a dense bank contributes little.
     distanceMoment+=remain*alpha*t;
+    heightMoment+=remain*alpha*h;
     rgb+=remain*alpha*lit;
     remain*=1-alpha;
     if(remain<.008)break;
  }
- float4 result=cloudAir(float4(rgb,1-remain),ray,distanceMoment/max(.0001,1-remain));
+ // One Earth-fixed lookup at the visible cloud depth, independent of
+ // march quality and wind. Deep cloud attenuates light from below.
+ float visible=1-remain;
+ float meanDistance=distanceMoment/max(.0001,visible);
+ [branch]if(lighting[airBase+7].z>0 && visible>.0001 && sun.y<0 && meanDistance<125000){
+    float3 p=center+ray*meanDistance;
+    float3 normal=normalize(p);
+    float penetration=exp2(-5*heightMoment/visible);
+    float rangeFade=exp2(-meanDistance/30000)*(1-smoothstep(80000,125000,meanDistance));
+    rgb+=visible*penetration*rangeFade*cloudUplight(cloudFixed(normal),length(p)-6371000,dot(normal,sun.xyz));
+ }
+ float4 result=cloudAir(float4(rgb,visible),ray,meanDistance);
  if(distant>0)result=lerp(result,sheet(ray,mainHeights(ray),0,mip,limit).value,distant);
  [branch]if(extra){
     float middle=spanCloud.x+.45*spanCloud.y;
@@ -352,7 +406,7 @@ float4 psCloud(SkyV i):SV_Target{
  float grazing=1-smoothstep(.025,.31,abs(dot(normal,ray)));
  float veil=grazing*smoothstep(24000.,180000.,travel)*smoothstep(5000.,19000.,geo.z);
  float3 air=lerp(float3(.34,.54,.84),float3(.94,.42,.19),pow(mu,5)*(1-smoothstep(.04,.30,elevation)));
- result.rgb=lerp(result.rgb,result.a*air*smoothstep(-.09,.16,elevation),.84*veil);
+ if(!earthLight)result.rgb=lerp(result.rgb,result.a*air*smoothstep(-.09,.16,elevation),.84*veil*(1-orbital));
  return result;
 }
 float4 resolveCloud(SkyV i){

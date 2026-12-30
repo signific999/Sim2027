@@ -77,6 +77,22 @@ inline void loadDeck(const E &root,Rig &r,Assets &assets)
     }
     auto &hook=extra.child("ArresterHook");
     if(hook.child("Enabled").text=="true")r.tailHook=position(hook.child("Position"));
+    if(auto &a=hook.child("Articulation");!a.tag.empty()){
+        auto &h=r.hookHinge;
+        auto it=assets.ids.find({assets.exterior,a.attr("Node")});
+        if(it==assets.ids.end() || !r.tailHook.length())
+            throw runtime_error("ArresterHook needs an enabled tip and exterior pivot node: "+a.attr("Node"));
+        h.node=it->second;
+        auto &node=r.nodes.at(h.node);
+        h.pivot=node.pivot;
+        h.travel=attr(a,"TravelDeg")*rad;
+        h.hold=attr(a,"HoldNm");
+        h.damping=attr(a,"DampingNmsPerRad");
+        V link=r.tailHook-h.pivot;
+        if(node.parent>=0 || link.x>=0 || link.z>=0 || abs(link.y)>.1 ||
+           !(h.travel>0 && h.travel<=pi/2 && h.hold>0 && h.damping>0))
+            throw runtime_error("Invalid ArresterHook articulation geometry, travel or resistance");
+    }
     for(auto &cmd:root.child("Commands").child("Cmds").children)
         if(cmd.attr("Onpress")=="LaunchCatapult"&&cmd.attr("Id")=="BackSlash")r.launchCommand=true;
     if(!platformSurfaces(root)){

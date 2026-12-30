@@ -40,6 +40,17 @@ struct Helicopter
     double throttle = .65, command = 1, load = 0;
     char startKey = 'S';
     bool running = true, starter = false, holdingStart = false;
+    // Both speeds use the governor's equivalent shaft RPM.
+    bool beltClutch=false, engaged=true, locked=true;
+    double crank=0, tension=1;
+    double engineSpeed() const { return locked ? rpm : crank; }
+    void toggleClutch(){
+        if(!beltClutch)return;
+        if(locked)crank=rpm;
+        locked=false;
+        engaged=!engaged;
+        tension=0;
+    }
     double starterTorque = 0, cutout = 0;
     static constexpr double startLimit = .05;
     void startKeyDown(bool down)
@@ -72,14 +83,14 @@ struct Helicopter
     {
         return {v.x, -v.y, -v.z};
     }
-    double available() const
+    double available(double speed=-1) const
     {
         if(!shafts.empty()){
             double sum=0;
             for(auto &s:shafts)sum+=s.torque;
             return sum;
         }
-        double x = clamp(rpm * .0019, 0., 19.);
+        double x = clamp((speed<0?rpm:speed) * .0019, 0., 19.);
         int i = std::min(18, int(x));
         return std::lerp(curve[i], curve[i + 1], x - i);
     }
@@ -124,6 +135,33 @@ struct Helicopter
             body.torque = body.torque + world.rotate(flip(result.moment));
             load += result.shaft * hub.ratio;
             hub.turn = std::fmod(hub.turn + speed * dt / (2 * pi), 1.);
+        }
+        if(!locked){
+            // Approximate unloaded crank inertia and progressive belt take-up.
+            // At synchronization the normal combined-inertia governor resumes.
+            double step=dt*30/(pi*inertia);
+            double drag=min(cap,friction*crank*pi/30);
+            double torque=starter?starterTorque:0.;
+            if(running){
+                if(engaged)tension=min(1.,tension+dt/3.);
+                double coupling=clamp((tension-.25)/.75,0.,1.);
+                double capacity=available(crank);
+                double transfer=coupling*capacity*clamp(crank/idle,0.,1.);
+                double correction=clamp((idle-crank)/65.,-1.,2.)*idleTorque;
+                torque=clamp(transfer+drag+correction,0.,capacity);
+                throttle=torque/max(1.,capacity);
+                torque-=transfer;
+                rpm=max(0.,rpm+step*(transfer-loss()-load)/.88);
+            }else{
+                throttle=0;
+                rpm=max(0.,rpm-step*(loss()+load)/.88);
+            }
+            crank=max(0.,crank+step*(torque-drag)/.12);
+            if(starter && crank>=cutout){running=true;starter=false;}
+            if(running && engaged && tension>=1 && rpm>=crank && crank>=.9*idle)
+                locked=true;
+            v.rpm=rpm;
+            return;
         }
         if (!running)
         {

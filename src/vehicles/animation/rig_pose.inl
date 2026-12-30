@@ -86,7 +86,7 @@ bool applySection(Section &s, double speed, double dt, double &output)
             // PCFS offsets are already in texture space. Only the FBX base UV needs a V flip.
             n.uv = s.axis == 0 ? V{val, 0, 0} : V{0, val, 0};
         else if (s.behavior == "Visibility")
-            n.hidden = !(s.filter == "LessThan" ? val < s.threshold : val <= s.threshold);
+            n.hidden = !s.visible(val);
     }
     return true;
 }

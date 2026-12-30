@@ -123,6 +123,8 @@ struct GPU
     Resource rawAO, cloudVolume, runwayRadiance;
     ComPtr<ID3D12PipelineState> cloudMarch, cloudBlend;
     bool editorClearAir=false,editorCloudLayer=false;
+    int orbitalAirMode=1; // Previous, Earth scattering, GlobeDemo
+    bool orbitalOzone=true;
     int clouds=0;
     SkyWeather weather;
     unsigned poolMask=0;
@@ -376,7 +378,7 @@ struct GPU
         DX(queue->GetTimestampFrequency(&freq));
         times = buffer(t.Count * sizeof(UINT64), true);
         auto heap = [&](auto type, auto &h, bool visible = false) {
-            D3D12_DESCRIPTOR_HEAP_DESC d = {type, visible ? environmentSlot+12 : 18u,
+            D3D12_DESCRIPTOR_HEAP_DESC d = {type, visible ? environmentSlot+14 : 18u,
                                             visible ? D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
                                                     : D3D12_DESCRIPTOR_HEAP_FLAG_NONE};
             DX(dev->CreateDescriptorHeap(&d, IID_PPV_ARGS(&h)));
@@ -483,9 +485,11 @@ struct GPU
                 XMFLOAT4{.5f*(top.x*sky-bottom.x),.5f*(top.y*sky-bottom.y),.5f*(top.z*sky-bottom.z),0},
                 XMFLOAT4{scatter*f.sun.z,scatter*f.sun.z,scatter*f.sun.z,0}};
     }
+#include "src/rendering/d3d12/roaming_upload.inl"
     void texture(int slot, int w, int h, const void *src, size_t bytes, bool color = false, int mips = 10, bool grayscale = false, bool normal = false, UINT slices = 1,
                  DXGI_FORMAT storage = DXGI_FORMAT_UNKNOWN, int firstMip=0)
     {
+        if(slot==0||slot==1)terrainQueued=false;
         if(slot==26)ridgeValid=false;
         int levels = color || grayscale || normal || slices>1 ? mips : 1;
         const bool bc5 = normal && !(w % 4 || h % 4);
@@ -584,6 +588,7 @@ struct GPU
 #include "src/rendering/clutter.inl"
 #include "src/rendering/ridge.inl"
 #include "src/rendering/iris.inl"
+#include "src/rendering/sky_air.inl"
     // Only the final tone and HUD passes depend on the presentation format.
     ComPtr<ID3D12PipelineState> tones[3], overlays[3];
     void selectOutput(DXGI_FORMAT outputFormat, bool headset)
@@ -609,7 +614,8 @@ struct GPU
             {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,3,5,0,environmentSlot+4},
             {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,95,0,environmentSlot+7},
             {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,8,0,environmentSlot+8},
-            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,3,96,0,environmentSlot+9}};
+            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,4,96,0,environmentSlot+9},
+            {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,9,0,environmentSlot+13}};
         D3D12_ROOT_PARAMETER params[2] = {};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         params[0].Constants = {0, 0, frameWords};
@@ -735,6 +741,7 @@ struct GPU
             initClutter();
         initRidge();
         initIris();
+        initSkyAir();
         for (auto outputFormat : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
                                   DXGI_FORMAT_B8G8R8A8_UNORM})
         {
@@ -1028,6 +1035,7 @@ struct GPU
         }
         begin();
         list->EndQuery(timer.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+        copyTerrain();
         barrier(target, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
         barrier(hdrImage.Get(),D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
         list->OMSetRenderTargets(1, &color, false, &z);
@@ -1165,7 +1173,8 @@ struct GPU
             atmosphere[2+k]={3.912f/(1000*r.visibility),poolCeiling[k],r.depth,r.transition};
             terrainMask[k]=r.valleys?1.f:0.f;
         }
-        atmosphere[7]={float(weather.terrainShafts),float(weather.cloudShafts),float(weather.cityGlow),float(weather.beams)};
+        // Cloud lighting can run without an active fog volume.
+        atmosphere[7]={float(weather.terrainShafts),float(weather.cloudShafts),float(weather.cityGlow && weather.lightingQuality>0),float(weather.beams)};
         memcpy(atmosphere+6,terrainMask,sizeof(terrainMask));
         // Prioritize nearby high-energy spots, independent of eye position.
         float selected[8]{};
@@ -1221,7 +1230,8 @@ struct GPU
         }
         atmosphere[15]={bridgeScreen.empty()?0.f:1.f,bridgeScreen.empty()?0.f:bridgeScreen[0].w,0,0};
         bool surveyActive=bridgeScreen.size()>7 && bridgeScreen[1].y>0 && !studio && !frame.backdropOnly;
-        atmosphere[13]={surveyActive?1.f:0.f,0,0,0};
+        bool localSky=frame.patch.z==1 && orbitalAirMode==1 && !studio && frame.geo.z<65000;
+        atmosphere[13]={surveyActive?1.f:0.f,float(orbitalAirMode),float(orbitalOzone),float(localSky)};
         if(!bridgeScreen.empty())
             memcpy(static_cast<XMFLOAT4*>(data)+bridgeBase,bridgeScreen.data(),bridgeScreen.size()*sizeof(XMFLOAT4));
         if(surveyScreen.size()==512*320)
@@ -1229,6 +1239,7 @@ struct GPU
         if(frame.patch.z==3)
             static_cast<XMFLOAT4*>(data)[mirrorBase+36].z=editorClearAir?0.f:float(MarsWind::at(frame.geo.x,frame.geo.y,weatherEpoch+waterTime/3600.).dust);
         lighting->Unmap(0, nullptr);
+        if(localSky)updateSkyAir(frame);
         auto submit = [&](const DrawPart &p, UINT size, UINT first) {
             list->SetGraphicsRoot32BitConstants(0, p.origin.w==4 ? 28 : 20, &p, offsetof(Frame, bodies) / 4);
             list->DrawInstanced(size, 1, first, 0);
@@ -1360,11 +1371,11 @@ struct GPU
             {
                 auto kind=frame.solar[13].w;
                 float height=frame.solar[14].y-frame.siteSphere.w;
-                bool regional=kind<=0||kind>=5||(editorClearAir&&kind>=1&&kind<=3);
+                bool regional=kind<=0||kind>=4||(editorClearAir&&kind>=1&&kind<=3);
                 UINT rings=regional?8:4;
                 if(!frame.backdropOnly && ((kind>=1&&kind<=3)||height<(regional?26000:2250)))
                     list->DrawIndexedInstanced(6*(512*512+(rings-1)*(512*512-256*256)),1,globeCount,0,0);
-                if(drawSurfaceStones&&(kind<0||kind==1||kind==6)&&height<1100)list->DrawIndexedInstanced((kind==1?48*48*252:64*64*54)+40*40*54,1,count,0,0);
+                if(drawSurfaceStones&&(kind<0||kind==1||kind==4||kind==6)&&height<1100)list->DrawIndexedInstanced((kind==1?48*48*252:64*64*54)+40*40*54,1,count,0,0);
             }
             else if (frame.geo.z >= 90000 && frame.geo.z<12*globeRadius)
                 list->DrawIndexedInstanced(globeCount, 1, 0, 0, 0);
@@ -1479,8 +1490,14 @@ struct GPU
             }
             // Sample the actual eye depth only for the main view. Auxiliary cameras
             // retain the compact emitter and never sample a different eye's depth.
-            bool solarGlare=opticalGlare && !auxiliary && !((frame.solar[17].w==43 && frame.sun.w<0)||frame.solar[17].w==44) && view.sun.x*view.forward.x+view.sun.y*view.forward.y+
-                            view.sun.z*view.forward.z>0 && view.sun.y>-.02f-horizonDip(view.geo.z,globeRadius);
+            const bool siteView=frame.solar[17].w==44, systemView=frame.solar[17].w==43;
+            const float material=frame.solar[13].w;
+            // Airless sites use their own sphere in vsGlare. In orbit the
+            // ephemeris tests eclipses and local up isn't a horizon.
+            bool solarGlare=opticalGlare && !auxiliary &&
+                (!siteView || material<=0 || material>=5) &&
+                ((siteView || systemView) ? frame.sun.w>=0 : view.sun.y>-.02f-horizonDip(view.geo.z,globeRadius)) &&
+                view.sun.x*view.forward.x+view.sun.y*view.forward.y+view.sun.z*view.forward.z>0;
             bool optical=solarGlare;
             if(opticalGlare && !auxiliary)for(UINT i=0;i<lightCount;i++)optical|=lights[i].radianceSize.w>0;
             const auto opticalDepth=D3D12_RESOURCE_STATE_DEPTH_READ|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;

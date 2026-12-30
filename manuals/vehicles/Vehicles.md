@@ -106,13 +106,17 @@ The native loader reads the piston engine, five forward gears, reverse, final dr
 
 Cockpit mirrors use adjustable rear cameras with one shared image per mirror for both VR eyes. They omit the host vehicle and use reduced terrain grids. Reverse enables BackupCam on NavCenter. The instrument textures use alpha for emission. Run `build/Release/Sim2027.exe --bavaria-test` for the automated drivetrain and input checks.
 
+## F-16 startup
+
+Ready for Takeoff and Airborne Clean start with the engine running. For a ground start choose Engine Off, keep the throttle at idle and press J once. The engine takes about 25 seconds to settle at idle. C opens and closes the powered canopy. To launch the ground start directly, use `Run-Sim2027.cmd --vehicle F16 --entry runway --profile "Engine Off"`.
+
 ## Robinson R44
 
 Run `Run-Sim2027.cmd --vehicle R44` for a cold start on the runway. Selecting the R44 in the launcher also changes the untouched Salt Lake City default to the runway. An explicit `--entry slc` starts airborne with hover trim applied once. Use F1 for the cockpit.
 
 1. In Input mappings, select Helicopter / Collective and move the lever toward maximum during detection. Axis shows signed device travel, Mapped shows the selected slot, and Action shows the combined output of both slots. Verify 0.00 at minimum and 1.00 at maximum. Swap full and reverse if needed.
 2. Lower collective to 5% or less. Hold S until the starter cuts out at 400 RPM. Release S to restore keyboard cyclic.
-3. Set engine throttle to at least 90% for the governor and wait for roughly 385 main rotor RPM before raising collective.
+3. Let the engine settle at idle. Press C (Aircraft / Canopy by default) to engage the clutch. The rotor needles and blade sounds follow belt take-up. Set engine throttle to at least 90% for the governor and wait for roughly 385 main rotor RPM before raising collective.
 
 Helicopter / Collective overrides Vehicle / Throttle for the R44. With both unbound, E raises collective and Q lowers it. W/S and A/D control cyclic and Z/X operate the pedals. The optional Aircraft / Prop RPM or helicopter throttle defaults to full. At 90% or above the governor targets 1,632 engine RPM. See the [rotor model and validation notes](R44-Rotor-Assessment.md).
 
@@ -240,7 +244,11 @@ Run `build\Release\Sim2027.exe --carrier-test --seakeeping` with Truman installe
 
 ### Truman bridge
 
-Run [desktop](../../scripts/launch/Run-Truman-Bridge.cmd) or [VR](../../scripts/launch/Run-Truman-Bridge-VR.cmd) to start at **Helm**. The desktop and VR launchers share the same carrier. The scenarios are Truman.xml, TrumanElevator.xml and TrumanLaunch.xml.
+Run [desktop](../../scripts/launch/Run-Truman-Bridge.cmd) or [VR](../../scripts/launch/Run-Truman-Bridge-VR.cmd) to start at **Helm**. The desktop and VR launchers share the same carrier. The scenarios are Truman.xml, TrumanElevator.xml, TrumanLaunch.xml and TrumanRecovery.xml.
+
+[Run the automatic recovery](../../scripts/launch/Run-Truman-Recovery.cmd) to start 380 m short of the wire group on a 3.5 degree descent. Leave the controls neutral. The autopilot commands idle at capture and hands back after release. A miss hands back at full throttle 45 m beyond the aim point. Reload the scenario to repeat. Run `Sim2027.exe --carrier-test --recovery` for measurements sampled at 60 Hz and a third-wire stop check.
+
+The airborne scenario uses an optional `recovery` child. Its required `host` names a preceding carrier with wires. The jet needs aerodynamic panels, gear and a hook. The controller replaces the initial airborne pose using the wire group center and deck motion. Set `closingSpeed` in m/s relative to the deck (45 to 100) and `crossingHeight` in meters above the mean wire anchor height for the aircraft origin on the reference glide path (1 to 15). These are input bounds. Only the supplied F-14B setup has been tested.
 
 * Use the normal ship controls. The compact dials show gyro heading and shaft RPM as a percentage of maximum. The amber digits show true heading and speed over ground in knots. The three scales show rudder order, turn rate in degrees per minute and shaft order. The two circular faces measure 71 mm in diameter in the simulator.
 * At Helm in the normal view, aim the right controller at the rim and hold the trigger. Sweep the pointer around the axle to turn. Aim at the power handle, squeeze and move the controller forward or aft. Full travel is 24 cm. A pulse confirms pickup. Release to leave the command set. Hardware axis movement takes over. No drawn pointer is required for pickup.
@@ -376,6 +384,7 @@ Choose a scenario in the launcher or run one of the following from the simulator
 | --- | --- |
 | `Run-Sim2027.cmd --scenario Truman.xml` | Command the carrier south of Honolulu, heading east at 8 m/s. An F-14B is parked near the bow. |
 | `Run-Sim2027.cmd --scenario TrumanLaunch.xml` | F-14B aligned with Cat1. The carrier maintains a constant power setting. |
+| `Run-Sim2027.cmd --scenario TrumanRecovery.xml` | Automatic F-14B short final and arrestment. |
 | `Run-Sim2027.cmd --scenario TrumanElevator.xml` | Bavaria on elevator 1, facing inboard. |
 
 **Ship.** Use the throttle axis or W for power and the rudder controls to steer. The shaft drive spools over several seconds. Use Shift+F1 to cycle operator positions while seated. Press U to stand or take a nearby station. With Actor1, use Tab to board a nearby stopped aircraft or return to the deck from it. In VR the left thumbstick click handles both actions, giving nearby vehicles priority while walking. Stopping is relative to the deck. The ship retains its last power and helm settings when you leave.

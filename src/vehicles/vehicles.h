@@ -52,8 +52,17 @@ struct Part
     double gain;
     int parent;
 };
+struct VehicleOptions
+{
+    string sound="Standard";
+    bool mast=false, legacySound=false, legacyRover=false;
+    bool dynamicAir=false, twinShaft=false;
+    int mainSoundBlades=0;
+    double referenceGravity=0, suspensionScale=1, titanPower=1, titanSlip=-1;
+};
 struct Model
 {
+    VehicleOptions options;
     shared_ptr<Rig> native;
     Spec spec;
     bool pcfs = false, raceta = false;

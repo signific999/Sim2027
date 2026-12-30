@@ -4,11 +4,19 @@ Thank you to the [FlightGear project](https://www.flightgear.org/), its aircraft
 
 This repository contains source code and documentation only. The credits below identify upstream projects and evidence for the separate content packs. Aircraft-level author lists can include contributors whose individual files are absent from a given pack.
 
+## RC6 aircraft and audio
+
+The project owner identifies the P-38 Lightning as a FlightGear adaptation. Credit to Emmanuel Baranger and FlightGear contributors, [Lockheed-P38 project](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/Lockheed-P38/). See the [GPL v2 notice](licenses/FlightGear/Lockheed-P38_COPYING.txt). The exact imported revision is unknown. Sim2027 changes include the native aircraft definition, cockpit, gear and gauges, stereo views, normal maps, livery mapping and material finishes. No endorsement is implied.
+
+Download [P-38 editable inputs](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/P38-Source.zip). The archive includes the flight definition, editable models, paint inputs, runtime data, processing scripts and upstream notices. RC6 also updates definitions for the five earlier aircraft and Truman. Use their RC6 source archives alongside the original attribution records below.
+
+The new piston sounds and turbine shutdown use FlightGear base data with FGData notices. R44 six.wav is adapted from JLWSound, and Raceta exhaust.wav from qubodup, both CC0. F110 start.wav is a starter proxy from the project owner's legacy recording. See sounds/*/Source.txt in an installation for links, modifications and credits.
+
 ## RC3 aircraft
 
 Install the [five aircraft packs](https://github.com/signific999/Sim2027-Content/releases/tag/aircraft-001) individually. Each has a source archive with the distributed definitions, models, textures, audio and available authoring inputs. The original project owner confirms FlightGear lineage for all five. Upstream comparisons establish partial matches. Exact source revisions for some models, airfoils and thrust tables remain unidentified. Legacy Blender projects may predate the final FBX edits. P-51 includes editable FBX and livery scripts.
 
-[F14B source](https://github.com/signific999/Sim2027-Content/releases/download/aircraft-001/F14B-Source.zip) · [F15D source](https://github.com/signific999/Sim2027-Content/releases/download/aircraft-001/F15D-Source.zip) · [F16 source](https://github.com/signific999/Sim2027-Content/releases/download/aircraft-001/F16-Source.zip) · [P51 source](https://github.com/signific999/Sim2027-Content/releases/download/aircraft-001/P51-Source.zip) · [R44 source](https://github.com/signific999/Sim2027-Content/releases/download/aircraft-001/R44-Source.zip)
+[F14B source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/F14B-Source.zip) · [F15D source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/F15D-Source.zip) · [F16 source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/F16-Source.zip) · [P51 source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/P51-Source.zip) · [R44 source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/R44-Source.zip)
 
 ## Upstream projects
 
@@ -25,7 +33,7 @@ The following references use [FGAddon](https://svn.code.sf.net/p/flightgear/fgad
 | [BO 105](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/bo105/bo105-set.xml) | Melchior Franz and Maik Justus | R44 rotor and starter samples |
 | [Lockheed P-38](https://svn.code.sf.net/p/flightgear/fgaddon/trunk/Aircraft/Lockheed-P38/p38-set.xml) | Emmanuel Baranger | P-51 propeller sample |
 
-FlightGear base data 2020.3.18, `Models/Geometry/Nimitz/truman.xml`, lists Vivian Meazza, Alexis Bory and Michael Habarta. It credits karla for the original model, Michael Habarta for additional modeling and animation, and Thorsten Renk for integration. The note mentions permission for FlightGear use. The separate RC3 carrier package includes the GPL v2 text, credits, and [editable project and export scripts](https://github.com/signific999/Sim2027-Content/releases/download/earth-002/Truman-Source.zip).
+FlightGear base data 2020.3.18, `Models/Geometry/Nimitz/truman.xml`, lists Vivian Meazza, Alexis Bory and Michael Habarta. It credits karla for the original model, Michael Habarta for additional modeling and animation, and Thorsten Renk for integration. The note mentions permission for FlightGear use. The separate RC3 carrier package includes the GPL v2 text, credits, and [editable project and export scripts](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/Truman-Source.zip).
 
 The creator reports FlightGear origins for Kestrel. Exact package, author and license details remain under review. The AH-64 remains excluded.
 

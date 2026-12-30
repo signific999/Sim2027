@@ -93,7 +93,8 @@ struct Mapper
     bool fullAxis(HWND w)
     {
         auto i = action(w);
-        return input::centered(i) || i == input::Clutch || i == input::Brake || i == input::WheelBrake ||
+        return input::centered(i) || (i>=input::PropLeftPower && i<=input::PropPanel) ||
+               i == input::Clutch || i == input::Brake || i == input::WheelBrake ||
                i == input::Accelerator || i == input::CarBrake || i == input::Throttle || i == input::EngineLever ||
                i == input::Collective || i == input::LeftToe || i == input::RightToe;
     }
@@ -1155,6 +1156,7 @@ struct Panel
     }
     string region(const Destination &p)
     {
+        if (isMaxwellPeak(p)) return "Maxwell peaks";
         if (p.body != Body::Earth)
             return bodyNames[int(p.body)];
         if (p.lon < -150)
@@ -1491,8 +1493,6 @@ struct Panel
             if (id == "Trainer" || id == "Explorer" || id == "Fanjet" || id == "Helicopter" ||
                 id == "Jet" || id == "Pontoon" || id == "Roadster")
                 cat = "Demo Vehicles";
-            else if (id == "Truman")
-                cat = "Marine";
             groups[id] = cat;
             if (indexOf(categories, cat) < 0)
                 categories.push_back(cat);

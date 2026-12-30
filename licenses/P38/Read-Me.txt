@@ -1,0 +1,88 @@
+English/Français
+
+[English]
+----------
+
+A little history
+================
+
+Lockheed P.38 "Lightning"
+=========================
+
+Manufacturer                  : Lockheed
+Type                          :
+Year                          :
+Powerplant                    :
+Wingspan                      :
+Length                        :
+Height                        :
+Empty weight                  :
+Cruise speed                  :
+Crew                          :
+
+Some useful keys:
+=================
+
+Thanks
+======
+
+===============
+BARANGER Emmanuel
+October,   19, 2010
+April,     07, 2020
+June,      22, 2020
+April,     08, 2021
+September, 20, 2022
+March,     06, 2024
+January,   04, 2025
+February,  21, 2025
+April,     17, 2025
+April,     19, 2025
+April,     14, 2026
+
+http://helijah.free.fr/flightgear/hangar.htm
+embaranger@gmail.com
+
+
+[Français]
+----------
+
+Un peu d'histoire
+=================
+
+Lockheed P.38 "Lightning"
+=========================
+
+Constructeur                  : Lockheed
+Type                          :
+Année                         :
+Moteur                        :
+Envergure                     :
+Longueur                      :
+Hauteur                       :
+Masse à vide                  :
+Vitesse de croisière          :
+Equipage                      :
+
+Quelques touches utiles :
+=========================
+
+Remerciements
+=============
+
+===============
+BARANGER Emmanuel
+19 Octobre   2010
+07 Avril     2020
+22 Juin      2020
+08 Avril     2021
+20 Septembre 2022
+06 Mars      2024
+04 Janvier   2025
+21 Février   2025
+17 Avril     2025
+19 Avril     2025
+14 Avril     2026
+
+http://helijah.free.fr/flightgear/hangar.htm
+embaranger@gmail.com

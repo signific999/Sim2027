@@ -13,6 +13,8 @@ inline fs::path cachePath(const Assets &a, const Rig &rig)
     };
     add(rig.flcs.installed?"f16-displays-2":"glazing-2");
     for(auto &[name,slot]:a.cruiserPanels)add("raceta-panel-v2:"+to_string(slot)+":"+name);
+    if(rig.radar)for(auto &screen:{rig.radar->ddd,rig.radar->tid})
+        if(screen.period)add("scope-uv-1:"+to_string(screen.turns)+":"+to_string(screen.trim));
     for(auto &[name,profile]:a.glazing)add(to_string(profile)+":"+name);
     ostringstream glassKey;
     glassKey<<setprecision(9)<<a.glassReflection<<" "<<a.glassRoughness<<" "<<a.glassAbsorption<<" "<<a.gaugeReflection;

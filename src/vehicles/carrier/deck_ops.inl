@@ -2,6 +2,10 @@ int rail=-1,wire=-1;
 double stroke=0;
 bool shooting=false,tracking=false;
 V previousTip,wireCatch;
+double hookLift=0;
+V hookTip() const {
+    return rig->hookHinge.tip(rig->tailHook,hookLift);
+}
 map<int,Session*> occupiedRails,occupiedWires;
 void releaseRail(){
     if(rail<0)return;
@@ -14,7 +18,7 @@ void attach(Session *s){
     if(s==host)return;
     releaseRail();
     if(wire>=0)host->occupiedWires.erase(wire);
-    wire=-1;tracking=false;host=s;
+    wire=-1;tracking=false;hookLift=0;host=s;
 }
 void deckForces(V arm,Controls &commands){
     bool launch=fire;fire=false;
@@ -64,7 +68,30 @@ void deckForces(V arm,Controls &commands){
         }
     }
     bool down=deployed("Hook")&&rig->tailHook.length()>0;
-    V tip=local(rig->tailHook);
+    auto &hinge=rig->hookHinge;
+    const bool hinged=down && hinge.node>=0;
+    auto atAngle=[&](double angle){return local(hinge.tip(rig->tailHook,angle));};
+    double oldLift=hookLift,deckLimit=0;
+    V deckNormal{},wireForce{};
+    hookLift=0;
+    if(hinged){
+        // Unilateral contact with the local support plane. Rotate the entire
+        // shank about body Y, preserving length as the aircraft settles.
+        V freeTip=atAngle(0);
+        Ground floor;
+        if(host->support(q.rotate(freeTip),floor,(rig->tailHook-hinge.pivot).length()) && floor.height>0){
+            V point=freeTip+q.inverse().rotate(Z*floor.height);
+            deckNormal=q.inverse().rotate(floor.normal);
+            double lo=0,hi=hinge.travel;
+            for(int k=0;k<16;k++){
+                double mid=(lo+hi)*.5;
+                if((atAngle(mid)-point).dot(deckNormal)<0)lo=mid;else hi=mid;
+            }
+            deckLimit=hi;
+        }
+        hookLift=max(deckLimit,oldLift-step*hinge.hold/hinge.damping);
+    }
+    V tip=local(hookTip());
     if(down&&tracking&&wire<0&&relative.x>7&&rail<0&&b.attitude.rotate(Z).dot(q.rotate(Z))>0){
         // Sweep the tip across each finite cable in deck coordinates.
         V travel=tip-previousTip;
@@ -92,7 +119,7 @@ void deckForces(V arm,Controls &commands){
     previousTip=tip;tracking=down;
     if(wire>=0){
         auto [a,c]=ship.cables[wire];
-        a.z=c.z=wireCatch.z;
+        if(!hinged)a.z=c.z=wireCatch.z;
         V along=Z.cross(c-a).unit();
         if(along.x<0)along=along*(-1);
         double forward=relative.dot(along);
@@ -103,18 +130,38 @@ void deckForces(V arm,Controls &commands){
                 rig->parking=true;u.throttle=lever=0;
             }
         }else{
-            // Equal tension on both legs pulls an off-centre hook toward
-            // the landing line. Apply the resultant at the trailing tip.
-            tip.z=max(tip.z,wireCatch.z);
-            V pull=(a-tip).unit()+(c-tip).unit();
-            double payout=(tip-wireCatch).dot(along);
-            // Target 90 m of runout. Account for the current engine force
-            // and cap tension per unit aircraft mass on each leg.
-            double remaining=max(.25,90.-payout);
-            double demand=max(4.,forward*forward/(2*remaining))+b.force.dot(q.rotate(along))/b.mass;
-            double tension=clamp(demand/max(.5,-pull.dot(along)),0.,22.);
-            if(pull.dot(along)<0)
-                b.apply(q.rotate(pull*(b.mass*tension)),q.rotate(tip)-arm);
+            // Each leg pulls toward its own fairlead. Keep the original
+            // arresting engine schedule and mass-normalized tension limit.
+            double drive=b.force.dot(q.rotate(along))/b.mass;
+            auto cableForce=[&](V eye){
+                V pull=(a-eye).unit()+(c-eye).unit();
+                double braking=-pull.dot(along);
+                if(braking<=0)return V{};
+                double remaining=max(.25,90.-(eye-wireCatch).dot(along));
+                double demand=max(4.,forward*forward/(2*remaining))+drive;
+                double tension=clamp(demand/max(.5,braking),0.,22.);
+                return pull*(b.mass*tension);
+            };
+            if(hinged){
+                // Overdamped hinge, backward Euler. Balance cable torque
+                // against hold-down and damping within the mechanical stops.
+                V pivot=local(hinge.pivot);
+                V axis=q.inverse().rotate(b.attitude.rotate(Y));
+                double lo=deckLimit,hi=hinge.travel;
+                for(int k=0;k<18;k++){
+                    double mid=(lo+hi)*.5;
+                    V eye=atAngle(mid);
+                    double moment=(eye-pivot).cross(cableForce(eye)).dot(axis);
+                    double resistance=hinge.hold+hinge.damping*(mid-oldLift)/step;
+                    if(moment>resistance)lo=mid;else hi=mid;
+                }
+                hookLift=(lo+hi)*.5;
+                tip=atAngle(hookLift);
+            }else tip.z=max(tip.z,wireCatch.z);
+            // The external wrench at the moving eye equals the pivot force
+            // plus the remaining hinge moment. Do not add either twice.
+            wireForce=cableForce(tip);
+            b.apply(q.rotate(wireForce),q.rotate(tip)-arm);
             // Let the heavily loaded nose axle caster during payout. Project
             // the contact velocity along the deck normal into the steering
             // plane, including the roll and yaw rates of both vehicles.
@@ -128,5 +175,19 @@ void deckForces(V arm,Controls &commands){
                 break;
             }
         }
+    }
+    if(hinged){
+        if(deckLimit>0 && hookLift<=deckLimit+1e-5){
+            // Only the portion of hinge resistance not carried by the wire
+            // loads the steel. Never pull the hook down onto the deck.
+            V link=tip-local(hinge.pivot);
+            V axis=q.inverse().rotate(b.attitude.rotate(Y));
+            double leverArm=link.cross(deckNormal).dot(axis);
+            double moment=hinge.hold+hinge.damping*(hookLift-oldLift)/step-link.cross(wireForce).dot(axis);
+            if(leverArm>0 && moment>0)
+                b.apply(q.rotate(deckNormal*(moment/leverArm)),q.rotate(tip)-arm);
+        }
+        auto &node=rig->nodes.at(hinge.node);
+        node.rotation=Q::rotation(Y*hookLift)*node.rotation;
     }
 }

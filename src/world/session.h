@@ -223,6 +223,27 @@ inline constexpr Destination defaultPlaces[] = {
     {"titanshore","Titan - Northern shore",Body::Titan,76.9965285130,-110.0024731070,2.1,0,0,"UTC"},
     {"pele","Io - Pele volcanic field",Body::Io,-18.43,104.72,2.1,30,-5,"UTC"},
     {"venera13","Venus - Venera 13 plains",Body::Venus,-7.5,-56.5,2.1,10,-6,"UTC"},
+    {"venera14","Venus - Venera 14 plains",Body::Venus,-13.25,-49.85,2.1,115,-12,"UTC"},
+    {"maxwell","Venus - Maxwell Montes",Body::Venus,64.98,.46,640,205,-19,"UTC"},
+    {"maat","Venus - Maat Mons",Body::Venus,.5,-165.4,1200,75,-28,"UTC"},
+    {"sapas","Venus - Sapas Mons",Body::Venus,8.5,-171.7,850,135,-18,"UTC"},
+    {"aphrodite","Venus - Aphrodite Terra",Body::Venus,-5.8,104.8,550,15,-22,"UTC"},
+    {"ishtar","Venus - Ishtar Terra",Body::Venus,70.4,27.5,680,250,-22,"UTC"},
+    {"ovda","Venus - Ovda Regio",Body::Venus,-6.1,93.4,320,164,-17,"UTC"},
+    {"artemis","Venus - Artemis Corona",Body::Venus,-35,135,1250,285,-25,"UTC"},
+    {"mead","Venus - Mead crater",Body::Venus,12.5,57.2,1450,50,-25,"UTC"},
+    {"maxwellsummit","Venus - Maxwell Summit",Body::Venus,64.497614025,3.409473257,1200,305,-18,"UTC"},
+    {"maxwellwest","Venus - Maxwell Western Peak",Body::Venus,64.97314453125,.46142578125,1200,86,-17,"UTC"},
+    {"maxwellnorth","Venus - Maxwell Northern Peak",Body::Venus,65.9,2.3,1200,155,-18,"UTC"},
+    {"maxwelltrough","Venus - Maxwell trough",Body::Venus,64.96,5.66,650,270,-8,"UTC"},
+    {"cleopatrawall","Venus - Cleopatra inner wall",Body::Venus,66.09,7,650,98,-8,"UTC"},
+    {"maxwellridge","Venus - Maxwell survey ridge",Body::Venus,65,6,5400,60,-29,"UTC"},
+    {"cleopatra","Venus - Cleopatra crater",Body::Venus,65.9,7,5200,150,-30,"UTC"},
+    {"artemischasma","Venus - Artemis Chasma survey",Body::Venus,-40,135,4800,95,-26,"UTC"},
+    {"alpharegio","Venus - Alpha Regio survey",Body::Venus,-30,11.8,4500,85,-30,"UTC"},
+    {"eastovda","Venus - Eastern Ovda survey",Body::Venus,-15.205917,102.799396,5663,94,-30,"UTC"},
+    {"venusclouds","Venus - Cloud cruise",Body::Venus,-7.5,-56.5,54638,90,-5,"UTC"},
+    {"venusentry","Venus - Atmospheric entry",Body::Venus,-7.5,-56.5,119638,10,-16,"UTC"},
     {"grooves","Ganymede - Grooved terrain",Body::Ganymede,14,-36,2.1,0,-8,"UTC"},
     {"basins","Callisto - Crater plains",Body::Callisto,-23,52,2.1,0,-8,"UTC"},
     {"mimasice","Mimas - Impact highlands",Body::Mimas,9,-31,2.1,0,-8,"UTC"},
@@ -246,6 +267,12 @@ inline constexpr Destination defaultPlaces[] = {
     {"orbituranus","Uranus - Orbital view",Body::Uranus,0,0,39616450.0,0,0,"UTC"},
     {"orbitneptune","Neptune - Orbital view",Body::Neptune,0,0,38384200.0,0,0,"UTC"},
 };
+inline constexpr const char* maxwellPeakEntries[]={"maxwellsummit","maxwellwest","maxwellnorth"};
+inline bool isMaxwellPeak(const Destination &p){
+    if(p.body!=Body::Venus)return false;
+    for(auto id:maxwellPeakEntries)if(string_view(p.id)==id)return true;
+    return false;
+}
 inline bool orbitEntry(const Destination &p){return outerWorld(p.body)&&string_view(p.id).starts_with("orbit");}
 inline int siteNumber(Body b,double lat){
     const SurfaceSite *best=nullptr;
@@ -387,6 +414,7 @@ struct Launch
     vector<string> vehicles = fleet::catalog();
     vector<string> scenarios = pilot::scenarios();
     string vehicle, scenario, livery, startupProfile, actor = "Actor1.XML";
+    filesystem::path playback;
     void loadDensity(filesystem::path dir=input::profile().parent_path())
     {
         ifstream f(dir / "scenery.txt");
@@ -463,6 +491,8 @@ struct Launch
         scenario = name;
     }
     bool iceSurface=false;
+    int venusView=0;
+    bool venusDay=false;
     string orbitName;
     bool fullscreen = false, vr = false, space = false;
     SYSTEMTIME start{};
@@ -524,6 +554,11 @@ struct Launch
         for (int i = 1; i < argc; ++i)
         {
             string flag = argv[i];
+            if(flag=="--playback"){
+                if(++i>=argc || !playback.empty() || !*argv[i])throw runtime_error("Expected one --playback FILE");
+                playback=argv[i];
+                continue;
+            }
             if (flag == "--vehicle" && i+1 < argc)
                 selected=argv[i+1];
             if(flag=="--profile" && i+1<argc)startupProfile=argv[i+1];
@@ -541,6 +576,8 @@ struct Launch
             else
                 location = placeIndex(argv[i]);
         }
+        if(!playback.empty() && scenario.empty() && selected.empty())
+            throw runtime_error("--playback requires --scenario or --vehicle");
         if(!explicitEntry&&find(vehicles.begin(),vehicles.end(),selected)!=vehicles.end()&&fleet::startInfo(selected).onGround(startupProfile))
             location = placeIndex("runway");
         zone = overrideZone >= 0 ? overrideZone : zoneIndex(places[location].zoneId);
@@ -555,11 +592,20 @@ struct Launch
             };
             int a = 0, b = 0, c = 0, n = 0;
             if(flag=="--surface"){iceSurface=true;orbitName=value();continue;}
+            if(flag=="--venus-day"){venusDay=true;continue;}
+            if(flag=="--venus-view"){
+                constexpr string_view modes[]={"natural","neutral","radar","elevation","thermal","uv","clear"};
+                auto v=value();
+                auto m=find(begin(modes),end(modes),v);
+                if(m==end(modes))throw runtime_error("Use --venus-view natural, neutral, radar, elevation, thermal, uv or clear");
+                venusView=int(m-begin(modes));
+                continue;
+            }
             if(flag=="--orbit"){orbitName=value();continue;}
             if(flag=="--space"){space=true;continue;}
             if (flag == "--start")
                 continue;
-            if (flag == "--zone" || flag == "--entry" || flag == "--actor" || flag == "--scenario")
+            if (flag == "--zone" || flag == "--entry" || flag == "--actor" || flag == "--scenario" || flag == "--playback")
             {
                 value();
                 continue;

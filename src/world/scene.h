@@ -395,6 +395,13 @@ struct Scene
                     sim->advance(.05, w);
                 body.velocity = body.L = {};
             }
+            for(auto &item:e.children)if(item.tag=="recovery"){
+                if(state!="airborne" || sim->recovery.active)throw runtime_error("Expected one airborne recovery");
+                Session *carrier=nullptr;
+                for(auto &v:units)if(v.id==item.attr("host"))carrier=v.sim.get();
+                fleet::Attributes approach{item.attrs};
+                sim->startRecovery(carrier,approach.num("closingSpeed"),approach.num("crossingHeight"));
+            }
             units.push_back({id, sim, parked && !floating && !aboard && !w.water(c.lon,c.lat).wet()});
             for(auto &event:e.children)if(event.tag=="damage"){
                 fleet::Attributes hit{event.attrs};
@@ -646,44 +653,53 @@ struct Scene
     bool normalWalking()const{
         return mode=="Normal"&&(occupied<0||(driver()->model.raceta&&driver()->walking));
     }
-    void update(const Actions &a, double dt, World &w, Camera &camera, bool vr, double mouseX, double mouseY)
+    void update(const Actions &a, double dt, World &w, Camera &camera, bool vr, double mouseX, double mouseY, bool review=false)
     {
         using namespace input;
         dt = min(.1, dt);
         hours += a.hours;
         bool down = value[EnterExit] > .5;
-        expedition.update(w,driver(),walker,dt,vr);
-        hub.tick(dt,walker,occupied<0);
-        if(w.body==Body::Moon && !w.local.empty()){
-            bool obstructed=occupied<0 && lunar::onSite(walker) && lunar::nearDoor(lunar::sitePoint(walker),1.25);
-            for(auto &unit:units){
-                auto &s=*unit.sim;
-                if(!lunar::onSite(s.origin))continue;
-                auto p=lunar::sitePoint(s.origin);
-                double margin=s.model.spec.bodyRadius+1.1;
-                if(abs(p.x+140.61)<margin && abs(p.y-95)<10+margin && p.z<10+margin)obstructed=true;
+        if(!review){
+            expedition.update(w,driver(),walker,dt,vr);
+            hub.tick(dt,walker,occupied<0);
+            if(w.body==Body::Moon && !w.local.empty()){
+                bool obstructed=occupied<0 && lunar::onSite(walker) && lunar::nearDoor(lunar::sitePoint(walker),1.25);
+                for(auto &unit:units){
+                    auto &s=*unit.sim;
+                    if(!lunar::onSite(s.origin))continue;
+                    auto p=lunar::sitePoint(s.origin);
+                    double margin=s.model.spec.bodyRadius+1.1;
+                    if(abs(p.x+140.61)<margin && abs(p.y-95)<10+margin && p.z<10+margin)obstructed=true;
+                }
+                bool remote=(focused && (GetAsyncKeyState(VK_CONTROL)&0x8000) && (GetAsyncKeyState('H')&0x8000))
+                           || (vr && !expedition.visible && xrValues[6]>.75 && xrValues[8]>.6);
+                if(remote && !hub.remoteHeld && driver() && !driver()->model.raceta && lunar::onSite(driver()->origin) &&
+                   lunar::nearDoor(lunar::sitePoint(driver()->origin),55))hub.opening=!hub.opening;
+                hub.remoteHeld=remote;
+                hub.driveDoor(dt,obstructed,occupied<0 && lunar::onSite(walker) && lunar::Hub::atShutter(lunar::sitePoint(walker),.78));
+                for(auto &unit:units)unit.sim->hangarOpening=hub.hangar;
             }
-            bool remote=(focused && (GetAsyncKeyState(VK_CONTROL)&0x8000) && (GetAsyncKeyState('H')&0x8000))
-                       || (vr && !expedition.visible && xrValues[6]>.75 && xrValues[8]>.6);
-            if(remote && !hub.remoteHeld && driver() && !driver()->model.raceta && lunar::onSite(driver()->origin) &&
-               lunar::nearDoor(lunar::sitePoint(driver()->origin),55))hub.opening=!hub.opening;
-            hub.remoteHeld=remote;
-            hub.driveDoor(dt,obstructed,occupied<0 && lunar::onSite(walker) && lunar::Hub::atShutter(lunar::sitePoint(walker),.78));
-            for(auto &unit:units)unit.sim->hangarOpening=hub.hangar;
+            bool stand=focused && (GetAsyncKeyState('U')&0x8000) && !(GetAsyncKeyState(VK_CONTROL)&0x8000);
+            bool onCarrier=driver()?driver()->isDeck():walkingOn!=nullptr;
+            bool xrPress=vr && down && !button && !a.has("EnterExitVehicle");
+            double range;
+            if(onCarrier && ((stand && !stationHeld) || (xrPress && (driver() || nearest(w,range)<0))))
+                interact(w,camera,true);
+            else if ((a.has("EnterExitVehicle") || (down && !button)) &&
+                !(occupied<0 && !w.local.empty() && hub.operate(walker)))
+                interact(w, camera);
+            stationHeld=stand;
+        }else if(a.has("EnterExitVehicle") || (down && !button)){
+            if(occupied>=0){
+                walker=camera;
+                occupied=-1;
+            }else if(!units.empty())occupied=viewed>=0?viewed:0;
+            setView("Normal",camera,occupied);
         }
-        bool stand=focused && (GetAsyncKeyState('U')&0x8000) && !(GetAsyncKeyState(VK_CONTROL)&0x8000);
-        bool onCarrier=driver()?driver()->isDeck():walkingOn!=nullptr;
-        bool xrPress=vr && down && !button && !a.has("EnterExitVehicle");
-        double range;
-        if(onCarrier && ((stand && !stationHeld) || (xrPress && (driver() || nearest(w,range)<0))))
-            interact(w,camera,true);
-        else if ((a.has("EnterExitVehicle") || (down && !button)) &&
-            !(occupied<0 && !w.local.empty() && hub.operate(walker)))
-            interact(w, camera);
-        stationHeld=stand;
         button = down;
         if (a.has("ViewNormal"))
         {
+            if(review && viewed>=0)occupied=viewed;
             bool inside=mode=="Normal" && viewed==occupied;
             setView("Normal",camera,occupied);
             if((inside||a.fast)&&!(driver()&&driver()->model.raceta&&driver()->walking&&driver()->rig->seat.x<-11.25)){
@@ -709,7 +725,7 @@ struct Scene
         for(int j=0;j<3;j++){
             char k="BPC"[j];
             bool pressed=focused&&(GetAsyncKeyState(k)&0x8000)&&!(GetAsyncKeyState(VK_CONTROL)&0x8000);
-            if(pressed&&!lockHeld[j]&&onFoot){
+            if(!review&&pressed&&!lockHeld[j]&&onFoot){
                 int index=occupied>=0?occupied:aftShip(walker);
                 if(index>=0){
                     auto &ship=*units[index].sim;
@@ -774,6 +790,14 @@ struct Scene
         }
         if(viewed<0 && !normal)
             groundTravel(travelStep(a,dt,a.fast?5.:1.7),w);
+        if(review){
+            if(auto s=driver();s && s->rig){
+                bool pressed=value[Cockpit]>.5;
+                if(pressed && !s->held[Cockpit])setView(normal?"Follow":"Normal",camera,occupied);
+                s->held[Cockpit]=pressed;
+            }
+            return;
+        }
         if (auto s = driver())
         {
             if(s->model.raceta){
@@ -846,6 +870,42 @@ struct Scene
             }
             if(!unit.parked)s.advance(dt,w);
             else if(s.model.raceta)s.mechanisms(dt);
+        }
+        // Sample after all vehicles have advanced, independent of the viewed seat.
+        for(auto &unit:units){
+            auto &s=*unit.sim;
+            if(unit.parked || !s.rig || !s.rig->radar)continue;
+            auto &radar=*s.rig->radar;
+            auto &body=s.vehicle.body;
+            radar.update(dt,body.attitude,body.velocity,[&](auto report){
+                for(int id=0;id<int(units.size());++id){
+                    auto &other=*units[id].sim;
+                    if(&other==&s || units[id].parked || other.origin.planet!=s.origin.planet)continue;
+                    auto kind=other.vehicle.spec.kind;
+                    if(kind!=Kind::Wing && kind!=Kind::Rotor)continue;
+                    V offset=delta(s.origin,other.origin);
+                    report(id,offset,other.vehicle.body.velocity,[&](){
+                        // Bounded terrain check only on beam visits. delta includes
+                        // curvature, so recover altitude above the local sphere.
+                        double radius=bodyRadius(s.origin.planet)+s.origin.alt;
+                        double horizontal=hypot(offset.x,offset.y);
+                        int samples=clamp(int(horizontal/2000),2,16);
+                        for(int j=1;j<samples;++j){
+                            double t=double(j)/samples;
+                            Camera point=s.origin;
+                            point.translate(t*offset.x,t*offset.y);
+                            double altitude=hypot(radius+t*offset.z,t*horizontal)-radius+s.origin.alt;
+                            if(altitude<=max(0.,w.ground(point.lon,point.lat)))return false;
+                        }
+                        return true;
+                    });
+                }
+            });
+            if(s.rig->optic.style==fleet::Rig::OpticalDisplay::Legacy){
+                auto target=radar.find(radar.locked);
+                if(target)s.rig->optic.cue=body.attitude.inverse().rotate(target->offset);
+                else s.rig->optic.cue.reset();
+            }
         }
         effects.update(units,w,camera,dt);
     }

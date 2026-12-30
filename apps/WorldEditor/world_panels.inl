@@ -321,6 +321,20 @@ void specialPanel(int x,int y,int w)
                 });
             });
         }else if(weatherPage==1){
+            actionRow(string("Orbit / ")+orbitNames[previewOrbit],[]{previewOrbit=(previewOrbit+1)%3;});
+            headingRow("FULL ORBITAL EFFECT ABOVE 65 KM");
+            actionRow(string("Tone / ")+toneNames[previewTone],[]{previewTone=(previewTone+1)%ToneCount;});
+            if(previewTone!=Unmapped){
+                ostringstream ev;
+                ev<<setprecision(4)<<previewEV;
+                valueRow(previewTone==Manual?"Fixed EV":"EV offset",ev.str(),[](string s){
+                    previewEV=SkyWeather::number(s,-8,8);
+                });
+            }
+            pairRow(previewFog?"Haze on":"Haze off",[]{run(81);},
+                    previewClouds?"Clouds on":"Clouds off",[]{run(82);});
+            if(previewOrbit==1)
+                actionRow(previewOzone?"Ozone absorption on":"Ozone absorption off",[]{run(88);},previewOzone);
             cycle("Clarity",a.clarity,{"Off","Exceptional","Clear","Standard","Hazy"},[](Launch &n,int i){n.weather.clarity=i;});
             cycle("Air",a.airPreset,{"None","Inversion","Mist","Fog","Haze","Custom"},[](Launch &n,int i){n.weather.presetAir(i);});
             auto air=[&](string name,float SkyWeather::*member,float low,float high){

@@ -6,6 +6,7 @@
 #include "src/vehicles/loading/resource.h"
 #include <iomanip>
 #include <optional>
+#include "src/vehicles/instruments/awg9.h"
 namespace fleet
 {
 struct Rig
@@ -14,6 +15,9 @@ struct Rig
     Automobile car;
     size_t rotorMotor=0;
     bool hasJets=false;
+    optional<Awg9> radar;
+    bool combinedAirspeed=false, attitudeScreen=false, headingScreen=false;
+    double attitudePeriod=.015,headingPeriod=.1,headingAspect=.9;
     double bodySpan=0;
     struct Pose
     {
@@ -37,10 +41,38 @@ struct Rig
         bool scaled = false;
         bool hidden = false;
         Pose pose;
+        int suspensionWheel = -1;
     };
     struct Section
     {
-        string name, behavior, filter, target;
+        string name, behavior, target;
+        enum class Visibility { GreaterThan, GreaterOrEqual, LessThan, LessOrEqual, EqualTo,
+            NotEqualTo, RangeInnerIncl, RangeInnerExcl, RangeOuterIncl, RangeOuterExcl };
+        Visibility visibility=Visibility::GreaterThan;
+        double visibilityLow=0,visibilityHigh=1;
+        void setVisibility(string_view rule){
+            if(behavior!="Visibility" || rule.empty())return;
+            constexpr string_view names[]={"GreaterThan","GreaterOrEqual","LessThan","LessOrEqual",
+                "EqualTo","NotEqualTo","RangeInnerIncl","RangeInnerExcl","RangeOuterIncl","RangeOuterExcl"};
+            auto it=find(begin(names),end(names),rule);
+            if(it==end(names))throw runtime_error("Invalid VisibilityFilter in "+name);
+            visibility=Visibility(it-begin(names));
+        }
+        bool visible(double value) const {
+            switch(visibility){
+            case Visibility::GreaterThan:return value>threshold;
+            case Visibility::GreaterOrEqual:return value>=threshold;
+            case Visibility::LessThan:return value<threshold;
+            case Visibility::LessOrEqual:return value<=threshold;
+            case Visibility::EqualTo:return value==threshold;
+            case Visibility::NotEqualTo:return value!=threshold;
+            case Visibility::RangeInnerIncl:return value>=visibilityLow && value<=visibilityHigh;
+            case Visibility::RangeInnerExcl:return value>visibilityLow && value<visibilityHigh;
+            case Visibility::RangeOuterIncl:return value<=visibilityLow || value>=visibilityHigh;
+            case Visibility::RangeOuterExcl:return value<visibilityLow || value>visibilityHigh;
+            }
+            return false;
+        }
         int axis, steps, index;
         string item;
         double visualScale = 1;
@@ -92,6 +124,8 @@ struct Rig
         string name, source, units;
         int index;
         vector<Link> links;
+        double vsiLimit=0;
+        bool pairedDial=false;
         double exponent = 1;
     };
     struct Actuator
@@ -245,6 +279,14 @@ struct Rig
     vector<Rail> rails;
     vector<pair<V,V>> cables;
     V launchBar,tailHook;
+    struct HookHinge {
+        int node=-1;
+        V pivot;
+        double travel=0,hold=0,damping=0;
+        V tip(V deployed,double lift) const {
+            return pivot+Q::rotation(Y*lift).rotate(deployed-pivot);
+        }
+    } hookHinge;
     double launchSpeed=0, submerged=0;
     bool launchCommand=false;
     #include "src/simulation/propulsion/propeller.inl"
@@ -262,8 +304,16 @@ struct Rig
         vector<Nozzle> outlets;
         double capacity = 0, idlePph = 0;
         double up = 1.4, down = 1.4, idleForce = 0, egtIdle = 0, egtMil = 0, egtAb = 0;
+        double egtLag=0, indicatedEgt=-1;
         double throttle = 0, spool = 0, flow = 0, rpm = 0, force = 0;
         PropDrive prop;
+        char jetStartKey=0;
+        double startSeconds=-1;
+        static constexpr double startDuration=25.;
+        void requestJetStart(){
+            if(jetStartKey && !enabled && startSeconds<0 && (!metered || pounds>0))
+                startSeconds=0;
+        }
     };
     struct Image
     {
@@ -286,11 +336,13 @@ struct Rig
         string name;
         V eye, vr;
         double pitch;
+        int openSide=0; // stereo convention: -1 left, +1 right
     };
     vector<View> views;
     size_t view = 0;
     vector<string> foilNames;
     vector<double> width = vector<double>(3);
+    bool centerSteeringOnRetract = false;
     V seat, vrSeat;
     double pitch;
     Table altitude, mach;
@@ -347,10 +399,12 @@ struct Rig
         sections.resize(count());
         for (auto &s : sections)
         {
+            string filter;
             f >> quoted(s.name) >> quoted(s.behavior) >> s.axis >> s.gain >> s.low >> s.high >> s.pre >> s.scale >>
                 s.offset >> s.exponent >> s.squared >> s.steps >> s.speedScale >> s.inertia >> s.damping >>
-                s.quantize >> s.percent >> quoted(s.filter) >> s.threshold >> quoted(s.target) >> s.index >> s.mult >>
+                s.quantize >> s.percent >> quoted(filter) >> s.threshold >> quoted(s.target) >> s.index >> s.mult >>
                 s.bias;
+            s.setVisibility(filter);
             if (s.axis < 0 || s.axis >= 3 || s.scale == 0 || s.low > s.high)
                 throw runtime_error("Invalid section " + s.name);
             // Precompiled PCFS1 files share the original fixed surface table.
@@ -471,6 +525,11 @@ struct Rig
             setup(car);for(auto &d:car.extra)setup(d);
             for(auto &[i,state]:p.motors){
                 engines.at(i).enabled=state!="Off";
+                if(engines.at(i).jetStartKey){
+                    auto &jet=engines.at(i);
+                    jet.startSeconds=-1;
+                    if(!jet.enabled)jet.rpm=jet.spool=jet.burner=jet.flow=jet.force=0;
+                }
                 if(!heli.hubs.empty()&&i==rotorMotor){
                     heli.running=state!="Off";heli.rpm=heli.running?heli.target:0;
                 }

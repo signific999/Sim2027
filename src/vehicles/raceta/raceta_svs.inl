@@ -20,7 +20,7 @@ double svsExtent(World &world)const{
     if(!site)return 0;
     // Match the four or eight concentric geometry rings. Beyond them the
     // backdrop has no measured depth and must not acquire a false skyline.
-    return site->material>=1 && site->material<=4 ? 2020. : 31000.;
+    return site->material>=1 && site->material<=3 ? 2020. : 31000.;
 }
 void predictTerrain(World &world,double range){
     auto &body=vehicle.body;
@@ -67,7 +67,7 @@ void terrainHud(InstrumentList &d,World &world,V offset){
     double radius=bodyRadius(origin.planet),ceiling=min(50000.,radius*.06);
     double extent=svsExtent(world);
     if(!extent)return;
-    if(world.native)ceiling=min(ceiling,origin.planet==Body::Venus?2250.:extent==2020?4400.:26000.);
+    if(world.native)ceiling=min(ceiling,extent==2020?4400.:26000.);
     double fade=clamp((ceiling-clearanceM)/(.30*ceiling),0.,1.);
     if(!svs.mode || transfer || fade<=0)return;
     double range=min(85000.,sqrt(2*radius*(max(0.,clearanceM)+4500.)));

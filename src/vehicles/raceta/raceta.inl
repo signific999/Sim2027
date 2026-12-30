@@ -5,7 +5,7 @@ bool damp=true,throttleReady=false,toesReady=false;
 double stickPitch=0,stickRoll=0,strafe=0,reverse=0,braking=0,lastThrottle=0;
 V cruiseVelocity{};
 V liftJets[4]{};
-double rcsLoad=0;
+double rcsLoad=0,translationLoad=0;
 // Specific thrust along the hull axes, in m/s². Only the aft engines
 // receive the .veh main-engine rating. No gravity scaling on other worlds.
 static constexpr double standardG=9.80665, liftMax=1.15*standardG, rescueMax=1.35*standardG;
@@ -749,6 +749,8 @@ void cruiserStep(World &w,double dt){
         fire(X*(min(0.,command.x)*b.mass*.5),{10,side*3.,0});
         fire(Y*(command.y*b.mass*.5),{side*9.,0,0});
     }
+    // Keep translation separate from the attitude controller's RCS display.
+    translationLoad=clamp(max({-command.x/retroMax,abs(command.y)/lateralMax,-command.z/downMax}),0.,1.);
     rcsLoad=0;
     auto couple=[&](V arm,V axis,double torque){
         double force=clamp(torque/(2*arm.length()),-6000.,6000.);

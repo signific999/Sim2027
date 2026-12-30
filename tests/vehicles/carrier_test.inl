@@ -12,6 +12,48 @@ if(mode=="--carrier-test"){
         tickSea();
         s.advance(1./60,world);s.refreshDeck(1./60);j.advance(1./60,world);
     }};
+    if(recoveryTest){
+        int caught=-1;
+        double minPitch=90,maxRate=0,noseLoad=0;
+        check(j.recovery.active && j.host==&s && !j.rig->parking &&
+              j.rig->amount(j.rig->gearName)<.01 && j.rig->amount("Hook")>.99 &&
+              j.rig->amount("Flaps")>.99,"recovery configuration");
+        double runout=0,peakLift=0;
+        V catchPoint;
+        auto &b=j.vehicle.body;
+        for(int i=0;i<720;i++){
+            j.attach(scene.nearby(j.origin));
+            run(1);
+
+            V p=s.vehicle.body.attitude.inverse().rotate(fleet::delta(s.origin,j.origin));
+            double pitch=asin(clamp(b.attitude.rotate(X).z,-1.,1.))/rad;
+            if(j.wire>=0 && caught<0){
+                caught=j.wire;catchPoint=p;
+                cout<<"Capture at "<<(i+1)/60.<<" s, wire "<<4-caught<<", pitch "<<pitch<<" deg"<<endl;
+            }
+            if(j.wire>=0){
+                auto &h=j.rig->hookHinge;
+                peakLift=max(peakLift,j.hookLift/rad);
+                check(j.hookLift>=0 && j.hookLift<=h.travel &&
+                      abs((j.hookTip()-h.pivot).length()-(j.rig->tailHook-h.pivot).length())<1e-6,
+                      "hook travel and length");
+                runout=(p-catchPoint).dot(j.recovery.axis);
+                minPitch=min(minPitch,pitch);
+                maxRate=max(maxRate,b.attitude.inverse().rotate(b.omega(b.attitude,b.L)).y/rad);
+                double load=0;
+                for(auto &wheel:j.vehicle.spec.wheels)if(wheel.steers)load+=wheel.load;
+                noseLoad=max(noseLoad,load);
+            }
+            if((i+1)%30==0)cout<<(i+1)/60.<<" s deck x "<<p.x<<" z "<<p.z<<" vz "<<b.velocity.z<<" pitch "<<pitch<<" wire "<<(j.wire<0?0:4-j.wire)<<endl;
+        }
+        cout<<"Peak hook lift "<<peakLift<<" deg, resting lift "<<j.hookLift/rad<<" deg"<<endl;
+        cout<<"During arrest: min pitch "<<minPitch<<" deg, peak nose-down rate "<<maxRate
+            <<" deg/s, peak nose gear "<<noseLoad<<" N, runout "<<runout<<" m"<<endl;
+        check(peakLift>40 && j.hookLift>0 && j.hookLift/rad<peakLift-10 &&
+              minPitch>-5 && noseLoad>0,"loaded hook, pitch and return to steel");
+        check(caught==1 && runout>65 && runout<105 && !j.recovery.active && j.wire<0 && s.occupiedWires.empty() && scene.stopped(j,world),"automatic third wire recovery");
+        return 0;
+    }
     if(placementTest){
         auto &parked=*scene.units.at(2).sim;
         check(scene.occupied==1 && j.host==&s && parked.host==&s,"Maui crew and host");
@@ -708,7 +750,7 @@ if(mode=="--carrier-test"){
         j.origin=s.origin;j.origin.translate(arm.x,arm.y);j.origin.alt+=arm.z;
         b.attitude=ship.attitude*attitude;
         b.velocity=s.velocityAt(arm)+ship.attitude.rotate(velocity);
-        b.L={};j.u={};j.lever=0;j.rig->parking=false;j.tracking=false;
+        b.L=b.force=b.torque={};j.u={};j.lever=0;j.rig->parking=false;j.tracking=false;j.hookLift=0;
         for(auto &e:j.rig->engines)e.spool=0;
         for(auto &w:j.vehicle.spec.wheels)w.rate=w.load=w.compression=0;
     };
@@ -767,13 +809,25 @@ if(mode=="--carrier-test"){
         placeJet(p,{},X*65);
         j.deckForces(ship.attitude.rotate(p-X*.15),j.u);
         j.deckForces(ship.attitude.rotate(p+X*.15),j.u);
-        check(j.wire<0 && s.occupiedWires.empty() && b.force.length()==0,"false wire catch");
+        // A trailing hook can press on steel outside the pendant span, but
+        // there must be no arresting force along the landing area.
+        V reaction=ship.attitude.inverse().rotate(b.force);
+        check(j.wire<0 && s.occupiedWires.empty() && reaction.z>=0 &&
+              hypot(reaction.x,reaction.y)<=1e-6*reaction.z,"false wire catch");
     }
+    // The short, steeply banked entry skips the last wire with the
+    // mesh-corrected tip. Confirm the miss before testing a longer entry.
+    auto [lastA,lastB]=s.rig->cables.front();
+    V late=(lastA+lastB)*.5-lane.rotate(X*7);
+    late.z=29;
+    placeJet(late,lane*Q::rotation(Y*(-.04))*Q::rotation(X*.39),{65,9.5,-4.2});
+    run(35);
+    check(j.wire<0 && s.occupiedWires.empty() && localJet().x>lastA.x+10,"banked hook skip");
     struct Approach { int wire; double bank; };
     for(auto [n,bank]:std::array<Approach,5>{{{0,-.12},{1,.12},{2,.06},{3,0},{0,.39}}}){
         bool strike=bank>.3;
         auto [a,c]=s.rig->cables[n];
-        V p=(a+c)*.5-lane.rotate(X*7);
+        V p=(a+c)*.5-lane.rotate(X*(strike?28:7));
         p.z=strike?29:28.1;
         if(n==3)p={-156,-2,28.1};
         if(n==1)p=p+lane.rotate(Y*2);

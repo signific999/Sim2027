@@ -178,8 +178,9 @@ slabs, surface materials and the vehicle pad are synthesized. Regenerate
 with python tools/planetary/volcanic_fields.py after putting the source file at
 data/orbit/Magellan.tif from
 https://planetarymaps.usgs.gov/mosaic/Venus_Magellan_Topography_Global_4641m_v02.tif
-Venus uses a simplified CO2 lapse profile, warm diffuse illumination,
-distance extinction and an opaque cloud shell. The orbital map shows clouds.
+Venus uses a layered CO2-rich atmosphere, warm diffuse illumination,
+distance extinction and an advecting cloud deck. See [Venus](Venus.md)
+for the additional survey packs, regional entries and inspection views.
 
 The surfaceSites table in src/world/session.h supplies the projection anchor, signed
 height scale, datum, file stem, material and gravity. OrbitAtlas, World,
@@ -253,7 +254,7 @@ in world.hlsl. On Mercury, Europa, Enceladus and Io, eight 512-cell rings
 step from 1 m to 128 m spacing. The outermost square spans 65.5 km.
 Range blending into the orbital shell begins at 16.5 km horizontal range
 and reaches the shell at 30.6 km. The altitude transition spans 6.8 to
-26 km. Titan and Venus keep shorter grids under their dense atmospheres.
+26 km. Venus uses the same extended grid. Titan keeps a shorter grid under its haze.
 
 The two rolling height pages are 512 squared at 8 m and 1024 squared at
 64 m. Do not stretch blocks with the eye position. Use stable grid addresses

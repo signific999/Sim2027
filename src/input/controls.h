@@ -86,6 +86,7 @@ enum Action
     ShipUp, ShipDown, ShipLeft, ShipRight, ShipLevel, ShipStop, ShipFree, ShipDock, ShipCruise, ShipOrbit, ShipLand, ShipAtm, ShipAscent, ShipReverse, ShipSas, ShipVertical, ShipNeg, ShipPos, ShipTerrain,
     FalconLeft, FalconSwap, FalconRight, FalconLeftDim, FalconRange, FalconRightDim,
     FalconLeftBright, FalconMark, FalconRightBright, FalconNext, FalconClear, ShipLights, ShipPreset,
+    PropLeftPower, PropRightPower, PropLeftRPM, PropRightRPM, PropLeftMix, PropRightMix, PropPanel,
     Count
 };
 struct Definition
@@ -187,6 +188,13 @@ constexpr Definition actions[] = {
     {"F16 / Clear marks", VK_DECIMAL},
     {"Raceta / Cabin lights", 0},
     {"Raceta / Lighting preset", 0},
+    {"Twin piston / Left throttle", 0},
+    {"Twin piston / Right throttle", 0},
+    {"Twin piston / Left governor", 0},
+    {"Twin piston / Right governor", 0},
+    {"Twin piston / Left mixture", 0},
+    {"Twin piston / Right mixture", 0},
+    {"Piston / Instrument light rheostat", 0},
 };
 static_assert(size(actions) == Count);
 struct AxisPair

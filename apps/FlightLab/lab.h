@@ -18,9 +18,11 @@ struct Request
     map<string, string> overrides;
     Row values = {
         {"speed", 250},  {"altitude", 10000}, {"isa", 0},      {"alpha", 0}, {"beta", 0},  {"fuel", .5},  {"prop", 1},
+        {"ballast", 0},
         {"throttle", 1}, {"roll", 0},         {"pitch", 0},    {"yaw", 0},   {"p", 0},     {"q", 0},      {"r", 0},
         {"flaps", 0},    {"gear", 0},         {"duration", 6}, {"hold", 2},  {"input", 1}, {"settle", 10}};
     double headingGain=1;
+    double brakeAt=0, leftToe=0, rightToe=0;
     // Lab-only geometry and inertia perturbations. Never exported as vehicle tuning.
     Row hoverRig={{"cg-forward",0},{"cg-left",0},{"cg-up",0},{"ixx-scale",1},{"iyy-scale",1},
                   {"izz-scale",1},{"fin-scale",1}};
@@ -39,7 +41,7 @@ struct Result
 };
 inline const vector<string> tests = {"polar",    "tunnel",  "trim",      "roll-rate",  "pitch-rate",
                                      "yaw-rate", "doublet", "propeller", "envelope",   "map",
-                                     "climb",    "stall",   "max-speed", "sensitivity","taxi","takeoff","throttle-step"};
+                                     "climb",    "stall",   "max-speed", "sensitivity","taxi","takeoff","throttle-step","gear-roll"};
 inline const vector<string> heliTests={"hover","level-power","lift-ramp","transition-trim","forward-roll-pulse","forward-pitch-pulse","forward-yaw-pulse","rotor-stand","rotor-disc","tail-stand","hover-drift","pilot-hover","pilot-steady","hover-derivatives","head-roll-pulse","head-pitch-pulse","roll-pulse","pitch-pulse","yaw-pulse","collective-pulse","roll-doublet","pitch-doublet","yaw-doublet","rate-release","bank-release","pitch-release","engine-out","gust"};
 inline bool heliTest(const string &name){
     for(auto &t:heliTests)if(t==name)return true;
@@ -96,15 +98,19 @@ inline Row roadDefaults(string t,const string &vehicle,string planet="earth"){
 }
 
 
-inline bool runwayTest(const string &t){return t=="taxi" || t=="takeoff";}
+inline bool runwayTest(const string &t){return t=="gear-roll" || t=="taxi" || t=="takeoff";}
 inline Row runwayDefaults(const string &t)
 {
+    if(t=="gear-roll") return {{"duration",12},{"hold",5},{"input",.1},{"altitude",0},
+                               {"fuel",1},{"throttle",1},{"gear",1},{"speed",0}};
     return {{"duration",t=="taxi"?24.:40.},{"hold",t=="taxi"?2.:6.},{"altitude",0},
             {"input",t=="taxi"?.54:.35},{"fuel",1},{"throttle",t=="taxi"?.475:1.},{"gear",1},{"speed",0}};
 }
 double numeric(string s);
 Result run(Request request, atomic_bool *cancel = nullptr);
 void checkParity(string id);
+void checkDrag(string id);
+void checkAirbrake(string id);
 void checkInflow();
 void checkHead();
 void checkPilot();

@@ -136,6 +136,7 @@ struct Bench
             e.pounds *= val("fuel", 0, 1);
             v.fuel += e.pounds * .45359237;
         }
+        v.spec.dry += val("ballast", 0, 100000) * .45359237;
         v.body.mass = v.spec.dry + v.fuel;
         pose(val("alpha", -90, 90) * rad, val("beta", -80, 80) * rad,
              {val("p", -1200, 1200) * rad, -val("q", -1200, 1200) * rad, val("r", -1200, 1200) * rad});
@@ -290,8 +291,7 @@ struct Bench
                        a.zeroLift) /
                           a.liftSlope,
                       -.15, .2);
-            if (x.size() > 6)
-                x[6] = .52;
+            fill(x.begin() + 6, x.end(), .52);
         }
         if (climb)
         {
@@ -312,7 +312,25 @@ struct Bench
                 state[2] = 1;
             return balance(state, climb ? z[2] : 0);
         };
-        return dyn::solveBalance(x,lo,hi,residual);
+        if (!maximum || !rig.hasProps)
+            return dyn::solveBalance(x,lo,hi,residual);
+        // Full power can balance drag on both sides of the power curve.
+        // Try several governor states and keep the fastest converged root.
+        Vec best = x;
+        double error = numeric_limits<double>::infinity();
+        for (double pitch : {.52, .35, .65, .8})
+        {
+            Vec trial = x;
+            fill(trial.begin() + 6, trial.end(), pitch);
+            double norm = dyn::solveBalance(trial,lo,hi,residual);
+            if (isfinite(norm) && (error >= .001 ? norm < error : norm < .001 && trial[2] > best[2]))
+            {
+                best = trial;
+                error = norm;
+            }
+        }
+        residual(best);
+        return error;
     }
     Row sample()
     {
@@ -352,7 +370,7 @@ struct Bench
                 tip = max(tip, hypot(omega * d.radius, axial) / sound);
             }
         double bank = atan2(q.rotate(Y).z, q.rotate(Z).z) / rad;
-        return {{"Altitude_ft", env.altitude / .3048},
+        Row row{{"Altitude_ft", env.altitude / .3048},
                 {"TAS_mps", speed.length()},
                 {"SweepTravel_deg",v.sweepDegrees},
                 {"KIAS", indicated(speed.length(), a)},
@@ -406,6 +424,18 @@ struct Bench
                 {"Fuel_lbph", flow},
                 {"Mass_kg", b.mass},
                 {"ExcessPower_kW", b.force.dot(b.velocity) * .001}};
+        if (rig.engines.size() > 1)
+            for (size_t i = 0; i < rig.engines.size(); ++i)
+            {
+                auto &e = rig.engines[i];
+                if (e.prop.disks.empty()) continue;
+                string prefix = "Engine" + to_string(i + 1) + "_";
+                row[prefix + "RPM"] = e.rpm;
+                row[prefix + "PropRPM"] = e.rpm * e.prop.disks.front().ratio;
+                row[prefix + "Thrust_N"] = e.force;
+                row[prefix + "Manifold_inHg"] = e.prop.mp;
+            }
+        return row;
     }
 };
 
@@ -445,8 +475,9 @@ vector<Row> experiment(const Model &m, const Request &request, atomic_bool *canc
             throw runtime_error("No positive lift in stall sweep");
         auto air = b.env.atmosphere();
         double speed =
-            sqrt(2 * (m.spec.dry + m.spec.fuel * a.at("fuel")) * b.env.gravity / (air.density * m.spec.area * best));
+            sqrt(2 * b.v.body.mass * b.env.gravity / (air.density * m.spec.area * best));
         return {{{"StallSpeed", request.unit == "kias" ? indicated(speed, air) : speed / factor(request.unit, air)},
+                 {"Mass_kg", b.v.body.mass},
                  {"TAS_mps", speed},
                  {"KIAS", indicated(speed, air)},
                  {"Valid", 1},
@@ -682,7 +713,7 @@ Result run(Request req, atomic_bool *cancel)
             req.sweep=="beta" || req.sweep=="p" || req.sweep=="q" || req.sweep=="r"))
             throw runtime_error("Runway tests start from rest on the gear");
         if (!req.trace && req.range.empty()) out.x="altitude";
-        out.y=req.trace?"Ground_kt":req.test=="taxi"?"PeakGround_kt":"Run_m";
+        out.y=req.trace?"Ground_kt":req.test=="gear-roll"?"PeakYaw_dps":req.test=="taxi"?"PeakGround_kt":"Run_m";
     }
     vector<double> altitudes{a.at("altitude")};
     if (!req.altitudes.empty())
@@ -805,6 +836,97 @@ static void checkPanelLoads(const Model &model)
     v.wakes={{X*3+p.arm,X,1,500}};
     if (!(sample({2,1,.02,-.1}).force.z>mid.force.z))
         throw runtime_error("Panel slipstream failed");
+}
+// Hold attitude and controls fixed. Difference identical copies so panel,
+// rotor and propulsion loads do not contaminate the body drag measurement.
+void checkDrag(string id)
+{
+    auto folder=fs::path("vehicles")/id;
+    auto m=definitions(folder).empty() && fs::is_directory(folder) ? fleet::load(folder) : model(id,true);
+    bool rotor=m.native && !m.native->heli.hubs.empty();
+    if (!rotor && m.spec.kind!=Kind::Rotor && m.spec.kind!=Kind::Wing)
+        throw runtime_error("Expected an aircraft");
+    Environment env{};
+    auto area=rotor ? m.native->heli.dragArea.x : m.spec.area*m.spec.aero.drag;
+    if (!(area>0)) throw runtime_error("Missing body drag area");
+    cout<<"Aircraft,TAS_mps,BodyCdA_m2,BodyDrag_N,MidStrokeGear,MidStrokeDrag_N,GearDrag_N,BodyPitch_Nm,GearPitch_Nm\n";
+    for (double speed : {40.,80.})
+    {
+        auto sample=[&](double gear,bool drag) {
+            Vehicle v(m.spec);
+            v.body.velocity=X*speed;
+            Controls u{};
+            u.gear=gear;
+            if (m.native)
+            {
+                auto rig=*m.native;
+                rig.startup(false,"",&v);
+                if (rotor && !drag) rig.heli.dragArea={};
+                auto a=rig.findAct(rig.gearName);
+                if (a) a->value=a->target=lerp(a->open,a->shut,gear);
+                Camera camera{};
+                u=rig.evaluate({},v,camera,env,step);
+                // A staged actuator can complete leg movement before the end of its stroke.
+                if (!rotor && (!a || !(u.gear>=0 && u.gear<=1) ||
+                               (gear!=.5 && abs(u.gear-gear)>1e-5)))
+                    throw runtime_error("Gear actuator mismatch "+id+" "+to_string(u.gear));
+            }
+            if (!drag) v.spec.aero.drag=0;
+            v.applyForces(u,env);
+            return pair{v.body,u.gear};
+        };
+        auto clean=sample(0,true).first,off=sample(0,false).first,down=sample(1,true).first;
+        auto [half,command]=sample(.5,true);
+        double q=.5*env.atmosphere().density*speed*speed;
+        double body=off.force.x-clean.force.x,gear=clean.force.x-down.force.x;
+        double pitch=clean.torque.y-off.torque.y,gearPitch=down.torque.y-clean.torque.y;
+        double partial=clean.force.x-half.force.x;
+        cout<<id<<","<<speed<<","<<area<<","<<body<<","<<command<<","<<partial<<","<<gear<<","<<pitch<<","<<gearPitch<<"\n";
+        if (!(abs(body-q*area)<.01 && abs(pitch)<.01 && abs(gearPitch)<.01 &&
+              abs(partial-command*gear)<.01 && abs(half.torque.y-clean.torque.y)<.01 &&
+              abs(gear-(m.native && !rotor ? .025*q*m.spec.area : 0))<.01))
+            throw runtime_error("Drag isolation failed "+id);
+    }
+}
+void checkAirbrake(string id)
+{
+    auto m=model(id,true);
+    auto count=count_if(m.spec.panels.begin(),m.spec.panels.end(),[](auto &p){return p.brake;});
+    if (!count) throw runtime_error("No airbrake panels");
+    cout<<"Aircraft,Panels,TAS_mps,Alpha_deg,AddedDrag_N,DeltaPitch_Nm,RetractedDragDelta_N\n";
+    for (double speed : {80.,160.})
+        for (double alpha : {0.,3.})
+        {
+            Request req;
+            req.unit="mps";
+            req.values["altitude"]=0;
+            req.values["speed"]=speed;
+            req.values["alpha"]=alpha;
+            req.values["gear"]=req.values["flaps"]=0;
+            Bench clean(m,req),test(m,req);
+            // Advance identical constrained runs so startup transients cancel.
+            for (bool extend : {true,false})
+            {
+                test.rig.command("B","Airbrake");
+                for (int i=0;i<int(6/step);++i)
+                {
+                    clean.evaluate(step);
+                    test.evaluate(step);
+                }
+                clean.loads();
+                test.loads();
+                auto a=clean.sample(),b=test.sample();
+                double drag=b.at("Drag_N")-a.at("Drag_N");
+                double pitch=b.at("AirframePitch_Nm")-a.at("AirframePitch_Nm");
+                if (extend) cout<<id<<","<<count<<","<<speed<<","<<alpha<<","<<drag<<","<<pitch;
+                else cout<<","<<drag<<"\n";
+                if (!isfinite(pitch) || !(extend ? drag>0 : abs(drag)<.01 && abs(pitch)<.01))
+                    throw runtime_error("Airbrake force check failed");
+                for (auto &p:test.v.spec.panels)
+                    if (p.brake && (abs(p.angle)>.01)!=extend)
+                        throw runtime_error("Airbrake panel travel mismatch");
+            }
+        }
 }
 void checkParity(string id)
 {

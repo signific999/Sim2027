@@ -1,5 +1,7 @@
 # Legacy vehicle XML inventory
 
+For the current simulator start with [Native vehicle definitions](NativeVehicle.md).
+
 Inventory of public properties in PCFS90/Loader/XMLObjects.cs. Names below are C# members. Serialization attributes can change the wire name, for example VehicleCategory is Category. This is a schema reference, not a claim of runtime support.
 
 | Class | Properties and fields |

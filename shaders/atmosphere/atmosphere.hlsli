@@ -131,11 +131,10 @@ float4 integrateAir(float3 ray,float distanceM,int quality){
           float phase=.23+.29*glare+.58*pow(mu,42);
           light+=direct*day*smoothstep(0,.055,sun.y)*(phase*occlusion-(.23+.21*glare));
        }
-       [branch]if(quality>0 && switches.z>0 && day<.99){
+       [branch]if(quality>0 && switches.z>0 && sun.y<-.025){
           float2 ll=geo.xy+samplePos.xz*llScale;
           float2 uv=(ll+float2(180,-90))/float2(360,-180);
-          float city=nightMap.SampleLevel(linearS,uv,1.5);
-          light+=float3(1,.53,.23)*(.11*city*(1-day));
+          light+=cityUplight(uv,.5*(height+next))*(.065*(1-smoothstep(-.16,-.025,sun.y)));
        }
        float absorbed=1-exp(-optical);
        result+=trans*absorbed*light;
@@ -159,6 +158,16 @@ float4 marchAir(float2 pixel,float2 size,float z,int quality){
 // A cloud is a separate radiance source. Only integrate the air between
 // that source and the eye. Skip detached ground fog for rays entirely above it.
 float4 cloudAir(float4 source,float3 ray,float distanceM){
+ float w=orbitWeight();
+ float table=tableWeight();
+ [branch]if(table>0 && source.a>=.0001){
+   float3 air=tableAir(source.rgb,source.a,ray,distanceM);
+   [branch]if(table<1)air=lerp(orbitAir(source.rgb,source.a,ray,distanceM),air,table);
+   source.rgb=air;
+ }else if(w>0 && source.a>=.0001){
+   float3 orbital=orbitAir(source.rgb,source.a,ray,distanceM);
+   source.rgb=lerp(source.rgb,orbital,w);
+ }
  [branch]if(source.a<.0001 || lighting[airBase+12].x==0)return source;
  float4 layer=lighting[airBase],opt=lighting[airBase+1];
  float d=min(105000.,distanceM);

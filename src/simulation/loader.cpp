@@ -1,4 +1,5 @@
 #include "src/vehicles/pcfs.h"
+#include "src/input/actor.h"
 namespace fleet
 {
 namespace legacy
@@ -152,6 +153,8 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
             assets.files.push_back(tire);
         if (!w.attr("ParentObject").empty())
             assets.animated.emplace(exterior, w.attr("ParentObject"));
+        if (!w.attr("SuspensionNode").empty())
+            assets.animated.emplace(exterior, w.attr("SuspensionNode"));
     }
     for (auto &motor : motors)
     {
@@ -172,6 +175,29 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
     r.wheelRimsOutward = assets.isCar = car;
 
     auto &av=root.child("Avionics");
+#include "src/vehicles/loading/radar.inl"
+    for(auto &action:av.child("Actions").children){
+        if(action.child("Active").text!="true")continue;
+        auto &name=action.child("Name").text;
+        bool attitude=name=="F14VDI_ATTD" || name=="VDI";
+        if(!attitude && name!="F14HSD" && name!="HSD")continue;
+        auto &args=action.child("Arguments").children;
+        if(!args.empty()){
+            double ms=number(args[0].text,"screen period (ms)");
+            if(ms<=0)throw runtime_error("Invalid screen period for "+name);
+            (attitude?r.attitudePeriod:r.headingPeriod)=ms*.001;
+        }
+        if(!attitude && args.size()>2){
+            r.headingAspect=number(args[2].text,"HSD aspect");
+            if(r.headingAspect<=0 || r.headingAspect>2)throw runtime_error("Invalid HSD aspect");
+        }
+        auto &materials=action.child("Materials").children;
+        if(materials.empty())throw runtime_error("Missing display material for "+name);
+        for(auto &material:materials)
+            if(material.text.empty() || !assets.cruiserPanels.emplace(material.text,attitude?4:5).second)
+                throw runtime_error("Invalid display material for "+name);
+        (attitude?r.attitudeScreen:r.headingScreen)=true;
+    }
     for(auto [key,id]:{pair{"RotorFlightScreen",4},pair{"RotorPowerScreen",5}}){
         auto label=av.attr(key);
         if(!label.empty())assets.cruiserPanels.emplace(label,id);
@@ -236,6 +262,20 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
         if (!fixed && !assets.ids.count({exterior, w.attr("ParentObject")}))
             throw runtime_error("Missing wheel parent " + w.attr("ParentObject"));
         r.parent[i] = fixed ? -1 : assets.ids.at({exterior, w.attr("ParentObject")});
+        // Optional lower piston/fork, in the same bind space as the wheel.
+        auto lower = w.attr("SuspensionNode");
+        if (!lower.empty())
+        {
+            auto it = assets.ids.find({exterior, lower});
+            if (it == assets.ids.end())
+                throw runtime_error("Missing suspension node " + lower);
+            auto &node = r.nodes.at(it->second);
+            if (node.parent != r.parent[i] || node.suspensionWheel >= 0)
+                throw runtime_error("Invalid suspension parent or duplicate binding for " + lower);
+            node.suspensionWheel = int(i);
+        }
+        if (w.attr("CenterOnRetract") == "true" && w.attr("Steer") == "true")
+            r.centerSteeringOnRetract = true;
         r.width[i] = attr(w, "Width") * .0254;
         auto &wheel = s.wheels.emplace_back();
         wheel.axleOffset = -number(w.attr("Offset", "0"), "Offset") * .3048;
@@ -258,6 +298,10 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
         }
         wheel.driven = w.attr("Drive") == "true";
         wheel.corneringSlope=number(w.attr("CorneringSlope","7"),"CorneringSlope");
+        wheel.taxiCornering=number(w.attr("TaxiCornering","1.35"),"TaxiCornering");
+        if(wheel.taxiCornering<=0)throw runtime_error("Invalid taxi cornering coefficient");
+        wheel.brakeGripLimit=number(w.attr("BrakeGripLimit","0"),"BrakeGripLimit");
+        if(wheel.brakeGripLimit<0 || wheel.brakeGripLimit>1)throw runtime_error("Invalid brake grip limit");
         if (wheel.corneringSlope<=0) throw runtime_error("Invalid tire cornering slope");
         wheel.spring = num(w, "SuspensionStiffness");
         wheel.damper = num(w, "SuspensionDamping");

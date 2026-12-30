@@ -195,8 +195,13 @@ float4 psTone(float4 pos:SV_Position):SV_Target{
  }
  [branch]if(lighting[airBase+12].z>0)c=previewDeck(c,pos.xy);
  [branch]if(lighting[airBase+11].x>0)c+=runwayLight.Load(int3(int2(pos.xy),0)).rgb;
- if(control.z>=0){
-   c*=exp2(eyeEV.Load(int3(0,0,0))+control.y);
+ // Negative modes: -1 clamp, -2 fixed simulator EV, -3 GlobeDemo.
+ if(control.z==-3){
+   c=1-exp(-c*2*exp2(control.y));
+ }else if(control.z!=-1){
+   float ev=control.y;
+   if(control.z>=0)ev+=eyeEV.Load(int3(0,0,0));
+   c*=exp2(ev);
    // Linear midtones, smooth shoulder, gentle desaturation at extreme peaks.
    float peak=max(c.x,max(c.y,c.z));
    float excess=max(0,peak-.58);

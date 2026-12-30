@@ -141,8 +141,22 @@ inline int testF15()
                      [](auto &p){return bool(p.polar);})==9, "Eagle surface tables");
     auto &rig = *model.native;
     checkAltimeterDrum(rig, v, "ALTDigit2");
-    require(model.pcfs && rig.sections.size() == 105 && rig.groups.size() == 42 && rig.nodes.size() == 99,
+    require(model.pcfs && rig.sections.size() == 105 && rig.groups.size() == 43 && rig.nodes.size() == 99,
             "rig counts");
+    require(any_of(rig.groups.begin(),rig.groups.end(),[](auto &g){
+        return g.name=="NoseWheelSteering" && g.source=="TaxiSteering";
+    }),"separate taxi steering group");
+    {
+        Vehicle sample(model.spec);
+        auto deficit=[&](double angle){
+            sample.body.velocity={150*cos(angle*rad),0,-150*sin(angle*rad)};
+            sample.body.force={};sample.body.torque={};
+            sample.applyForces(Controls{},Environment{});
+            return sample.liftDeficit;
+        };
+        require(model.options.dynamicAir && deficit(4)<.08 && deficit(28)>.18 &&
+                deficit(4)<.08,"buffet onset and release");
+    }
     auto value = [&](string name) {
         for (auto &s : rig.sections)
             if (s.name == name)
@@ -160,7 +174,8 @@ inline int testF15()
     auto c = rig.evaluate(u, v, camera, env, 0);
     require(abs(value("StabilatorL") + 11.25) < .001 && abs(value("StabilatorR") + 33.75) < .001, "relative coupling");
     require(abs(c.roll - .25) < 1e-6 && abs(c.pitch - .5) < 1e-6 && abs(c.yaw - .5) < 1e-6, "airfoil response");
-    require(abs(rig.steering / rad - 13.75) < .001 && v.spec.wheels[0].brake == .7 && v.spec.wheels[1].brake == 0,
+    // Half pedal at rest, linear TaxiSteering with a -65 degree section gain.
+    require(abs(rig.steering / rad - 32.5) < .001 && v.spec.wheels[0].brake == .7 && v.spec.wheels[1].brake == 0,
             "steering and differential brakes");
     require(abs(rig.width[0] - .2286) < 1e-6 && abs(v.spec.wheels[2].radius - .2032) < 1e-6, "wheel dimensions");
     for (auto &e : rig.engines)

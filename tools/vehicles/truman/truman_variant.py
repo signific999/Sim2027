@@ -227,6 +227,7 @@ exec(compile(Path('tools/vehicles/truman/truman_finishes.py').read_text(encoding
 tree=ET.parse(base/'carrier-template.xml')
 root=tree.getroot()
 root.set('Name','Truman')
+root.set('Category','Marine')
 # BridgeGlass is a single two-sided sheet, not a paired canopy.
 root.set('GlassReflection','0.36')
 root.set('CompanionORM','true')

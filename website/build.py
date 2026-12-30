@@ -3,7 +3,7 @@ from pathlib import Path
 from html import escape
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
-release=repo+'-Content/releases/tag/titan-001'
+release=repo+'-Content/releases/tag/rc6-001'
 # Slug, category, title, type, description, second paragraph, field exercise, screenshots
 fleet=[
 ('f14b','Air','F-14B Tomcat','Variable-sweep fighter',
@@ -21,6 +21,11 @@ fleet=[
 'The simulated airframe includes retractable gear, a moving canopy, speed brakes and incremental flap settings. The cockpit has separate camera settings for desktop and headset use. Weapons are disabled.',
 'With the default bindings and Num Lock on, use keypad 1 and 3 to cycle display pages. Keypad 2 swaps the two screens.',
 'falcon:Airborne|falcon-seat:Flight displays|falcon-ground:On the ground'),
+('p38','Air','P-38 Lightning','Twin-engine fighter',
+'Two engine nacelles extend into long tail booms. The pilot sits between them in a narrow central pod with a clear view over the nose.',
+'Look left across the wing to see how close the engine sits to the cockpit. Compare that view with the paired engine instruments on the panel. The aircraft comes with 18 paint schemes.',
+'Choose World War II / P-38 Lightning in Setup. Start in flight over Utah, hold the ridge on the horizon and compare the left and right gauges as you change power.',
+'p38:VehicleEditor studio|p38-seat:Over Utah|p38-panel:Instrument panel|p38-wing:View across the wing'),
 ('p51','Air','P-51D Mustang','Propeller aircraft',
 'The Mustang pairs a piston engine with a constant-speed propeller. The governor changes blade pitch as the engine load changes.',
 'The propeller lever commands between 1,600 and 3,000 engine RPM. At low power the governor can reach its pitch limit, letting engine speed drop below the selected value.',
@@ -105,6 +110,7 @@ gallery=[
 ('catapult','Flight','Sunset on Catapult 1','An F-14B Tomcat holds at full afterburner aboard USS Harry S. Truman as the last sunlight catches the swells off Oahu.'),
 ('sweep','Flight','Wings swept back','The Tomcat’s planform stands out against city blocks.'),
 ('hangar','Water','Below the flight deck','Daylight enters the hangar through the openings along the hull.'),
+('venus-ovda','Space','Beneath the clouds of Venus','Amber haze softens the ridges of Ovda Regio. The Venus surveys package combines radar imagery with reconstructed relief.'),
 ('titan','Space','Amber horizon','The haze over Titan softens the outlines of the distant hills.'),
 ('dusk','Atmosphere','Last light','The underside of the clouds warms as the runway falls into shadow.'),
 ('falcon-seat','Flight','Over the ridge','The flight display sits between the pilot and the approaching mountains.'),
@@ -123,7 +129,7 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/titan-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
+<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
 <main>{content}</main>
 <footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose vehicles, scenery and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>
@@ -155,16 +161,16 @@ page('index.html','Overview',f"""
 <section id="fleet"><small>Vehicle guide</small><h2>Choose your vehicle</h2>
 <p>Explore the detailed simulator models and variants. Each guide includes simulator features, several camera views and a short exercise.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
-<section id="content"><small>Content and tools</small><h2>What comes with RC5.4?</h2>
-<p>Select Scenery / Moon and Copernicus (4.47 GiB download, 7.94 GiB installed). Select Kestrel and Armored Car + EV with Moon for Copernicus. Select Explorer with Moon for LunarOrbit.</p>
+<section id="content"><small>Content and tools</small><h2>What comes with RC6?</h2>
+<p>Fly the <a href="p38.html">P-38 Lightning</a> or select Venus surveys for regional radar and stereo terrain. Setup adds Surfaces and Orbital Atlas automatically. Select Kestrel too for a drive at Venera 13.</p>\n<p>Select Scenery / Moon and Copernicus (4.47 GiB download, 7.94 GiB installed). Select Kestrel and Armored Car + EV with Moon for Copernicus. Select Explorer with Moon for LunarOrbit.</p>
 <p>Select Scenery / Mars and Jezero (3.78 GiB download, 7.94 GiB installed). Select Kestrel with Mars to explore Meridian House in Jezero. Moon and Orbital Atlas are independent options.</p>
 <p>Select Solar System / Surfaces to include the Orbital Atlas and 826 MiB of additional terrain. Explore Mercury, Venus, Io, Europa, Enceladus, Ganymede, Callisto, Mimas, Tethys, Dione and Rhea. On Titan, visit the Huygens channel, equatorial dunes and northern shore. Select Armored Car + EV with Surfaces to install the three Titan rover launch scripts.</p>
 <p>RC4.3 improves the Great Salt Lake shoreline and low-gravity rover handling. Setup includes ten more manuals.</p>
-<p>Select Solar System / Orbital Atlas for 16 orbital views, including the moons of Jupiter and Saturn. Open scripts/launch/Run-Solar-System.cmd, then use Page Up and Page Down to change destinations. The optional 875 MiB download uses the RC4.3 runtime.</p>
+<p>Select Solar System / Orbital Atlas for 16 orbital views, including the moons of Jupiter and Saturn. Open scripts/launch/Run-Solar-System.cmd, then use Page Up and Page Down to change destinations. The optional 875 MiB download includes the orbital textures.</p>
 <p>Press <kbd>Ctrl+Tab</kbd> to switch between desktop and OpenXR during a session. RC4.2 also updates desktop mirroring in VR.</p>
 <p>Choose <a href="kestrel.html">Kestrel 6×6 Expedition Rover</a> under Cars and Trucks for a 362 KiB download. Drive it on Earth in Free exploration.</p>
-<p>RC4 adds Bavaria Sport, Armored Car with its electric variant, and Raceta. Choose Bavaria Sport, Hawaii and Truman together for the TrumanElevator scenario. Earth Starter pairs the Trainer with Utah scenery and global elevation data. Choose Marine / USS Harry S. Truman in setup and start TrumanPacific to command the carrier. Demo Vehicles groups Trainer and six optional samples. Choose F-14B, F-15D, F-16, P-51 or R44 individually. Select both F-14B and Truman for the TomcatPacific catapult start. Select Scenery / Hawaii together with Truman and the F-14B for four carrier scenarios off Oahu and Maui. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
-<p>Download the unsigned Windows installer and allow 34 GiB free for a full installation. Choose Install / verify, then open Run-Sim2027.cmd. Select the tools pack to run FlightLab experiments with these five aircraft.</p>
+<p>RC4 adds Bavaria Sport, Armored Car with its electric variant, and Raceta. Choose Bavaria Sport, Hawaii and Truman together for the TrumanElevator scenario. Earth Starter pairs the Trainer with Utah scenery and global elevation data. Choose Marine / USS Harry S. Truman in setup and start TrumanPacific to command the carrier. Demo Vehicles groups Trainer and six optional samples. Choose F-14B, F-15D, F-16, P-38, P-51 or R44 individually. Select both F-14B and Truman for the TomcatPacific catapult start. Select Scenery / Hawaii together with Truman and the F-14B for four carrier scenarios off Oahu and Maui. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
+<p>Download the unsigned Windows installer and allow 36 GiB free for a full installation. Choose Install / verify, then open Run-Sim2027.cmd. Select the tools pack to run FlightLab experiments with these five aircraft.</p>
 <a class="textlink" href="{release}">Read the release notes ↗</a></section></div>""",'Overview')
 page('gallery.html','Gallery',f"""
 <div class="wrap"><section><small>{len(gallery)} simulator captures</small><h1>Screenshot gallery</h1>

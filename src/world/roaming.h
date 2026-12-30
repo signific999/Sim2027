@@ -1,23 +1,18 @@
 #pragma once
+#include <optional>
+#include "src/world/venus_survey.h"
 // Rolling tangent pages. All samples use body-fixed coordinates. Mapping the
 // source read-only lets Windows page in only the strips that a route touches.
 namespace roaming {
-constexpr double radians=.017453292519943295;
-struct Chart {
- double lon,lat,r,shiftX=0,shiftZ=0;
- pair<double,double> ll(double x,double z) const{
-    x+=shiftX;z+=shiftZ;
-    double a=lat*radians,b=lon*radians;
-    double u=r*cos(a)-z*sin(a),v=r*sin(a)+z*cos(a);
-    return {remainder(b+atan2(x,u),2*3.141592653589793)/radians,atan2(v,hypot(u,x))/radians};
- }
- pair<float,float> xy(double longitude,double latitude) const{
-    double a=lat*radians,b=latitude*radians,d=(longitude-lon)*radians;
-    double k=sin(a)*sin(b)+cos(a)*cos(b)*cos(d);
-    if(k<=0)return {1e9f,1e9f};
-    return {float(r*cos(b)*sin(d)/k-shiftX),float(r*(cos(a)*sin(b)-sin(a)*cos(b)*cos(d))/k-shiftZ)};
- }
-};
+using planet::radians;
+using planet::Chart;
+inline bool legacyVenus(){
+    static const bool enabled=[]{
+        char flag[2]{};
+        return GetEnvironmentVariableA("SIM2027_LEGACY_VENUS",flag,2)==1 && flag[0]=='1';
+    }();
+    return enabled;
+}
 struct Source {
  Body body;
  Chart origin{};
@@ -25,23 +20,19 @@ struct Source {
     vector<short> regional;
     // Same texel centres, signed decode and feather as iceHeight in world.hlsl.
     float regionalHeight(float x,float z,float fallback)const{
-        float extent=max(abs(x),abs(z));
-        if(regional.empty()||extent<=1900||extent>=31500)return fallback;
-        float u=x/32+1024,v=z/32+1024;
-        auto p=&regional[int(v)*2048+int(u)];
-        u-=int(u);v-=int(v);
-        float measured=datum+((p[0]*(1-u)+p[1]*u)*(1-v)+(p[2048]*(1-u)+p[2049]*u)*v)*(8192.f/32767);
-        auto fade=[](float t){t=clamp(t,0.f,1.f);return t*t*(3-2*t);};
-        return fallback+(measured-fallback)*fade((extent-1900)/1700)*fade((31500-extent)/7000);
+        return planet::regionalHeight(regional,2048,32,datum,8192.f/32767,x,z,fallback,1900,31500,1700,7000);
     }
 
  const unsigned char* file=nullptr;
+ std::optional<planet::GlobalGrid> grid;
+ unique_ptr<VenusSurvey> magellan;
  int width=0,offset=0;
  Source(const Source&)=delete;
  explicit Source(Body b):body(b){
     bool titan=b==Body::Titan;
     if(!titan&&b!=Body::Venus&&b!=Body::Mercury)return;
     bool venus=b==Body::Venus;
+    if(venus)magellan=make_unique<VenusSurvey>();
     width=venus?8192:23040; offset=venus?0:92981;
     if(titan){width=4096;offset=0;}
     auto f=CreateFileA(titan?"data/orbit/Titan.global":venus?"data/orbit/Venus.global":"data/orbit/MercuryDEM.tif",
@@ -59,30 +50,26 @@ struct Source {
         if(file)UnmapViewOfFile(file);
         throw runtime_error("Invalid global elevation raster");
     }
+    grid.emplace(std::span<const unsigned char>(file+offset,size_t(width)*width),width,
+        b==Body::Mercury?0.:-180.,1.,venus?-800.:titan?360.:0.,
+        magellan?magellan->material.data():std::span<const unsigned char>{});
  }
  ~Source(){if(file)UnmapViewOfFile(file);}
- double survey(double lon,double lat) const{
-    if(!file)return 0;
-    double u=(lon+(body==Body::Mercury?0:180))*width/360.-.5;
-    double v=clamp((90-lat)*width/360.-.5,0.,width*.5-1.);
-    int i=(int(floor(u))+width*2)%width,j=int(v);
-    u-=floor(u);v-=j;
-    double total=0,weight=0;
-    for(int y=0;y<2;++y)for(int x=0;x<2;++x){
-        short h;
-        memcpy(&h,file+offset+2*(min(j+y,width/2-1)*width+(i+x)%width),2);
-        if(h<=-30000)continue;
-        double w=(x?u:1-u)*(y?v:1-v);
-        total+=h*w;weight+=w;
-    }
-    if(weight<1e-9)return 0;
-    if(body==Body::Titan)return total/weight+360; // local reference near mean radius
-    if(body==Body::Venus)return total/weight-800;
+ planet::Sample measurements(double lon,double lat) const{
+    auto sample=grid?grid->sample(lon,lat):planet::Sample{};
+    if(magellan)magellan->tiles.apply(lon,lat,sample);
+    return sample;
+ }
+ double survey(double lon,double lat,double* radar=nullptr) const{
+    auto s=measurements(lon,lat);
+    if(!s.valid)return 0;
+    if(radar && s.hasMaterial)*radar=s.radar;
+    if(body!=Body::Mercury)return s.height();
     // At a pole every meridian meets. The terminal MESSENGER row
     // varies by up to 484 m. Collapse it to its mean over the inner cap.
     double t=clamp((90-abs(lat))/.125,0.,1.);
     double pole=lat>0?-2266.1437065972223:136.68224826388888;
-    return .5*(pole+(total/weight-pole)*t*t*(3-2*t))-300;
+    return .5*(pole+(s.base-pole)*t*t*(3-2*t))-300;
  }
  static double noise(double x,double y,double z,unsigned seed){
     int a=int(floor(x)),b=int(floor(y)),c=int(floor(z));
@@ -102,7 +89,23 @@ struct Source {
     double r=bodyRadius(body),a=lat*radians,b=lon*radians;
     double x=r*cos(a)*cos(b),y=r*cos(a)*sin(b),z=r*sin(a);
     auto n=[&](double scale){return noise(x/scale,y/scale,z/scale,713u*unsigned(body)+unsigned(scale));};
-    double h=survey(lon,lat);
+    double radar=126,h=survey(lon,lat,&radar);
+    if(magellan){
+        // In the survey path, radar controls shading only. Keep physical
+        // height independent of view distance, material packs and detail level.
+        if(!legacyVenus())return h;
+        // Legacy generated relief for comparisons with earlier releases.
+        // Cross-cutting ridges in rough uplands, low flow margins on plains.
+        double rough=clamp((radar-113)/65.,0.,1.)*clamp((90-abs(lat))/3.,0.,1.);
+        double fold=clamp((h+400)/3300.,0.,1.)*(.24+.76*rough);
+        double warp=n(1280),detail=n(205);
+        double a1=abs(remainder((.73*x+.38*y-.47*z)/1570+.55*warp+.06*detail,1.));
+        double a2=abs(remainder((.47*x-.6*y+.65*z)/870+.32*warp,1.));
+        double ridge=max(0.,1-5*a1)+.64*max(0.,1-7*a2);
+        h+=(6+14*rough)*n(640)+(2+6*rough)*detail+fold*78*(ridge-.29);
+        h+=(1-fold)*2.3*tanh(5*(warp+.21*detail));
+        return h+(fine?(.46+rough*1.4)*n(64)+(.13+.49*rough)*n(20):0);
+    }
     if(body==Body::Titan){
         // Reconcile legacy local zeroes gradually, independently of the active page.
         for(int k=0;k<3;++k){
@@ -164,7 +167,7 @@ struct Source {
         double ridges=1-abs(n(1800));
         h+=(body==Body::Io?510:170)*n(7900)+(body==Body::Io?170:85)*ridges*ridges*ridges;
     }
-    double gain=body==Body::Venus?.44:body==Body::Enceladus?1.45:1;
+    double gain=body==Body::Enceladus?1.45:1;
     h+=gain*(22*n(640)+6*n(205));
     if(fine)h+=gain*(1.45*n(64)+.34*n(20));
     return h;
@@ -175,7 +178,7 @@ struct Page {
  Chart chart;
  float ox=0,oz=0;
  vector<float> nearGrid,farGrid;
- Page(const Source& src,Chart c,float datum):chart(c),nearGrid(N*N),farGrid(4*N*N){
+ Page(const Source& src,Chart c,float datum,const Page* previous=nullptr):chart(c),nearGrid(N*N),farGrid(4*N*N){
     auto [lon0,lat0]=c.ll(0,0);
     if(!src.regional.empty()){
         auto [e,n]=src.origin.xy(lon0,lat0);
@@ -186,22 +189,25 @@ struct Page {
     Chart start=synthetic?Chart{spec->longitude,spec->latitude,c.r}:c;
     auto [sx,sz]=start.xy(lon0,lat0);
     float pad=synthetic?float(src.height(start.lon,start.lat,true)):0;
-    for(int y=0;y<N;++y)for(int x=0;x<N;++x){
-        auto sample=[&](int spacing){
-            auto [lon,lat]=chart.ll((x-N/2)*spacing,(y-N/2)*spacing);
-            return float(src.height(lon,lat,spacing==8)-datum);
-        };
-        float h=sample(8);
-        if(!src.regional.empty())h=src.regionalHeight(ox+(x-N/2)*8,oz+(y-N/2)*8,h+datum)-datum;
-        if(synthetic){
-            float t=clamp((hypotf(sx+(x-N/2)*8,sz+(y-N/2)*8)-16)/48,0.f,1.f);
-            h=pad+(h-pad)*t*t*(3-2*t);
+    // Layered bodies apply authored overrides after filling the base. Never
+    // copy an already blended strip back as an unmodified survey.
+    if(src.body!=Body::Venus || synthetic || !src.regional.empty())previous=nullptr;
+    auto build=[&](int side,int spacing,vector<float>& dst,const vector<float>* old){
+        planet::fillGrid(side,spacing,c,previous?&previous->chart:nullptr,
+            old?std::span<const float>(*old):std::span<const float>{},dst,
+            [&](double lon,double lat){return float(src.height(lon,lat,spacing==8)-datum);});
+    };
+    build(N,8,nearGrid,previous?&previous->nearGrid:nullptr);
+    build(2*N,64,farGrid,previous?&previous->farGrid:nullptr);
+    if(synthetic || !src.regional.empty()){
+        for(int y=0;y<N;++y)for(int x=0;x<N;++x){
+            auto &h=nearGrid[y*N+x];
+            if(!src.regional.empty())h=src.regionalHeight(ox+(x-N/2)*8,oz+(y-N/2)*8,h+datum)-datum;
+            if(synthetic){
+                float t=clamp((hypotf(sx+(x-N/2)*8,sz+(y-N/2)*8)-16)/48,0.f,1.f);
+                h=pad+(h-pad)*t*t*(3-2*t);
+            }
         }
-        nearGrid[y*N+x]=h;
-    }
-    for(int y=0;y<2*N;++y)for(int x=0;x<2*N;++x){
-        auto [lon,lat]=chart.ll((x-N)*64,(y-N)*64);
-        farGrid[y*2*N+x]=float(src.height(lon,lat,false)-datum);
     }
  }
  float sample(float x,float z)const{
