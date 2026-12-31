@@ -1,6 +1,7 @@
 """Regenerate GitHub Pages from the repository root with python website/build.py."""
 from pathlib import Path
 from html import escape
+from worlds import systems, giants
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
 release=repo+'-Content/releases/tag/rc7-001'
@@ -31,12 +32,17 @@ fleet=[
 'The propeller lever commands between 1,600 and 3,000 engine RPM. At low power the governor can reach its pitch limit, letting engine speed drop below the selected value.',
 'Start in level flight. Set a propeller speed and ease back on the throttle. Watch the tachometer for the point where the governor runs out of adjustment.',
 'mustang:Over Utah|mustang-seat:Instrument panel|mustang-ground:Tailwheel stance|flyby:Underside'),
+('ah64','Air','AH-64 Apache','By request only · Preview',
+'The Apache has a tandem cockpit. The rear position sits higher, giving the pilot a view over the forward station.',
+'Compare the windscreen framing and the instrument panels from the two seats. The external view comes from VehicleEditor.',
+'Preview only. The AH-64 is held pending license confirmation and is unavailable in the public installer.',
+'apache-seat0:First cockpit view|apache-seat1:Second cockpit view|apache-profile:VehicleEditor profile'),
 ('r44','Air','Robinson R44','Light helicopter',
 'The R44 replaces a runway takeoff with a balance of collective, cyclic and pedal inputs. Its open forward view makes small movements against the pavement easy to spot.',
 'The runway start gives you a cold helicopter. An airborne Salt Lake City entry applies hover trim once. From there, keeping the aircraft over a fixed point is up to you.',
 'Pick a mark on the ground, raise collective gently and use small cyclic corrections to keep the mark in the same part of the windshield.',
 'robinson:Runway stance|robinson-seat:Pilot seat|robinson-front:Rotor and skids'),
-('corvette','Ground','Corvette C6','Sports car',
+('corvette','Ground','Corvette C6','Sports car · Preview',
 'The Corvette is a preview only and is unavailable for download. On Utah’s Alpine Loop, the Corvette’s long hood frames a narrow ribbon of pavement. Look through the bend toward the next stand of trees to judge how early to turn.',
 'Start the engine in neutral and listen for the idle to settle near 900 RPM. The wheel drive responds to gear selection and throttle, and the car slows under engine braking when you lift off in gear.',
 'Hold S to start, select first with 1 and accelerate with A. Follow a painted line from the driver’s seat before checking the car’s position from outside.',
@@ -76,6 +82,11 @@ fleet=[
 'Select Raceta + Scout rover and cargo pods under Fictional. Start Run-Scout-Earth.cmd in scripts/launch. Add Surfaces for Run-Scout-Titan.cmd and its view across the dunes.',
 'Open CARGO with Ctrl+Shift+9. Choose DEPLOY and wait for the ramp to extend. Select ROLL OUT, then approach the stopped rover and use Enter or exit to board.',
 'scout-rollout:Leaving the lift|scout-deck:Inside the pod|scout-driver:Driving position|scout-parked:Detached pods'),
+('scout-carrier','Space','Raceta Scout Expedition','Spacecraft with rover pod',
+'This Raceta configuration trades the standard freight module for a detachable Scout pod. Its lift carries the rover from the bay to the ground.',
+'For the Earth exercise, select Raceta + Scout rover and cargo pods in Setup. Add Surfaces for Titan. The carrier retains the standard flight controls while the CARGO panel manages the lift and rover.',
+'Launch Run-Scout-Earth.cmd. Leave 15 metres clear to port, open CARGO with Ctrl+Shift+9 and choose DEPLOY. Once the ramp opens, select ROLL OUT.',
+'scout-deck:Inside the carrier bay|scout-rollout:Deploying Scout|scout-parked:Detached pods|scout-freight:Freight exchange'),
 ('raceta','Space','Raceta','Hover and orbital spacecraft',
 'Raceta can lift vertically, translate sideways and transition to forward flight. The Scout Expedition configuration carries a six-wheel rover in a detachable pod.',
 'Assisted flight levels the craft when the stick returns to center. Stop and hover first commands braking above 40 m/s. The automatic approach slows the vehicle before beginning its descent.',
@@ -134,7 +145,7 @@ def picture(key,name,caption,group=''):
 def filters(groups):
     return '<div class="filters" aria-label="Filter by subject">'+''.join(f'<button aria-pressed="{str(g=="All").lower()}">{g}</button>' for g in ['All']+groups)+'</div>'
 def page(file,title,content,active):
-    links=[('index.html','Overview'),('index.html#fleet','Vehicles'),('gallery.html','Gallery'),('tour.html','Tour')]
+    links=[('index.html','Overview'),('index.html#fleet','Vehicles'),('worlds.html','Worlds'),('gallery.html','Gallery'),('tour.html','Tour')]
     nav=''.join(f'<a href="{link}"'+(' aria-current="page"' if label==active else '')+f'>{label}</a>' for link,label in links)
     html=f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -156,7 +167,7 @@ for i,(slug,group,name,kind,lead,detail,exercise,views) in enumerate(fleet):
     page(slug+'.html',name,f"""
     <div class="wrap"><div class="trail"><a href="index.html#fleet">← All vehicles</a><a href="{after[0]}.html">Next · {after[2]} →</a></div>
     <div class="vehicle"><article><small>{kind}</small><h1>{name}</h1><p class="intro">{lead}</p><p>{detail}</p>
-    <aside><small>Try it in the simulator</small><p>{exercise}</p></aside>{'<a class="textlink" href="gallery.html#roads">Explore the road network →</a>' if slug in ('corvette','bavaria','armored') else ''}</article>
+    <aside><small>{'Availability' if slug=='ah64' else 'Try it in the simulator'}</small><p>{exercise}</p></aside>{'<a class="textlink" href="gallery.html#roads">Explore the road network →</a>' if slug in ('corvette','bavaria','armored') else ''}</article>
     <div class="shots">{photos}</div></div></div>""",'Vehicles')
 page('index.html','Overview',f"""
 <div class="hero"><div><small>Desktop &amp; OpenXR · Windows</small><h1>Sim<span>2027</span></h1>
@@ -169,8 +180,12 @@ page('index.html','Overview',f"""
 <article>{image('ship','Wake behind the Truman')}<h3>Moving surfaces</h3><p>Drive beneath an elevated freeway, climb a forested canyon or take the helm in a rolling swell. <a class="textlink" href="gallery.html#roads">Explore the road network →</a></p></article>
 <article>{image('plumes','Saturn above Enceladus')}<h3>Other worlds</h3><p>Drive a rover through the lunar highlands, survey a channel on Mars or look back at Saturn from Enceladus. Gravity changes the way you brake, steer and hover.</p></article>
 </div><a class="textlink" href="gallery.html">Browse the screenshot gallery →</a></section>
+<section class="atlas-link"><div><small>World guide</small><h2>Planets and moons</h2>
+<p>Trace the ice on Europa, look down into Jezero crater and fly above the cloud belts of Jupiter. Compare distant and close views of every destination.</p>
+<a class="textlink" href="worlds.html">Explore all {sum(len(group) for _,group in systems)} worlds →</a></div>
+<a href="worlds.html#io">{image('io-high','Io from orbit')}</a><a href="worlds.html#io">{image('io-low','The plume at Pele on Io')}</a></section>
 <section id="fleet"><small>Vehicle guide</small><h2>Choose your vehicle</h2>
-<p>Explore the detailed simulator models and variants. Each guide includes simulator features, several camera views and a short exercise.</p>
+<p>Choose a vehicle to see its controls, capabilities and camera views. The AH-64 and Corvette are previews only.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
 <section id="content"><small>Content and tools</small><h2>What comes with RC7?</h2>
 <p>Take <a href="scout.html">Scout</a> to the dunes of Titan aboard <a href="raceta.html">Raceta</a>. Select Raceta + Scout rover and cargo pods together with Surfaces. For Mercury, choose Mercury surveys to add regional terrain and orbital imagery.</p>
@@ -186,7 +201,7 @@ page('index.html','Overview',f"""
 <a class="textlink" href="{release}">Read the release notes ↗</a></section></div>""",'Overview')
 page('gallery.html','Gallery',f"""
 <div class="wrap"><section><small>{len(gallery)} simulator captures</small><h1>Screenshot gallery</h1>
-<p>Open a frame to see the full view. Use the arrow keys to move between images and Escape to return.</p>
+<p>Visit <a class="textlink" href="worlds.html">Planets and moons</a> for paired views. Open a frame to see the full view. Use the arrow keys to move between images and Escape to return.</p>
 <div class="shortcuts"><a href="#roads">Explore the road network →</a><a href="#atmosphere">Compare visibility →</a></div>
 {filters(['Roads','Atmosphere','Flight','Water','Space'])}
 <div id="roads" class="road-guide" hidden>
@@ -208,3 +223,24 @@ page('gallery.html','Gallery',f"""
 <img id="compare" alt="Clear air above Provo" src="views/provo-air.webp" loading="lazy">
 </div></div>
 <div class="grid gallery">{''.join(picture(key,name,caption,group) for key,group,name,caption in gallery)}</div></section></div>""",'Gallery')
+
+
+def pair(name, label, note):
+    key=name.lower()
+    far,near=('earth','lake-ember') if name=='Earth' else (key+'-high',key+'-low')
+    caption='Closer orbit' if name in giants else 'Low altitude'
+    return f"""<article class="world" id="{key}">
+    <div class="world-title"><h3>{name}</h3><a href="#destinations">Destinations ↑</a></div>
+    <div class="pair">{picture(far,name+' · From orbit',note)}{picture(near,name+' · '+caption+' · '+label,note)}</div>
+    <p>{note}</p></article>"""
+
+jump=''.join(f'<a href="#{name.lower()}">{name}</a>' for _,group in systems for name,_,_ in group)
+rows=''.join(f'<section class="system"><small>0{i} / 0{len(systems)}</small><h2>{title}</h2>'+''.join(pair(*entry) for entry in group)+'</section>' for i,(title,group) in enumerate(systems,1))
+page('worlds.html','Planets and moons',f"""
+<div class="wrap atlas"><section id="destinations">
+<small>World guide · {sum(len(group) for _,group in systems)} destinations</small>
+<h1>Planets and moons</h1>
+<p class="intro">Start in orbit and descend toward the landscape. On Jupiter, Saturn, Uranus and Neptune the second view stays in orbit above the clouds. These four worlds have no landing sites.</p>
+<div class="world-jump">{jump}</div>
+<p>Open either image to enlarge it. Use the arrow keys to compare views. The simulator combines survey data with illustrative relief and simulated lighting. <a class="textlink" href="{repo}/blob/main/manuals/user/OrbitalAtlas.md">Read the atlas guide →</a></p>
+</section>{rows}</div>""",'Worlds')
