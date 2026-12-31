@@ -1,5 +1,9 @@
 # Sim2027 Content Manager
 
+## Standalone Scout
+
+Select `vehicle-Scout` to drive Kestrel Scout independently. The `vehicle-Raceta` option declares `requires="vehicle-Scout"` to include it automatically. Both choices support the solo start. In the public catalog, add `solar-terrain` to enable the solo Titan start. The original expedition and exchange scripts require Raceta. The manager resolves comma-separated prerequisite option IDs before selecting conditional scenario packs.
+
 ## Player workflow
 
 For a pre-manager installation, close the simulator and editors, download the new setup once and choose the existing installation directory. Confirm the installed options and use **Install / verify**. Existing packages initially show **Verify existing**. Setup checks their files before writing a receipt. Modified files stop installation, recognized prior files receive adjacent backups, and unchecking an option leaves it in place.
@@ -19,7 +23,7 @@ Preferences, verified feeds and downloaded manager versions live per Windows use
 
 The published public certificate is [Sim2027-Release.cer](Sim2027-Release.cer). Its SHA-256 is `3575B6149B69FED38F40EBB8B471F3D7C980164606EECC1E1D53951398B3B4CD`. Both Windows installers carry the project signature. The certificate is self-signed. Leave the Windows root store unchanged. Compare the first download with the published SHA-256. After installation the manager verifies each release using the embedded public key.
 
-Release manager-001 uses sequence 1 and manager version 1. Use sequence 2 or higher next. Verify a release offline with `Sim2027-Setup-CLI.exe --verify-feed Sim2027-Update.dat` in the folder with both installers. Keep all previous asset releases available.
+Release manager-001 uses sequence 1 and manager version 1. Release scout-001 uses sequence 2 and manager version 2. Use sequence 3 or higher next. Verify a release offline with `Sim2027-Setup-CLI.exe --verify-feed Sim2027-Update.dat` in the folder with both installers. Keep all previous asset releases available.
 
 ## Publisher workflow
 

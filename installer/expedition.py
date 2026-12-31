@@ -49,9 +49,9 @@ def expedition_fixture(packs):
             *(f"data/orbit/{i}.vec" for i in range(601,607))}
     subset = {}
     for group, items in packs.items():
-        if group in ("vehicle-Raceta", "runtime"):
+        if group in ("vehicle-Raceta", "vehicle-Scout", "runtime"):
             subset[group] = items
-        elif group in ("core","orbit","auto:vehicle-Raceta","auto:vehicle-Raceta,orbit"):
+        elif group in ("core","orbit","auto:vehicle-Raceta","auto:vehicle-Raceta,orbit","auto:vehicle-Scout,orbit"):
             subset[group] = [(p,n) for p,n in items if n in keep or
                              n.startswith(("actors/", "airports/KSLC/", "scripts/launch/Run-Scout-", "scripts/launch/Run-Cargo-",
                                            "scenarios/Scout", "scenarios/CargoExchange", "sounds/Tires/"))]

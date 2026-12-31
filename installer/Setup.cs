@@ -114,6 +114,17 @@ partial class Setup : Form {
     static XElement[] SelectParts(IEnumerable<string> ids) {
         var wanted=new HashSet<string>(ids);
         wanted.Add("core");wanted.Add("runtime");
+        // Resolve the catalog's optional prerequisites before choosing scenario packs.
+        var queue=new Queue<string>(wanted);
+        while(queue.Count>0){
+            string id=queue.Dequeue();
+            var option=options.FirstOrDefault(o=>Id(o)==id);
+            if(option==null)throw new Exception("Unknown selection: "+id);
+            string required=(string)option.Attribute("requires");
+            if(!String.IsNullOrEmpty(required))
+                foreach(string dependency in required.Split(','))
+                    if(wanted.Add(dependency))queue.Enqueue(dependency);
+        }
         if(wanted.Contains("venus") || wanted.Contains("mercury"))wanted.Add("solar-terrain");
         if(wanted.Contains("solar-terrain"))wanted.Add("orbit");
         if(wanted.Any(id=>!options.Any(o=>Id(o)==id)))throw new Exception("Unknown selection");

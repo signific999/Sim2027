@@ -4,7 +4,7 @@ from html import escape
 from worlds import systems, giants
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
-release=repo+'-Content/releases/tag/manager-001'
+release=repo+'-Content/releases/tag/scout-001'
 # Slug, category, title, type, description, second paragraph, field exercise, screenshots
 fleet=[
 ('f14b','Air','F-14B Tomcat','Variable-sweep fighter',
@@ -67,6 +67,11 @@ fleet=[
 'Six independently sprung wheels share a 300 kW electric drive and a 360 kWh battery. In normal and crawl modes the rear axle steers opposite the front. Crab steering turns all six wheels in parallel.',
 'Choose Cars and Trucks / Kestrel in Setup and start Free exploration on Earth. Select Mars with Kestrel for Jezero. For Copernicus select Moon, Kestrel and Armored Car + EV together. Stop above a slope. Check the grade on the survey display, then use Ctrl+I in Normal view to compare the driver and mast sightlines.',
 'kestrel:Lunar rille|kestrel-seat:Survey display|kestrel-mars:Martian channel'),
+('scout','Ground','Kestrel Scout 6×6','Open electric rover',
+'Drive Scout straight onto the Utah scrubland or across the dunes of Titan. Its open driving position gives you a clear view of the ground just ahead of the front wheels.',
+'The six-wheel Scout uses a 90 kW electric motor and a 98 kWh battery. Choose Cars and Trucks / Kestrel Scout 6x6 in Content Manager 2. It runs independently of Raceta and the larger Kestrel.',
+'Open Run-Scout-Solo.cmd in scripts/launch to start in Utah. Add Solar System / Surfaces for Run-Scout-Solo-Titan.cmd. Compare how the suspension settles after crossing a ridge in each environment.',
+'scout-solo:Utah scrubland|scout-solo-seat:Driving position|scout-solo-titan:Titan dunes|scout-solo-rear:Rear deck'),
 ('truman','Sea','USS Harry S. Truman','Aircraft carrier · Deck operations',
 'Approach the carrier from astern off Oʻahu. The angled landing area, island and open hangar make the ship a moving airfield.',
 'The hull samples the water across a grid of buoyancy points. Waves lift the bow and stern at different times, and a change of heading alters how the carrier rolls in the swell.',
@@ -77,11 +82,6 @@ fleet=[
 'Look through the forward windows past the instruments to the deck. The night view makes the contrast between illuminated controls and the dark sea particularly clear.',
 'Choose MauiCarrier with Hawaii, Truman and the F-14B installed. Compare the heading readout with the line of the deck and the horizon outside.',
 'helm:Helm station|rain:Forward windows|night-watch:Night watch|island:Bridge exterior'),
-('scout','Space','Kestrel Scout 6×6','Expedition rover',
-'Scout rides inside a detachable pod under Raceta. The lift lowers the rover to the ground and a ramp opens to port. You can watch it roll clear before boarding.',
-'Select Raceta + Scout rover and cargo pods under Fictional. Start Run-Scout-Earth.cmd in scripts/launch. Add Surfaces for Run-Scout-Titan.cmd and its view across the dunes.',
-'Open CARGO with Ctrl+Shift+9. Choose DEPLOY and wait for the ramp to extend. Select ROLL OUT, then approach the stopped rover and use Enter or exit to board.',
-'scout-rollout:Leaving the lift|scout-deck:Inside the pod|scout-driver:Driving position|scout-parked:Detached pods'),
 ('scout-carrier','Space','Raceta Scout Expedition','Spacecraft with rover pod',
 'This Raceta configuration trades the standard freight module for a detachable Scout pod. Its lift carries the rover from the bay to the ground.',
 'For the Earth exercise, select Raceta + Scout rover and cargo pods in Setup. Add Surfaces for Titan. The carrier retains the standard flight controls while the CARGO panel manages the lift and rover.',
@@ -93,6 +93,7 @@ fleet=[
 'Start Run-Cargo-Exchange.cmd. Open CARGO with Ctrl+Shift+9, release the freight pod and confirm within five seconds. Wait for POD RELEASED before lifting clear. Target the Scout pod for pickup.',
 'raceta:Hover departure|raceta-seat:Flight deck|raceta-ground:Aft view|scout-freight:Freight exchange|scout-parked:Scout and freight pods')]
 gallery=[
+('scout-solo-titan','Space','Six wheels on Titan','Kestrel Scout on the equatorial dunes. The solo start puts you in the rover at ground level.'),
 ('scout-rollout','Space','Scout rolls out','The lift lowers Scout beneath Raceta. The six-wheel rover rolls down the ramp to port.'),
 ('lightning','Flight','Silver over Salt Lake','Sunlight runs along the polished wing and engine nacelles as the P-38 Lightning banks over the valley.'),
 ('oahu-sunbreak','Atmosphere','A break over O\u02bbahu','The sun peeks through a gap in the clouds, lighting their edges above the island.'),
@@ -151,7 +152,7 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/manager-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
+<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/scout-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
 <main>{content}</main>
 <footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose vehicles, scenery and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>
@@ -188,9 +189,9 @@ page('index.html','Overview',f"""
 <p>Choose a vehicle to see its controls, capabilities and camera views. The AH-64 and Corvette are previews only.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
 <section id="content"><small>Content and tools</small><h2>What comes with RC7?</h2>
-<p><strong>Content Manager 1.0</strong> adds update notifications to the RC7 launcher. Download setup once, close Sim2027 and choose your existing folder. Confirm your packs and select Install / verify. Open Sim2027-Content.exe to see new packs and manage updates. Run-Sim2027.cmd checks daily. Only the manager updates automatically.</p>
+<p><strong>Content Manager 2</strong> adds the standalone Scout option. If you have the original manager, open it and check for updates. For a first installation, download setup and choose an installation folder. Confirm your packs and select Install / verify. Open Sim2027-Content.exe to see new packs and manage updates. Run-Sim2027.cmd checks daily. Only the manager updates automatically.</p>
 <p>The installers use a self-signed certificate. Windows may show an untrusted publisher warning. <a class="textlink" href="{release}">Check the installer SHA-256 and release notes →</a></p>
-<p>Take <a href="scout.html">Scout</a> to the dunes of Titan aboard <a href="raceta.html">Raceta</a>. Select Raceta + Scout rover and cargo pods together with Surfaces. For Mercury, choose Mercury surveys to add regional terrain and orbital imagery.</p>
+<p>Choose <a href="scout.html">Kestrel Scout 6×6</a> under Cars and Trucks to drive it independently. Add Surfaces for Titan. The <a href="scout-carrier.html">Raceta Scout Expedition</a> includes the rover automatically. For Mercury, choose Mercury surveys to add regional terrain and orbital imagery.</p>
 <p>Fly the <a href="p38.html">P-38 Lightning</a> or select Venus surveys for regional radar and stereo terrain. Setup adds Surfaces and Orbital Atlas automatically. Select Kestrel too for a drive at Venera 13.</p>\n<p>Select Scenery / Moon and Copernicus (4.47 GiB download, 7.94 GiB installed). Select Kestrel and Armored Car + EV with Moon for Copernicus. Select Explorer with Moon for LunarOrbit.</p>
 <p>Select Scenery / Mars and Jezero (3.78 GiB download, 7.94 GiB installed). Select Kestrel with Mars to explore Meridian House in Jezero. Moon and Orbital Atlas are independent options.</p>
 <p>Select Solar System / Surfaces to include the Orbital Atlas and 826 MiB of additional terrain. Explore Mercury, Venus, Io, Europa, Enceladus, Ganymede, Callisto, Mimas, Tethys, Dione and Rhea. On Titan, visit the Huygens channel, equatorial dunes and northern shore. Select Armored Car + EV with Surfaces to install the three Titan rover launch scripts.</p>

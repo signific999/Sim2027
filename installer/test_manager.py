@@ -16,12 +16,15 @@ def prepare(path, number):
     xml = ET.Element('catalog', source='https://github.com/signific999/Sim2027-Content/releases/download/test-'+str(number))
     sets = {'core': ('starter.dat', b'land'), 'runtime': ('game.dat', b'old' if number==1 else b'updated'),
             'rover':('rover.dat', b'vehicle')}
+    sets['carrier']=('carrier.dat', b'carrier')
     if number>1:
         sets['island']=('island.dat', b'new content')
         sets['auto:rover,island']=('visit.dat', b'scenario')
     for group,(name,data) in sets.items():
         if not group.startswith('auto:'):
-            ET.SubElement(xml, 'option', id=group, title=group)
+            option=ET.SubElement(xml, 'option', id=group, title=group)
+            if group=='carrier':
+                option.set('requires','rover')
         package=path/(name+'.zip')
         with zipfile.ZipFile(package,'w') as z:
             z.writestr(name,data)
@@ -63,6 +66,10 @@ $key.Dispose()
     run('--profile-test')
     run('--install',a,dest,'rover')
     assert (dest/'Sim2027-Content.exe').is_file()
+    assert not (dest/'carrier.dat').exists()
+    ship=work/'ship'
+    run('--install',a,ship,'carrier')
+    assert (ship/'carrier.dat').exists() and (ship/'rover.dat').exists()
     serve(a)
     run('--test-ui',dest,work/'preview.png')
     assert (work/'preview.png').stat().st_size > 1000
