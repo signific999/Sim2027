@@ -78,10 +78,11 @@ struct Expedition {
         if(mast && camera.mounted)return;
         if(camera.mounted && s && s->model.options.mast){
             auto q=s->vehicle.body.attitude;
-            width=.284;
-            center=q.rotate(V{2.251,0,1.315})-delta(s->origin,camera);
+            const auto &mount=s->model.options;
+            width=mount.surveyWidth*.5;
+            center=q.rotate(mount.surveyCenter)-delta(s->origin,camera);
             right=q.rotate(Y*(-1));
-            up=q.rotate(V{sin(.23),0,cos(.23)});
+            up=q.rotate(mount.surveyUp);
         }
         gpu.parts.push_back({pack(center,6),pack(right*width),pack(up*(width*.625)),{}, {1,1,1,1}});
     }

@@ -4,6 +4,7 @@ namespace fleet
 {
 #include "spin_render.inl"
 #include "ship_visibility.inl"
+#include "aircraft_lights.inl"
 void Rig::illuminate(GPU &gpu,const Vehicle &v,size_t first,double altitudeM,V wind)
 {
     if(!optic.style)return;
@@ -50,11 +51,19 @@ void Rig::illuminate(GPU &gpu,const Vehicle &v,size_t first,double altitudeM,V w
 }
 void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bool showWheels)
 {
+    refreshCluster(); // Parked vehicles skip dynamics while the signal clock advances.
     auto &model = upload(gpu);
     Pose body{offset * (-1), v.body.attitude};
+    if(exteriorLights.searchIndex>=0){
+        auto &lamp=exteriorLights.lights[exteriorLights.searchIndex];
+        nodes[lamp.node].rotation=cruiserLamps.aim(lamp.restAxis);
+    }
     for (auto &n : nodes)
     {
-        Pose p = n.parent < 0 ? body : nodes.at(n.parent).pose;
+        n.coverLevels=0;
+        bool podRoot=mountPod.detached && (n.mesh==bay.mesh || int(&n-nodes.data())==mountPod.node);
+        Pose p = podRoot && (n.parent<0 || int(&n-nodes.data())==mountPod.node) ? mountPod.pose :
+            n.parent < 0 ? body : nodes.at(n.parent).pose;
         n.pose.q = p.q * n.rotation;
         n.pose.offset = p.apply(n.pivot + n.shift) - n.pose.q.rotate(n.pivot);
         if (n.suspensionWheel >= 0)
@@ -68,6 +77,9 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
         if (n.parent >= 0)
             n.hidden |= nodes.at(n.parent).hidden;
     }
+    int lamps=0;
+    if (!mountPod.only && !exteriorLights.lights.empty() && offset.dot(offset) < 6500.*6500.)
+        lamps=drawAircraftLights(gpu, body, v.body.velocity.length());
     auto pack = [](V v) { return XMFLOAT4(float(v.x), float(v.z), float(v.y), 0); };
     if(hangarGrid && (!gpu.hangarGrid || offset.length()<gpu.hangarPose[0].w)){
         gpu.hangarGrid=hangarGrid;
@@ -125,25 +137,23 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
         }
     }
     // Six camera bits followed by eight two-bit lens levels, exactly representable in a float.
-    int lamps=0;
-    auto powered=[&](const string &source){
-        if(source=="Always")return true;
-        if(source=="Engine")return car.running;
-        if(source=="Reverse")return v.gear<0;
-        if(source=="Brake")return any_of(sections.begin(),sections.end(),[](const auto &s){
-            return s.target=="MainBrakes" && s.value>.02;
-        });
-        return car.switches.at(source);
+
+    using LightInput=Automobile::LightInput;
+    bool braking=!car.fixtures.empty() && any_of(sections.begin(),sections.end(),[](const auto &s){
+        return s.target=="MainBrakes" && s.value>.02;
+    });
+    auto powered=[&](const LightInput &source){
+        return car.lightPower(source,braking,v.gear<0);
     };
     for(const auto &f:car.fixtures){
-        if(!powered(f.source) || (!f.requiresOn.empty() && !powered(f.requiresOn)) ||
-           (!f.unlessOn.empty() && powered(f.unlessOn)))continue;
+        if(!powered(f.source) || (f.requiresOn.kind && !powered(f.requiresOn)) ||
+           (f.unlessOn.kind && powered(f.unlessOn)))continue;
         if(f.lens>=0){
             int shift=6+2*f.lens;
             if(((lamps>>shift)&3)<f.level)lamps=(lamps & ~(3<<shift)) | (f.level<<shift);
         }else if(gpu.lights.size()<GPU::maxLights && offset.length()<f.range+300){
             V relative=body.apply(f.at);
-            if(f.source=="Always" && relative.length()>f.range+22)continue;
+            if(f.source.kind==LightInput::Always && relative.length()>f.range+22)continue;
             auto p=pack(relative),axis=pack(body.q.rotate(f.axis));
             p.w=float(f.range);axis.w=float(f.cone);
             gpu.lights.push_back({p,axis,{float(f.rgb.x),float(f.rgb.y),float(f.rgb.z),float(f.size)},
@@ -192,7 +202,7 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
         auto &params = gpu.meshes.back().transform;
         params.z.w = float(model.base);
         params.origin.w = car.active() ? float(car.brightness) : instrumentLight;
-        params.y.w = float(lamps);
+        params.y.w = float(!exteriorLights.physical && d.node>=0 && !exteriorLights.lights.empty() ? nodes[d.node].coverLevels : lamps);
     };
     struct Exposure {double mix, arc; bool drawn=false;};
     vector<Exposure> exposure;
@@ -290,6 +300,7 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
         gpu.parts.push_back(fan);
         return true;
     };
+    const double viewDistance = offset.length();
     for (auto &d : batches)
     {
         if(isolatedLevel>=0){
@@ -307,7 +318,9 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
             }
             if((above && zone==1) || (below && zone==2))continue;
         }
-        if (offset.length() > d.range * magnification)
+        bool separate=mountPod.detached && (d.mesh==bay.mesh || (mountPod.node>=0&&d.node==mountPod.node));
+        if(mountPod.only&&!separate)continue;
+        if (!d.inRange(separate?mountPod.pose.offset.length():viewDistance, magnification))
             continue;
         if (d.mesh >= bodyCount)
         {
@@ -329,7 +342,7 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
             }
         }
         else if (d.node < 0)
-            submit(d, body, {1, 1, 1}, {});
+            submit(d, separate?mountPod.pose:body, {1, 1, 1}, {});
         else
         {
             auto &n = nodes.at(d.node);

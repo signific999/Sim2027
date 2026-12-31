@@ -35,8 +35,7 @@ void csSkyAir(uint3 id:SV_DispatchThreadID){
  float3 span=airSpan(height,y,ground);
  float azimuth=cos(pi*id.x/(nx-1));
  float u=clamp(y*sun.y+sqrt(saturate((1-y*y)*(1-sun.y*sun.y)))*azimuth,-1.,1.);
- float phaseR=.75*(1+u*u),g=.60;
- float phaseM=phaseR*2*(1-g*g)/((2+g*g)*pow(1+g*g-2*g*u,1.5));
+ float2 phase=airPhase(u,.60);
  float low=1-smoothstep(16000.,48000.,height);
  float aerosol=lighting[airBase+12].y>0 ? 0 : max(0,lighting[airBase+12].w);
  [branch]if(aerosol>0 && low>0)aerosol*=lerp(1,cloudAerosol(true),low);
@@ -58,7 +57,7 @@ void csSkyAir(uint3 id:SV_DispatchThreadID){
     float mu=(r*sun.y+t*u)/(airRadius+h);
     float view=(r*y+t)/(airRadius+h);
     scatterSegment(h,mu,view,end-last,float2(8200,1200+200*low),float3(5.8,13.5,33.1)*1e-6,
-                   betaM,betaO,ozone,false,phaseR,phaseM,low,pow(saturate(u),4),T,L);
+                   betaM,betaO,ozone,false,phase.x,phase.y,low,pow(saturate(u),4),T,L);
     airTableOut[uint3(id.xy,j)]=float4(.54*L,1);
     airTableOut[uint3(id.xy,j+slices)]=float4(T,1);
     last=end;

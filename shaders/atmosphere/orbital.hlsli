@@ -1,3 +1,5 @@
+#include "shared.hlsli"
+
 // 0 = previous Sim2027, 1 = Earth, 2 = GlobeDemo optical parameters.
 // All modes use the simulator's exposure and WGS84 geometry.
 float orbitMode(){
@@ -32,20 +34,6 @@ float ozoneToSun(float h,float mu){
  return mu<0 ? max(0,2*ozoneOutbound(z,z2)-outward) : outward;
 }
 
-// Approximate the exponential atmosphere's slant column. At the horizon
-// the half-column tends to sqrt(pi*R*H/2). Reflect descending paths
-// about their tangent, subtracting the outbound column beyond the sample.
-float2 solarColumn(float h,float mu,float2 H,float2 density,out float visible){
- float r=6378137.+h;
- float tangent=h-r*(1-sqrt(saturate(1-mu*mu)));
- float horizon=-sqrt(saturate(h*(r+6378137.)/(r*r)));
- visible=smoothstep(-.00465,.00465,mu-horizon);
- float2 halfLength=sqrt(1.5707963*r*H);
- float2 x=abs(mu)*halfLength/H;
- float2 up=density*halfLength/(.5*x+sqrt(1+.25*x*x));
- return mu>=0 ? up : max(0,2*halfLength*exp(-max(0,tangent)/H)-up);
-}
-
 // Integrate one segment in order from the eye. The orbital quadrature and
 // the lower-atmosphere table use the same Sun visibility and optical depths.
 void scatterSegment(float h,float mu,float grazingCos,float ds,float2 H,
@@ -54,7 +42,7 @@ void scatterSegment(float h,float mu,float grazingCos,float ds,float2 H,
                     inout float3 T,inout float3 L){
  float2 rho=exp(-h/H);
  float visible;
- float2 column=solarColumn(h,mu,H,rho,visible);
+ float2 column=airSolarColumn(6378137.,.00465,h,mu,H,rho,visible);
  float3 sunDepth=betaR*column.x+betaM*column.y;
  [branch]if(ozone)sunDepth+=betaO*ozoneToSun(h,mu);
  float3 beam=visible*exp(-sunDepth);
@@ -62,7 +50,7 @@ void scatterSegment(float h,float mu,float grazingCos,float ds,float2 H,
  float m=betaM*rho.y;
  // Ozone absorbs on the return path too, without scattering light.
  float3 extinction=r+m+betaO*saturate(1-abs(h-25000.)/15000.);
- float3 stepT=exp(-extinction*ds);
+ float3 stepT=airTransmittance(extinction,ds);
  float3 bands=demo ? 1 : lerp(1,float3(.78,1.20,1.38),smoothstep(.025,.32,mu));
  float3 light=beam*(phaseR*r*bands+phaseM*m);
  if(!demo){
@@ -79,8 +67,7 @@ void scatterSegment(float h,float mu,float grazingCos,float ds,float2 H,
    float3 diffuse=lerp(float3(.0015,.003,.006),float3(.062,.105,.20),smoothstep(-.17,.07,mu));
    light+=local*diffuse*(r+m);
  }
- L+=T*(1-stepT)*light/max(1e-15,extinction);
- T*=stepT;
+ airComposite(extinction,stepT,light,T,L);
 }
 
 // Return premultiplied radiance through the finite segment [eye, distanceM].
@@ -118,16 +105,11 @@ float3 orbitAir(float3 source,float opacity,float3 ray,float distanceM){
    g=.98;
    energy=10./12.566371;
  }
- float extent=sqrt(max(0,((R+top)*(R+top)-dot(foot,foot))/dd));
- float start=max(0,mid-extent), finish=min(distanceM,mid+extent);
+ float2 chord=airChord(R,top,distanceM,mid,dot(foot,foot),dd);
+ float start=chord.x,finish=chord.y;
  [branch]if(finish<=start)return source;
- // At a silhouette the terrain mesh can end just short of the ellipsoid.
- // Keep the foreground air in those pixels, stopping at sea level.
- if(distanceM>1e12 && mid>0 && dot(foot,foot)<R*R)
-   finish=mid-sqrt(max(0,(R*R-dot(foot,foot))/dd));
  float u=clamp(dot(ray,sun.xyz),-1.,1.);
- float phaseR=.75*(1+u*u);
- float phaseM=phaseR*2*(1-g*g)/((2+g*g)*pow(max(.0001,1+g*g-2*g*u),1.5));
+ float2 phase=airPhase(u,g);
  float3 T=1, L=0;
  float pivot=clamp(mid,start,finish);
  // Concentrate intervals at minimum altitude on both halves of a limb ray.
@@ -147,7 +129,7 @@ float3 orbitAir(float3 source,float opacity,float3 ray,float distanceM){
      float3 normal=normalize(q+axis*(stretch*dot(axis,q)));
      float mu=dot(normal,sun.xyz);
      scatterSegment(h,mu,dot(normal,ray),ds,H,betaR,betaM,betaO,ozone,demo,
-                    phaseR,phaseM,0,1,T,L);
+                    phase.x,phase.y,0,1,T,L);
    }
  }
  return source*T+opacity*energy*L;

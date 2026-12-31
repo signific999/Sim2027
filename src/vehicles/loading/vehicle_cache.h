@@ -1,5 +1,6 @@
 #pragma once
 #include "src/rendering/vehicles/native_mesh.h"
+#include "cache_retention.h"
 namespace fleet::legacy
 {
 // Include the bind list but exclude physics and controls that do not change mesh ownership.
@@ -19,11 +20,14 @@ inline fs::path cachePath(const Assets &a, const Rig &rig)
     ostringstream glassKey;
     glassKey<<setprecision(9)<<a.glassReflection<<" "<<a.glassRoughness<<" "<<a.glassAbsorption<<" "<<a.gaugeReflection;
     add(glassKey.str());
+    for(auto &key:a.emitterKeys)add("cruiser-diffuser-1:"+key);
+    if(!a.replacedCargo.empty())add("replace-cargo-1:"+a.replacedCargo);
     add("combiner-1");
     add(rig.optic.surface);
     add(to_string(rig.optic.material));
     add(a.normalFormat);
     if(a.companionORM)add("companion-orm-8");
+    if(a.companionORM && !a.emissive.empty())add("emissive-orm-1");
     add(a.inspect ? "hierarchy-1" : "native-7");
     add(to_string(a.exterior));
     for(auto &t:a.transforms){
@@ -52,6 +56,14 @@ inline fs::path cachePath(const Assets &a, const Rig &rig)
     }
     for (auto &[material, slot] : a.lenses)
         add("lens:" + to_string(slot) + ":" + material);
+    for (const auto &l:a.covers) {
+        ostringstream key;
+        key<<setprecision(17)<<"cover-4 "<<a.exterior<<" "<<l.slot<<" "<<quoted(l.object)<<" "
+           <<quoted(l.owner)<<" "<<quoted(l.duplicate)<<" "<<l.tint.x<<" "<<l.tint.y<<" "<<l.tint.z<<" "<<l.radius;
+        if (l.radius) key<<" "<<l.at.x<<" "<<l.at.y<<" "<<l.at.z;
+        for (auto [lo,hi]:l.faces) key<<" "<<lo<<"-"<<hi;
+        add(key.str());
+    }
     for (auto &name : a.emissive)
         add(name);
     set<fs::path> inputs;
@@ -204,7 +216,8 @@ inline void prepare(Rig &r, Assets &a)
 {
     auto dest = cachePath(a,r);
     bool loaded = false;
-    if (fs::exists(dest))
+    r.cachePin = cache::pin(dest);
+    if (r.cachePin || fs::exists(dest))
     {
         r.folder = dest;
         try
@@ -215,6 +228,7 @@ inline void prepare(Rig &r, Assets &a)
         catch (const exception &e)
         {
             cerr << "Rebuilding " << dest << " after cache read failure: " << e.what() << endl;
+            r.cachePin.reset();
             fs::rename(dest, dest.string() + ".invalid-" + to_string(GetTickCount64()));
             r.nodes.clear();r.batches.clear();r.images.clear();r.normalImages.clear();a.radius=0;
             a.ids.clear();
@@ -254,6 +268,11 @@ inline void prepare(Rig &r, Assets &a)
             throw;
         }
         r.folder = dest;
+        r.cachePin = cache::pin(dest);
     }
+    // Touch the directory only, leaving the index and all cooked files immutable.
+    std::error_code ignored;
+    fs::last_write_time(dest, fs::file_time_type::clock::now(), ignored);
+    cache::maintain(dest, !loaded);
 }
 } // namespace fleet::legacy

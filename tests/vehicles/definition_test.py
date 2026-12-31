@@ -103,6 +103,22 @@ class VehicleDefinitions(unittest.TestCase):
         report = self.resolve()
         self.assertFalse(report["errors"])
         self.assertEqual(report["components"]["jetStartKey"], "J")
+        approach = self.tree.find("Avionics/Approach")
+        for key, bad, message in (("Radio", "Absent", "Unknown Approach radio"),
+                                  ("RangeNm", "0", "Invalid Approach")):
+            old = approach.get(key)
+            approach.set(key, bad)
+            self.assertIn(message, str(self.resolve()["errors"]))
+            approach.set(key, old)
+        if (ROOT / "airports/KSLC/Airport.xml").is_file():
+            old = approach.get("Runway")
+            approach.set("Runway", "Unknown")
+            self.assertIn("Unknown Approach runway", str(self.resolve()["errors"]))
+            approach.set("Runway", old)
+        av = self.tree.find("Avionics")
+        av.remove(approach)
+        self.assertIn("Missing Approach", str(self.resolve()["errors"]))
+        av.append(approach)
         motor = self.tree.find(".//XMLMotor[@JetStartKey]")
         motor.set("JetStartKey", "12")
         self.assertIn("JetStartKey", str(self.resolve()["errors"]))
@@ -178,6 +194,44 @@ class VehicleDefinitions(unittest.TestCase):
         self.assertEqual(len(results), 2)
         for result in results:
             self.assertIn("Multiple DefaultVariant", str(result["errors"]))
+
+    def test_carrier_metadata(self):
+        source = ROOT / "vehicles/Raceta"
+        reports = {Path(r["file"]).name: r for r in catalog(source)}
+        base, variant = reports["Raceta.veh"], reports["ScoutCarrier.veh"]
+        for result in (base, variant):
+            self.assertFalse(result["errors"], result["errors"])
+            self.assertNotIn("Folder default depends on filename order", result["warnings"])
+            self.assertEqual(result["motors"], ["RocketEngine", "RocketEngine"])
+            self.assertEqual(result["startupProfiles"], ["Fast and Clean", "Cold and Dark"])
+        self.assertTrue(base["folderDefault"])
+        self.assertFalse(variant["folderDefault"])
+        self.assertEqual(base["carrierBase"], "")
+        self.assertEqual(variant["carrierBase"], "Raceta.veh")
+        self.assertEqual(variant["name"], "Raceta Scout Expedition")
+        self.assertEqual(variant["category"], base["category"])
+
+    def test_renamed_carrier_metadata(self):
+        # Put the variant first alphabetically, with a nonstandard base filename.
+        source = ROOT / "vehicles/Raceta"
+        shutil.copytree(source, self.folder, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("*.blend*", "*.wav", "ScoutCarrier.veh"))
+        base = self.folder / "ZBase.veh"
+        (self.folder / "Raceta.veh").rename(base)
+        self.file = self.folder / "Alternate.veh"
+        self.tree = ET.parse(source / "ScoutCarrier.veh")
+        self.tree.getroot().attrib.update(CarrierBase=base.name, Name='Survey "A"')
+        self.tree.write(self.file, encoding="utf-8")
+        variant, default = list(catalog(self.folder))
+        self.assertFalse(variant["errors"] + default["errors"], [variant, default])
+        self.assertTrue(default["folderDefault"])
+        self.assertFalse(variant["folderDefault"])
+        self.assertEqual(variant["name"], 'Survey "A"')
+        self.assertEqual(variant["carrierBase"], base.name)
+        self.assertEqual(variant["motors"], default["motors"])
+        self.assertEqual(variant["startupProfiles"], default["startupProfiles"])
+        self.tree.getroot().set("CarrierBase", "../ZBase.veh")
+        self.assertIn("Invalid CarrierBase", str(self.resolve()["errors"]))
 
 
 if __name__ == "__main__":

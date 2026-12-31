@@ -7,6 +7,11 @@ foreach(entry vsParticle psParticle vsStar psStar vsField psField vsTerrain psTe
  list(APPEND shaders ${entry}.cso)
  string(APPEND shader_resources "SHADER_${entry} RCDATA \"${CMAKE_CURRENT_BINARY_DIR}/${entry}.cso\"\n")
 endforeach()
+add_custom_command(OUTPUT psEarthShared.cso
+ COMMAND "${DXC}" -T ps_6_0 -E psTerrain -D EARTH_SHARED=1 -Fo psEarthShared.cso "${CMAKE_SOURCE_DIR}/shaders/world.hlsl"
+ DEPENDS ${shader_inputs} VERBATIM)
+list(APPEND shaders psEarthShared.cso)
+string(APPEND shader_resources "SHADER_psEarthShared RCDATA \"${CMAKE_CURRENT_BINARY_DIR}/psEarthShared.cso\"\n")
 # Keep the root signature and bytecode together even on single-target builds.
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shader_resources.in" CONTENT "${shader_resources}")
 add_custom_command(OUTPUT shader_resources.rc

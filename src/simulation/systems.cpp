@@ -3,6 +3,26 @@
 #include "src/vehicles/instruments/combined_asi.h"
 namespace fleet
 {
+void Rig::ApproachReceiver::sample(const Camera &origin)
+{
+    distance=bearing=deviation=glide=0;
+    if(!strip || origin.planet!=Body::Earth)return;
+    auto [x,s]=strip->local(origin.lon,origin.lat);
+    double threshold=reverse?strip->length()-strip->ends.z:strip->ends.y;
+    double ahead=reverse?s-threshold:threshold-s;
+    double right=reverse?-x:x;
+    double height=origin.alt-strip->profile(0,threshold);
+    double slant=hypot(hypot(ahead,right),height);
+    if(slant>rangeNm*1852 || slant<.01)return;
+    distance=slant/1852;
+    double delta=atan2(-right,ahead)/rad;
+    bearing=fmod(course+delta+360.,360.);
+    // Front course only. Keep distance and bearing available on the back course.
+    if(ahead<=0 || abs(delta)>90)return;
+    deviation=delta;
+    // Simulated approach, nominal threshold crossing height 15 m.
+    glide=strip->guidance[reverse].slope-atan2(height-15.,ahead)/rad;
+}
 void Rig::power(Vehicle &v, const Environment &env, double dt)
 {
     auto a = env.atmosphere();
@@ -259,6 +279,7 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
     double asiDegrees=0;
     if(combinedAirspeed)
         asiDegrees=gauges::needle(dyn::airdata::indicated(speed,env.atmosphere()));
+    if(approach)approach->sample(origin);
     auto read = [&](const Group &g) -> double {
         if(flcs.active){
             if(g.name=="Ailerons")return flcs.servo.x;
@@ -267,10 +288,21 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
         }
         const auto &s = g.source;
         int i = g.index;
+        if(approach){
+            if(s=="ApproachFrequency")return approach->mhz;
+            if(s=="ApproachCourse")return round(approach->course);
+            if(s=="ApproachBearing")return approach->bearing;
+            if(s=="ApproachRange")return approach->distance;
+            if(s=="ApproachDeviation")return approach->deviation;
+            if(s=="ApproachGlide")return approach->glide;
+        }
+        if(s=="OxygenLitres")return max(0.,oxygenLitres-oxygenLitresPerHour*time/3600.);
         if (s == "F14SweepGoverner")
             return sweep;
         if (s == "WingSweep")
             return g.units == "Degrees" ? sweep + 20 : 0.;
+        if (s=="EngineTemp" && car.cluster.installed && i==int(car.motor) && g.units=="Celsius")
+            return car.cluster.coolant;
         if (s == "EngineTemp")
         {
             auto &e = engines.at(i);
@@ -427,6 +459,9 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
             return fmod(fmod(origin.hour / 24 + time / 86400, 1.) + 1, 1.);
         return 0;
     };
+    if(car.cluster.installed && dt>0)
+        car.cluster.advance(dt,env.atmosphere().temperature-273.15,car.cranking,car.running,
+            engines.at(car.motor).rpm/car.maxRPM,clamp(input.rightToe,0.,1.),speed);
     clearPose();
     for (auto &g : groups)
     {
@@ -596,6 +631,7 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
             drive(d, d.selectedGear);
         if (!hasJets)
             input.throttle = engines[car.motor].throttle;
+        refreshCluster();
         for (auto &n : nodes)
             if (car.indicators.count(n.name))
                 n.hidden = car.indicators.at(n.name) != v.gear;

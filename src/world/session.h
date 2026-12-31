@@ -6,14 +6,39 @@
 #include <array>
 #include <sstream>
 
-enum class Body
-{
-    Earth,
-    Moon,
-    Mars,
-    Mercury, Venus, Jupiter, Io, Europa, Ganymede, Callisto, Saturn, Mimas, Enceladus, Tethys, Dione, Rhea, Titan, Uranus, Neptune
-};
-inline constexpr const char *bodyNames[] = {"Earth", "Moon", "Mars", "Mercury", "Venus", "Jupiter", "Io", "Europa", "Ganymede", "Callisto", "Saturn", "Mimas", "Enceladus", "Tethys", "Dione", "Rhea", "Titan", "Uranus", "Neptune"};
+// Stable serialized order. Name, primary (self for planets), radius in metres,
+// gravity (0 uses the surface site), Astronomy Engine ID, satellite track.
+#define SIM_WORLDS(X)  \
+    X(Earth,Earth,6371000.,9.80665,BODY_EARTH,-1) \
+    X(Moon,Earth,1737400.,1.62,BODY_MOON,-1) \
+    X(Mars,Mars,3396190.,3.71,BODY_MARS,-1) \
+    X(Mercury,Mercury,2439700,0,BODY_MERCURY,-1) \
+    X(Venus,Venus,6051800,0,BODY_VENUS,-1) \
+    X(Jupiter,Jupiter,71492000,24.79,BODY_JUPITER,-1) \
+    X(Io,Jupiter,1821600,0,BODY_INVALID,0) \
+    X(Europa,Jupiter,1560800,0,BODY_INVALID,1) \
+    X(Ganymede,Jupiter,2634100,0,BODY_INVALID,2) \
+    X(Callisto,Jupiter,2410300,0,BODY_INVALID,3) \
+    X(Saturn,Saturn,60268000,10.44,BODY_SATURN,-1) \
+    X(Mimas,Saturn,198200,0,BODY_INVALID,0) \
+    X(Enceladus,Saturn,252100,0,BODY_INVALID,1) \
+    X(Tethys,Saturn,531100,0,BODY_INVALID,2) \
+    X(Dione,Saturn,561400,0,BODY_INVALID,3) \
+    X(Rhea,Saturn,763800,0,BODY_INVALID,4) \
+    X(Titan,Saturn,2574730,0,BODY_INVALID,5) \
+    X(Uranus,Uranus,25559000,8.69,BODY_URANUS,-1) \
+    X(Neptune,Neptune,24764000,11.15,BODY_NEPTUNE,-1)
+#define SIM_ID(n,p,r,g,a,k) n,
+enum class Body { SIM_WORLDS(SIM_ID) };
+#undef SIM_ID
+#define SIM_NAME(n,p,r,g,a,k) #n,
+inline constexpr const char *bodyNames[] = { SIM_WORLDS(SIM_NAME) };
+#undef SIM_NAME
+struct OrbitRecord {Body primary;double radius,gravity;astro_body_t astro;int track;};
+#define SIM_RECORD(n,p,r,g,a,k) {Body::p,r,g,a,k},
+inline constexpr OrbitRecord orbitRecords[]={ SIM_WORLDS(SIM_RECORD) };
+#undef SIM_RECORD
+#undef SIM_WORLDS
 inline constexpr int worldCount=int(sizeof(bodyNames)/sizeof(*bodyNames));
 inline constexpr bool outerWorld(Body b){return int(b)>=3;}
 // Surface catalogue. File stems, projection, signed height decode and
@@ -55,11 +80,10 @@ inline constexpr bool vacuumSurface(Body b){
 }
 inline constexpr double surfaceGravity(Body b){
     if(auto s=findSite(b))return s->gravity;
-    return b==Body::Moon?1.62:b==Body::Mars?3.71:9.80665;
+    return orbitRecords[int(b)].gravity;
 }
-inline constexpr double radiiM[]={6371000.,1737400.,3396190.,2439700,6051800,71492000,1821600,1560800,2634100,2410300,60268000,198200,252100,531100,561400,763800,2574730,25559000,24764000};
-static_assert(sizeof(radiiM)/sizeof(double)==worldCount);
-inline constexpr double bodyRadius(Body b){return radiiM[int(b)];}
+inline constexpr double bodyRadius(Body b){return orbitRecords[int(b)].radius;}
+#include "planetary/landmarks.h"
 // Free camera only. The target elevation is resolved again every frame
 // because more detailed samples may become available on the approach.
 inline float landingProgress(float elapsed,float start){

@@ -16,7 +16,7 @@ The new piston sounds and turbine shutdown use FlightGear base data with FGData 
 
 Install the [five aircraft packs](https://github.com/signific999/Sim2027-Content/releases/tag/aircraft-001) individually. Each has a source archive with the distributed definitions, models, textures, audio and available authoring inputs. The original project owner confirms FlightGear lineage for all five. Upstream comparisons establish partial matches. Exact source revisions for some models, airfoils and thrust tables remain unidentified. Legacy Blender projects may predate the final FBX edits. P-51 includes editable FBX and livery scripts.
 
-[F14B source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/F14B-Source.zip) · [F15D source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/F15D-Source.zip) · [F16 source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/F16-Source.zip) · [P51 source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/P51-Source.zip) · [R44 source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/R44-Source.zip)
+[F14B source](https://github.com/signific999/Sim2027-Content/releases/download/rc7-001/F14B-Source.zip) · [F15D source](https://github.com/signific999/Sim2027-Content/releases/download/rc7-001/F15D-Source.zip) · [F16 source](https://github.com/signific999/Sim2027-Content/releases/download/rc7-001/F16-Source.zip) · [P51 source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/P51-Source.zip) · [R44 source](https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/R44-Source.zip)
 
 ## Upstream projects
 
@@ -68,3 +68,7 @@ The following filenames were matched by SHA-256. Shared copies do not establish 
 - [Lockheed P-38 COPYING](licenses/FlightGear/Lockheed-P38_COPYING.txt)
 
 For a GPL-covered content release, retain the applicable notices, document modifications and dates, and provide corresponding editable sources and relevant export scripts under the applicable terms. The [Sim2027 code license](LICENSE) applies only to original project code.
+
+## RC7 expedition and aircraft updates
+
+Raceta retains the separate CGTrader terms above, including when equipped with the Scout pod. The Scout rover is a Sim2027 design based on the Kestrel drivetrain. RC7 updates the F-14B, F-15D and F-16 cockpits, exterior materials and lighting. Updated sources are linked above.

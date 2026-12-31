@@ -89,7 +89,15 @@ inline void loadDeck(const E &root,Rig &r,Assets &assets)
         h.hold=attr(a,"HoldNm");
         h.damping=attr(a,"DampingNmsPerRad");
         V link=r.tailHook-h.pivot;
-        if(node.parent>=0 || link.x>=0 || link.z>=0 || abs(link.y)>.1 ||
+        // Editor inspection retains static FBX ancestors, including the scene root.
+        // Apply the same top-level animated pivot rule as the runtime hierarchy.
+        int parent=node.parent;
+        while(assets.inspect && parent>=0){
+            const auto &ancestor=r.nodes.at(parent);
+            if(assets.animated.count({ancestor.mesh,ancestor.name}))break;
+            parent=ancestor.parent;
+        }
+        if(parent>=0 || link.x>=0 || link.z>=0 || abs(link.y)>.1 ||
            !(h.travel>0 && h.travel<=pi/2 && h.hold>0 && h.damping>0))
             throw runtime_error("Invalid ArresterHook articulation geometry, travel or resistance");
     }

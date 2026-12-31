@@ -13,17 +13,8 @@ EXE = ROOT / "build/Release/Sim2027.exe"
 def check(file, exe=EXE):
     report = dict(file=str(file), errors=[], warnings=[])
     try:
-        root = ET.parse(file).getroot()
-        report.update(name=root.get("Name", file.stem), category=root.get("Category", "Other"),
-                      motors=[m.get("Type") for m in root.findall("Motors/Motors/*")])
-        names = set()
-        for profile in root.findall("StartupProfiles/*"):
-            name = profile.get("Name")
-            if not name or name in names:
-                report["errors"].append(f"Empty or duplicate startup profile {name!r}")
-            names.add(name)
         result = subprocess.run([exe, "--check-vehicle", file.resolve()], cwd=ROOT,
-                                capture_output=True, text=True, errors="replace")
+                                capture_output=True, encoding="utf-8", errors="replace")
         if result.returncode:
             report["errors"].append(result.stderr.strip() or result.stdout.strip()
                                     or f"Loader exited with {result.returncode}")
@@ -35,18 +26,31 @@ def check(file, exe=EXE):
                     report["warnings"].append(line)
             for line in result.stdout.splitlines():
                 label, _, data = line.partition(": ")
-                if label in ("Components", "Profiles"):
+                if label == "Metadata":
+                    # Use the same resolved tree as the simulator, including inherited profiles.
+                    metadata = json.loads(data)
+                    for key in ("name", "category", "motors", "startupProfiles", "carrierBase"):
+                        report[key] = metadata[key]
+                    names = set()
+                    for name in report["startupProfiles"]:
+                        if not name or name in names:
+                            report["errors"].append(f"Empty or duplicate startup profile {name!r}")
+                        names.add(name)
+                elif label in ("Components", "Profiles"):
                     report[label.lower()] = dict(item.split("=", 1) for item in data.split())
                 elif " pivots, " in line:
                     report["geometry"] = line
-            if "profiles" not in report or "components" not in report:
+            if not {"profiles", "components", "startupProfiles"}.issubset(report):
                 report["errors"].append("Rebuild Sim2027 for resolved vehicle diagnostics")
-    except (OSError, ET.ParseError) as exc:
+    except OSError as exc:
         report["errors"].append(str(exc))
+    except (ValueError, KeyError, TypeError) as exc:
+        report["errors"].append(f"Invalid --check-vehicle diagnostics: {exc}")
     return report
 
 
 def catalog(folder):
+    # The folder default belongs to the selected file and is never inherited.
     files = sorted(folder.glob("*.veh"))
     defaults = []
     for file in files:

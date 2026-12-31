@@ -17,9 +17,14 @@ struct HawaiianIslands
         if (count<2 || count>2048)
             throw runtime_error("Invalid Hawaiian terrain");
     }
-    const vector<char> &terrain() const
+    std::span<const char> terrain() const
     {
         // Map and contact queries can use the page index without loading the entire DEM.
+        if(planet::earth::shared){
+            static const planet::MappedAsset asset("data/hawaii/terrain.bin");
+            if(asset.size()!=size_t(count)*side*side*2)throw runtime_error("Invalid Hawaiian terrain");
+            return {asset.data(),asset.size()};
+        }
         static const auto dem=readFile("data/hawaii/terrain.bin");
         if(dem.size()!=size_t(count)*side*side*2)throw runtime_error("Invalid Hawaiian terrain");
         return dem;
@@ -44,7 +49,12 @@ struct HawaiianIslands
         double value=sample(start,side,side,((u-floor(u))*900+2)/side,((v-floor(v))*900+2)/side)/6;
         return value<0 ? min(value,fallback) : value;
     }
-    void upload(GPU &gpu,int skip) const
+    void uploadTerrain(GPU &gpu) const{
+        gpu.texture(12,width,height,index.data(),index.size()*2);
+        auto dem=terrain();
+        gpu.texture(13,side,side,dem.data(),dem.size(),false,1,false,false,count,DXGI_FORMAT_R16_SNORM);
+    }
+    void upload(GPU &gpu,int skip,bool imageryOnly=false) const
     {
         if(skip<0 || !count){
             // Replace all array descriptors as well as releasing the old allocations.
@@ -56,9 +66,7 @@ struct HawaiianIslands
             gpu.texture(15,1,1,blank,sizeof(blank),false,1,false,false,7);
             return;
         }
-        gpu.texture(12,width,height,index.data(),index.size()*2);
-        auto &dem=terrain();
-        gpu.texture(13,side,side,dem.data(),dem.size(),false,1,false,false,count,DXGI_FORMAT_R16_SNORM);
+        if(!imageryOnly)uploadTerrain(gpu);
         gpu.earthImage(14,"data/hawaii/satellite.bc7",1024,1024,8,skip,true,count);
         if (filesystem::exists("data/hawaii/airports.bc7"))
             gpu.earthImage(15,"data/hawaii/airports.bc7",8192,8192,10,skip,true,7);

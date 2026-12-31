@@ -298,6 +298,7 @@ float2 gridSin(float2 angle){
  float2 squared=angle*angle;
  return angle*(1+squared*(-1./6.+squared*(1./120.-squared/5040.)));
 }
+#include "atmosphere/titan.hlsli"
 #include "space/celestial.hlsli"
 // Atlas pages are shared by both eyes. Screen space never seeds the terrain.
 bool roamingSurface(){return lighting[228].w==44&&aerialOrigin.x>=44;}
@@ -325,19 +326,22 @@ float iceHeight(float2 xz){
      float measured=8192*distantMars.SampleLevel(linearS,(clamp(at/32,-1023,1023)+1024.5)/2048,0).r;
      // Near contact and graphics share the same R32 page, including
      // the regional craters. Sample the raw survey only in the outer rings.
-     float remote=lerp(farH,measured,smoothstep(1900,3600,extent)*(1-smoothstep(24500,31500,extent)));
+     float remote=lerp(farH,measured,(cellFraction==2?1:smoothstep(1900,3600,extent))*(1-smoothstep(24500,31500,extent)));
      globalH=lerp(nearH,remote,fineFade);
    }
    float bend=smoothstep(850,2100,r)*dot(delta,delta)/(2*aerialOrigin.y);
    if(aerialOrigin.x==45)return globalH-bend;
-   return lerp(local,globalH,smoothstep(1100,1800,extent))-bend;
+   return lerp(local,globalH,smoothstep(1100,1800,cellFraction==2 && lighting[224].w<0?length(at):extent))-bend;
  }
  return 250*nightMap.SampleLevel(linearS,(clamp(xz,-2048,2047)+2048.5)/4096,0);
 }
-float mercuryShadow(float2 p,float h){
+float mercuryShadow(float2 p,float h,float footprint){
  if(sun.y<=0)return 0;
  float shade=1,dist=1.1;
  [loop]for(int j=0;j<26 && shade>.001;j++){
+   // Skip occluders below a half pixel on distant ground, keeping the
+   // original sample sequence and far limit. Objects keep contact taps.
+   if(dist<footprint*.5){dist*=1.52;continue;}
    float2 at=p+dist*sun.xz;
    if(max(abs(at.x),abs(at.y))>32500)break;
    float diff=h+dist*sun.y-iceHeight(at);
@@ -481,6 +485,7 @@ Vertex scree(uint id,float3 cam){
 float2 ringCollapse(int2 cell,float edgeDist,bool rear){
  return float2(cell&1)*smoothstep(rear?52:210,rear?62:254,edgeDist);
 }
+float mercuryMeshHeight(float2 p);
 Vertex vsTerrain(uint id:SV_VertexID){
  if(lighting[228].w==44){
    float3 cam=lighting[225].xyz;
@@ -491,7 +496,17 @@ Vertex vsTerrain(uint id:SV_VertexID){
    float2 xz=cell*stepSize;
    float2 delta=abs(xz-cam.xz)/stepSize;
    xz-=stepSize*ringCollapse(cell,max(delta.x,delta.y),false);
-   float h=iceHeight(xz);if(lighting[224].w==3&&max(abs(siteCoord(xz).x),abs(siteCoord(xz).y))<1800)h=max(h,0);
+   // Stretch only the outer Mercury ring, after collapsing shared edges.
+   // Preserve the inner rings and the index budget. The last row lies
+   // beyond the geometric horizon even at the start of the orbital fade.
+   bool mercury=lighting[224].w<0 && lighting[221].w==-1;
+   if(mercury && level==7){
+      float2 offset=xz-cam.xz;
+      float edge=max(abs(offset.x),abs(offset.y));
+      float t=saturate((edge-21000.)/11768.);
+      xz+=offset*(225000.*t*t*t/max(edge,1.));
+   }
+   float h=mercury?mercuryMeshHeight(xz):iceHeight(xz);if(lighting[224].w==3&&max(abs(siteCoord(xz).x),abs(siteCoord(xz).y))<1800)h=max(h,0);
    float3 p=float3(xz.x,h,xz.y)-cam-float3(rightAxis.w,upAxis.w,forwardAxis.w);
    Vertex o=(Vertex)0;
    o.clip=worldProjection(float3(dot(p,rightAxis.xyz),dot(p,upAxis.xyz),dot(p,forwardAxis.xyz)));
@@ -663,11 +678,13 @@ float3 solarDisc(float3 ray,float air){
  float disc=1-smoothstep(.89,1.12,x);
  float low=air*(1-smoothstep(-.015,.21,sun.y));
  float3 tint=lerp(float3(1,.97,.91),float3(1,.46,.145),low);
+ if(patch.z==3)tint=lerp(float3(1,.97,.91),float3(.72,.86,1),low);
  return disc*tint*(lerp(12.,5.,air)-.65*saturate(x*x))*(1-.47*low);
 }
 static const uint airBase=237+3*4096+33+37+1+4096+512*320/4;
 #include "atmosphere/orbital.hlsli"
 #include "atmosphere/sky_air.hlsli"
+#include "atmosphere/mars.hlsli"
 float3 sky(float3 ray,bool reflection,bool discEnabled=true,float sunGlow=1){
  float h=max(geo.z,0);
  float air=exp(-h/10500);
@@ -685,16 +702,16 @@ float3 sky(float3 ray,bool reflection,bool discEnabled=true,float sunGlow=1){
  [branch] if(patch.z==3){
    daylight=smoothstep(-.075,.16,sun.y);
    float dustLoad=lighting[237+3*4096+33+36].z;
-   float twilight=1-smoothstep(.01,.28,abs(sun.y));
+   dustLoad=saturate(dustLoad);
    c=lerp(zenith*air,haze,glow)*daylight;
    c=lerp(c,float3(.59,.315,.19)*daylight,.68*dustLoad*air);
    // Blue forward-scattering aureole and warmer diffuse dust away from the sun.
-   c=lerp(c,float3(.25,.50,.94)*(.16+.72*daylight),twilight*pow(mu,48)*air*smoothstep(-.11,.02,sun.y));
+   c=marsHalo(c,mu,h,sun.y,dustLoad,daylight,sunGlow);
    float3 eye=float3(0,radius+h,0);
-   float3 closest=eye+ray*max(0.,-dot(eye,ray));
+   float3 closest=airClosest(eye,ray);
    float r=max(1.,length(closest));
    float solar=dot(closest,sun.xyz)/r;
-   float3 limb=haze*.65*smoothstep(0.,.18,solar)*exp(-max(0.,r-radius)/10500.);
+   float3 limb=marsLimb(haze,r-radius,solar,dustLoad,ray.y,h);
    c=lerp(c,limb,smoothstep(15000.,75000.,h));
  }
  // From orbit the visible limb spans many local solar times. Find the
@@ -735,7 +752,7 @@ float3 sky(float3 ray,bool reflection,bool discEnabled=true,float sunGlow=1){
    c=lerp(c,limb,table>0 ? 1-table : smoothstep(20000.,65000.,h));
  }
  // Forward scattering belongs to the sky, including reflected views.
- c+=float3(1,.76,.47)*pow(mu,90)*air*.48*(patch.z==3?daylight:1)*sunGlow;
+ if(patch.z!=3)c+=float3(1,.76,.47)*pow(mu,90)*air*.48*sunGlow;
  // Reflections get the source disc but no camera glare.
  [branch] if(discEnabled && mu>(reflection?.99996:.978)){
    c+=solarDisc(ray,air);
@@ -921,11 +938,33 @@ float attenuation(float3 p,uint j,out float3 L){
  if(axis.w>=0)power*=smoothstep(axis.w,lerp(axis.w,1,.25),dot(axis.xyz,-L));
  return power;
 }
+// Long, soft-core cruiser beams intersect the nearby DEM. Local site meshes
+// on smaller worlds have their own vertical datums, so skip those here.
+float beamTerrain(float3 p,float3 source){
+ float clear=1;
+ [loop] for(int t=1;t<=7;t++){
+   float3 a=lerp(p,source,t*.125);
+   float2 ll=geo.xy+degrees(a.xz/radius)/float2(max(.02,cos(radians(geo.y))),1);
+   float h;
+   if(patch.z==1){
+      float2 d=(ll-patch.xy)*float2(240,-240)/2048+.5;
+      h=lerp(baseDEM.SampleLevel(linearS,(ll+float2(180,-90))/float2(360,-180),0),
+             detail.SampleLevel(linearS,d,0),weight(d))*32767;
+      float2 l=localUV(ll);
+      h=lerp(h,saltDEM.SampleLevel(linearS,l,0)*4095.875,weight(l));
+   }else h=planetHeight(ll,true)*32767;
+   clear=min(clear,smoothstep(-1.6,.05,geo.z+a.y-h+.38));
+ }
+ return clear;
+}
 float3 artificial(float3 p,float3 n){
  float3 result=0;
  [loop] for(uint j=3;j<3+3*(uint)lighting[0].x;j+=3){
    float3 L;
    float strength=attenuation(p,j,L);
+   [branch] if(strength>0 && lighting[j+2].w< -2500 && lighting[228].w!=44 &&
+      patch.z>=1 && patch.z<=3 && length(lighting[j].xyz-p)>32)
+      strength*=beamTerrain(p,lighting[j].xyz);
    result+=lighting[j+2].rgb*strength*saturate(dot(n,L));
  }
  return result;
@@ -987,22 +1026,26 @@ float3 earthAir(float3 color,float path,float height,float3 ray,float solar,floa
  [branch]if(w>0)return lerp(localAir,orbitAir(color,1,ray,path),w);
  return localAir;
 }
-float3 marsAir(float3 color,float path,float day){
+float3 marsAir(float3 color,float path,float day,float endpointHeight,float incidence,float sunMu){
  if(lighting[airBase+12].y>0)return color;
  float dust=saturate(lighting[irisBase+3].z);
- float depth=path*(1./24500+dust*dust/4600);
- float veil=(.79+.18*dust)*(1-exp(-depth))*exp(-max(0.,geo.z)/14000);
- return lerp(color,float3(.7,.38,.21)*day,veil);
+ return marsSurfaceAir(color,path,day,geo.z,endpointHeight,incidence,dust,sunMu,sun.y);
 }
 float3 venusObjectAir(float3 color,float3 p);
 float3 objectAir(float3 color,float3 position){
  float3 p=position-eyeOffset();
  float path=length(p);
  [branch]if(lighting[228].w==44 && lighting[224].w==4)return venusObjectAir(color,p);
+ [branch]if(lighting[228].w==44 && lighting[224].w>=1 && lighting[224].w<=3 &&
+             lighting[airBase+12].y==0 && path>12 && frustum.x<frustum.y)
+    return titanLocalAir(color,p/path,path-12,lighting[225].y-lighting[ridgeBase+2].w);
  [branch]if((patch.z!=1 && patch.z!=3) || path<12 || frustum.x>=frustum.y)return color;
  float solar=dot(normalize(p+float3(0,radius+geo.z,0)),sun.xyz);
  float3 distant;
- [branch]if(patch.z==3)distant=marsAir(color,path,planetDay(solar));
+ [branch]if(patch.z==3){
+    float3 radial=p+float3(0,radius+geo.z,0);
+    distant=marsAir(color,path,planetDay(solar),length(radial)-radius,-dot(normalize(radial),p/path),dot(p/path,sun.xyz));
+ }
  else{
     float height=geo.z+p.y+dot(p.xz,p.xz)/(2*radius);
     distant=earthAir(color,path,height,p/path,solar,smoothstep(-.12,.16,solar));
@@ -1041,6 +1084,7 @@ float orbitalSun(float height){
  float angular=.00465*max(.1,lighting[226].w);
  return smoothstep(-angular,angular,limbClearance(height));
 }
+#include "space/planetshine.hlsli"
 float3 surfaceLight(float3 p,float3 n,float3 albedo,out float direct,float3 receiver){
  direct=0;
  if(patch.z<0)return albedo;
@@ -1068,11 +1112,12 @@ float3 surfaceLight(float3 p,float3 n,float3 albedo,out float direct,float3 rece
    }
    if(lighting[224].w<0){
      float3 loc=lighting[225].xyz+p+float3(rightAxis.w,upAxis.w,forwardAxis.w);
-     direct=day*incidence*mercuryShadow(loc.xz,loc.y);
+     direct=day*incidence*mercuryShadow(loc.xz,loc.y,0);
      return albedo*(float3(.068,.071,.085)*(.6+.4*n.y)+direct+artificial(p,n));
    }
    direct=sun.w<0?0:day*incidence;
-   return albedo*(float3(.056,.082,.12)*(.58+.42*n.y)+direct+artificial(p,n));
+   float3 fill=satelliteFill(p,float3(0,1,0),n,float3(.056,.082,.12)*(.58+.42*n.y));
+   return albedo*(fill+direct+artificial(p,n));
  }
  direct=lerp(day,disc,space)*incidence*(patch.z==3?1-.34*lighting[irisBase+3].z:1);
  return albedo*(diffuseEnvironment(n,day,day*planetFill(sun.y))+direct+artificial(p,n));
@@ -1202,16 +1247,6 @@ float3 geysers(float3 color,float3 ray,float limit){
  return lerp(color,float3(.72,.86,1.06)*(.27+.64*saturate(sun.y*4)+.35*pow(saturate(dot(ray,sun.xyz)),8)),1-exp(-tau));
 }
 
-// Diffuse methane atmosphere. The distant horizon blends into the same
-// extinction colour as the ground before the local mesh ends.
-float3 titanAir(float3 ray){
- float daylight=.035+.965*smoothstep(-.18,.32,sun.y);
- float mu=saturate(dot(ray,sun.xyz));
- float3 horizon=float3(.84,.46,.184);
- float3 zenith=float3(.55,.245,.058);
- return daylight*(lerp(horizon,zenith,sqrt(saturate(ray.y)))+
-   float3(1,.76,.42)*(.23*pow(mu,9)+.62*pow(mu,140)+1.1*pow(mu,2400)));
-}
 float3 titanCanopy(float3 ray,float3 sky){
  float time=lighting[222].w-1;
  if(time<14 || ray.y<.05)return sky;
@@ -1229,28 +1264,15 @@ float3 titanCanopy(float3 ray,float3 sky){
  return fabric*(.6+.32*rib+.12*r)*smoothstep(14,15,time);
 }
 float3 titanSky(float3 ray){
- float h=lighting[225].y;
- float3 haze=titanAir(ray);
- float R=2574730;
- float tangent=-sqrt(saturate(1-pow(R/(R+max(0,h)),2)));
- float skyMix=smoothstep(tangent-.026,tangent+.026,ray.y);
- float3 high=lerp(float3(.78,.385,.083),float3(.12,.20,.39),smoothstep(tangent-.02,tangent+.05,ray.y));
- high*=1-smoothstep(tangent+.02,tangent+.16,ray.y);
- float3 c=lerp(haze,high,smoothstep(42000,250000,h));
- if(h>80000 && ray.y<tangent){
-   float proj=ray.y*(R+h);
-   float t=-proj-sqrt(max(0,proj*proj-h*(2*R+h)));
-   float3 unit=normalize(float3(0,R+h,0)+ray*t);
-   float3 pole=lighting[223].xyz;
-   float3 prime=normalize(lighting[211].xyz-lighting[217].xyz);
-   prime=normalize(prime-pole*dot(prime,pole));
-   float2 uv=float2(.5+atan2(dot(unit,cross(prime,pole)),dot(unit,prime))/6.2831853,
-                   .5-asin(clamp(dot(unit,pole),-1,1))/3.141593);
-   float albedo=distantMoon.SampleLevel(linearS,uv,1).r;
-   c*=1+(.52*albedo-.09)*smoothstep(80000,260000,h)*(1-skyMix);
+ float h=max(0.,lighting[225].y-lighting[ridgeBase+2].w);
+ float3 lower=titanDiffuse(ray);
+ float3 sky=lower;
+ [branch]if(h>8000){
+    float3 eye=float3(0,titanRadius+h,0)+eyeOffset();
+    float3 high=titanColumn(eye,ray,systemSky(ray),1e20,1.);
+    sky=lerp(lower,high,smoothstep(8000,72000,h));
  }
- if(h<5000 && ray.y<0)c=lerp(haze,c,smoothstep(0,5000,h));
- return titanCanopy(ray,c);
+ return titanCanopy(ray,titanCloudSky(sky,ray,h,lighting[ridgeBase+2].yz));
 }
 float3 bodySurface(float3 n,float3 ray,float d,float4 site,float R);
 float3 weatheredStone(Vertex i,float3 face){
@@ -1266,7 +1288,7 @@ float3 titanGround(Vertex i){
  float d=length(i.pos);
  float2 p=i.local;
  float site=lighting[224].w;
- float3 haze=titanAir(ray);
+ float3 haze=titanDiffuse(ray);
  float skyWeight=smoothstep(620,1550,d);
  if(lighting[airBase+12].y>0)skyWeight=0;
  if(skyWeight>=1)return titanSky(ray);
@@ -1321,7 +1343,7 @@ float3 titanGround(Vertex i){
      rim=max(rim,iceHeight(p+march*s)/s);
    }
    float fres=.025+.86*pow(1-saturate(dot(normal,-ray)),4);
-   float3 reflection=lerp(titanAir(refl),float3(.24,.126,.057)*daylight,smoothstep(-.014,.014,rim-refl.y));
+   float3 reflection=lerp(titanDiffuse(refl),float3(.24,.126,.057)*daylight,smoothstep(-.014,.014,rim-refl.y));
    color=lerp(color,lerp(float3(.029,.015,.007)*daylight,reflection,fres),authored);
    color+=float3(1,.68,.35)*pow(saturate(dot(refl,sun.xyz)),650)*daylight*authored;
  }
@@ -1335,24 +1357,85 @@ float3 titanGround(Vertex i){
    }
  }
  if(lighting[airBase+12].y>0)return color;
- return lerp(color,haze,1-(1-skyWeight)*exp(-d*.00094));
+ color*=titanCloudLight(i.pos+eyeOffset(),lighting[ridgeBase+2].yz);
+ // Match the sky at the edge of the local terrain fog band.
+ [branch]if(skyWeight>0)haze=titanCloudSky(haze,ray,max(0.,lighting[225].y-lighting[ridgeBase+2].w),lighting[ridgeBase+2].yz);
+ return lerp(titanLocalAir(color,ray,d,lighting[225].y-lighting[ridgeBase+2].w),haze,skyWeight);
+}
+#include "space/regional_material.hlsli"
+#include "space/mercury.hlsli"
+#include "space/geology.hlsli"
+// Blend elevations once, before depth testing. A color blend with a
+// second ray intersection lets the far wall show through the crater rim.
+float mercuryMeshHeight(float2 p){
+ float2 q=p-lighting[225].xz;
+ float edge=max(abs(p.x),abs(p.y));
+ [branch]if(edge<=24500)return iceHeight(p);
+ float4 site=lighting[ridgeBase+2];
+ float R=site.x;
+ float r2=dot(q,q);
+ float y=sqrt(max(1.,R*R-r2));
+ float2 uv=mercuryUV(float3(q.x,y,q.y)/R,site.yz);
+ float h=mercuryElevation(uv,0);
+ float outer=h-lighting[222].z+(h*h-r2)/(sqrt(max(1.,(R+h)*(R+h)-r2))+R+h);
+ return lerp(iceHeight(p),outer,smoothstep(24500,32000,edge));
 }
 float3 mercuryGround(Vertex i){
  float2 p=i.local;
  float d=length(i.pos);
  float3 ray=normalize(i.pos);
  float stepM=clamp(.004*d,1.,48.);
+ if(mercurySurveyEnabled()){
+    // A short difference inside a bilinear cell reveals its constant
+    // slope. Span a source texel on either side to blend node gradients.
+    float2 at=siteCoord(p),delta=abs(p-lighting[225].xz);
+    float extent=max(abs(at.x),abs(at.y));
+    float spacing=lerp(8.,64.,widePageWeight(p,max(delta.x,delta.y)));
+    if(cellFraction!=0){
+       // The 8 m contact page is itself sampled from the 32 m field.
+       float regional=(cellFraction==2?1:smoothstep(1900,3600,extent))*(1-smoothstep(24500,31500,extent));
+       spacing=lerp(spacing,32.,regional);
+    }
+    if(aerialOrigin.x!=45)
+       spacing=lerp(1.,spacing,smoothstep(1100,1800,cellFraction==2?length(at):extent));
+    stepM=max(spacing,min(.007*d,150.));
+ }
  float2 e=float2(stepM,0);
  float3 n=normalize(float3(iceHeight(p-e)-iceHeight(p+e),2*stepM,iceHeight(p-e.yx)-iceHeight(p+e.yx)));
+ [branch]if(lighting[221].w==-1 && max(abs(p.x),abs(p.y))>24000){
+    e.x=lerp(stepM,760.,smoothstep(24500,34000,max(abs(p.x),abs(p.y))));
+    n=normalize(float3(mercuryMeshHeight(p-e)-mercuryMeshHeight(p+e),2*e.x,
+                       mercuryMeshHeight(p-e.yx)-mercuryMeshHeight(p+e.yx)));
+ }
  float mask=roadLight.SampleLevel(linearS,(clamp(siteCoord(p),-2047,2047)+2048.5)/4096,0);
  float2 stable=siteCoord(p);
- float grain=(frost(stable*7)*.29+frost(stable*2)*.45+frost(stable*25)*.26)-.5;
- float nearWeight=1-smoothstep(15,100,d);
+ Geology geo=geology(stable,geologySpan(stable));
  float m=lerp(mask,.42,smoothstep(1450,2000,max(abs(siteCoord(p).x),abs(siteCoord(p).y))));
  float frostArea=lighting[224].w==-2?smoothstep(.57,.9,m):0;
  float3 albedo=lerp(float3(.29,.268,.252)*(.55+1.05*m),float3(.53,.58,.65),frostArea);
- albedo*=1+.67*grain*nearWeight+.21*(frost(stable*.15)-.5)*(1-smoothstep(120,550,d));
- float shade=objectVisibility(i.pos+eyeOffset(),n)*mercuryShadow(p,max(i.height,iceHeight(p)));
+ float3 variation=regolithVariation(geo,frostArea);
+ albedo*=variation;
+ float shade=1;
+ [branch]if(d<36000)shade=objectVisibility(i.pos+eyeOffset(),n)*mercuryShadow(p,max(i.height,iceHeight(p)),min(60.,d*.001));
+ [branch]if(mercurySurveyEnabled()){
+    float2 delta=p-lighting[225].xz;
+    float h=i.height+lighting[222].z+dot(delta,delta)/(2*2439700.);
+    float3 radial=normalize(float3(delta.x,2439700.+h,delta.y));
+    float2 uv=mercuryUV(radial,lighting[ridgeBase+2].yz);
+    float3 mat=mercuryMaterial(uv,d,h,n);
+    if(lighting[221].z>=2)return mat;
+    mat*=lerp(1,.84+.37*m,1-smoothstep(350,1500,d));
+    mat*=variation;
+    n=geoNormal(n,geo,.68);
+    if(i.recess>0){
+        n=normalize(i.unit);
+        if(dot(n,ray)>0)n=-n;
+        mat*=weatheredStone(i,n)*(.52+.23*(i.recess-1));
+    }else if(d<34)mat*=stoneLight(p,n,false);
+    if(lighting[221].z==1)return mat;
+    return mat*(mercuryLight(n,ray,shade)+artificial(i.pos+eyeOffset(),n));
+ }
+ n=geoNormal(n,geo,.68);
  float3 bounce=lerp(float3(.009,.009,.012),float3(.085,.087,.104),smoothstep(-.04,.04,sun.y));
  float3 lit=albedo*(bounce*(.5+.5*n.y)+shade*1.8*saturate(dot(n,sun.xyz)));
  if(i.recess>0){
@@ -1395,7 +1478,9 @@ float3 bodySurface(float3 n,float3 ray,float d,float4 site,float R){
       albedo=lerp(float3(.115,.059,.031),float3(.61,.365,.184),saturate(1.45*albedo.r))*slope;
       lit=sun.w<0?0:pow(saturate(mu),.65);
    }
-   color=albedo*(.018+1.45*lit);
+   float3 indirect=.018;
+   [branch]if(kind==0||kind==5||kind==6)indirect=satelliteFill(ray*d+eyeOffset(),n,n,.018);
+   color=albedo*(indirect+1.45*lit);
    // Rotate from the observer basis into the body frame before sampling.
    // The origin must not move with a streamed page or either stereo eye.
    [branch]if(d<175000){
@@ -1432,7 +1517,7 @@ float3 bodySurface(float3 n,float3 ray,float d,float4 site,float R){
         tint*=1+.40*(ridge-.66)+.22*(warp-.635)-.22*(1-smoothstep(.012,.13,drainage))*strength
                  +.62*bank+.32*detail*(1-smoothstep(15000,72000,d));
      }else tint*=1+.29*detail;
-     color=lerp(tint*(.018+1.45*lit),color,smoothstep(26000,175000,d));
+     color=lerp(tint*(indirect+1.45*lit),color,smoothstep(26000,175000,d));
    }
    return color;
 }
@@ -1447,20 +1532,28 @@ float3 iceColor(Vertex i){
  float stain=roadLight.SampleLevel(linearS,(clamp(st,-2047,2047)+2048.5)/4096,0);
  if(roamingSurface())stain=lerp(stain,.36+.16*frost(float2(st.x+.37*st.y,st.y-.37*st.x)*.005),smoothstep(1200,1950,max(abs(st.x),abs(st.y))));
  float2 uv=float2(st.x+.36*st.y,st.y-.36*st.x);
- float grain=frost(uv*5)*.45+frost(uv*17)*.28+frost(uv*1.4)*.27;
- grain=lerp(grain,.5,smoothstep(12,90,range));
- float ridge=abs(frost(uv*float2(.6,2.6)+.7*frost(p*.85))-.5);
- float cracks=(1-smoothstep(.007,.038,ridge))*(1-smoothstep(12,48,range));
- float3 n=normalize(float3(-slopeX,2,-slopeZ)+float3(grain-.5,0,cracks*.3));
+ float span=geologySpan(st);
+ Geology geo=geology(st,span);
+ float ridge=abs(frost(uv*float2(.6,2.6)+.7*frost(st*.85))-.5);
+ float cracks=(1-smoothstep(.012,.09,span))*(1-smoothstep(.007,.038,ridge))*(1-smoothstep(12,48,range));
+ float3 n=geoNormal(normalize(float3(-slopeX,2,-slopeZ)),geo,.78);
  float3 dirt=lighting[224].z==7?float3(.095,.21,.31):float3(.33,.111,.049);
  float3 albedo=lerp(float3(.77,.86,.96),dirt,smoothstep(.12,.72,stain));
- albedo*=(.74+.46*grain)*(1-.34*cracks);
+ // Ice worn smooth in fractures and frost on the gentler flanks.
+ float fresh=smoothstep(.77,1,n.y+.32*geo.province-.19*stain);
+ albedo=lerp(albedo,float3(.81,.91,1.),.22*fresh);
+ albedo*=(.91+.23*geo.province+.24*geo.chips+.39*geo.grain)*(1-.34*cracks);
  float shadow=sun.y>0 && sun.w>=0?lerp(siteVisibility(p,i.height),1,smoothstep(1400,2000,range)):0;
  float3 halfDir=normalize(sun.xyz-normalize(i.pos));
- float spec=pow(saturate(dot(halfDir,n)),72)*.34;
- float3 light=float3(.066,.093,.14)*(.6+.4*n.y);
+ float spec=pow(saturate(dot(halfDir,n)),lerp(78.,28.,fresh))*lerp(.32,.075,fresh);
+ float3 pointM=i.pos+eyeOffset();
+ float3 light=satelliteFill(pointM,float3(0,1,0),n,float3(.066,.093,.14)*(.6+.4*n.y));
+ [branch]if(lighting[0].x>0)light+=artificial(pointM,n);
  shadow*=objectVisibility(i.pos+eyeOffset(),n);
  float3 color=albedo*light+shadow*(albedo*1.64+spec)*saturate(dot(n,sun.xyz));
+ // Soft highlight rolloff keeps bright frost ridges visible in daylight.
+ float peak=max(color.r,max(color.g,color.b));
+ color*=1/(1+.76*max(0.,peak-.72));
  if(range>1300){
     float4 site=lighting[ridgeBase+2];
     float2 delta=p-lighting[225].xz;
@@ -1473,6 +1566,7 @@ float3 iceColor(Vertex i){
 // The same site-centred tangent basis is used for the ground and orbital shell.
 // Compute the quadratic in metres without subtracting two squared planet radii.
 #include "space/venus.hlsli"
+#include "space/pele.hlsli"
 float3 siteBackdrop(float3 ray){
  float kind=lighting[224].w;
  if(kind>=1&&kind<=3&&lighting[airBase+12].y==0)return titanSky(ray);
@@ -1480,6 +1574,8 @@ float3 siteBackdrop(float3 ray){
  float3 cam=lighting[225].xyz+eyeOffset();
  float h=max(.1,cam.y-site.w);
  float R=site.x;
+ [branch]if(kind<0 && mercurySurveyEnabled())
+    return mercuryBackdrop(ray,site,cam,mercurySky(ray));
  [branch]if(kind==4)return venusSky(ray,sun.xyz,site.yz,venusAltitude(),h,mercurySky(ray));
  float3 eye=float3(eyeOffset().x,R+h,eyeOffset().z);
  float b=dot(ray,eye);
@@ -1489,7 +1585,9 @@ float3 siteBackdrop(float3 ray){
    float d=(h*(2*R+h)+dot(eye.xz,eye.xz))/(-b+sqrt(disc));
    float3 n=normalize(eye+d*ray);
    color=bodySurface(n,ray,d,site,R);
+   [branch]if(kind==5)color=pelePlume(color,ray,d);
  }else if(kind<0)color=mercurySky(ray);
+ else if(kind==5)color=pelePlume(systemSky(ray),ray,1e6);
  else color=geysers(systemSky(ray),ray,1e6);
  return color;
 }
@@ -1501,14 +1599,23 @@ float3 ioGround(Vertex i){
  float stain=roadLight.SampleLevel(linearS,(clamp(st,-2047,2047)+2048.5)/4096,0);
  if(roamingSurface())stain=lerp(stain,.33+.3*frost(st*.014),smoothstep(1200,1950,max(abs(st.x),abs(st.y))));
  float d=length(i.pos);
- float fine=(frost(p*6)-.5)*(1-smoothstep(10,90,d));
- float bands=sin(5*i.height+frost(p*.24)*3);
+ float span=geologySpan(st);
+ Geology geo=geology(st,span);
+ n=geoNormal(n,geo,1.15);
+ // Broad folded sulfur seams. Fade the stratum where its angular
+ // frequency exceeds the pixel footprint on steep slopes.
+ float layer=i.height*1.6+geo.province*4+geo.chips*1.8;
+ float bands=sin(layer)*(1-smoothstep(.7,2.8,fwidth(layer)));
  float3 albedo=lerp(float3(.047,.03,.037),lerp(float3(.76,.40,.078),float3(.95,.87,.56),smoothstep(.5,.92,stain)),smoothstep(.11,.52,stain));
- albedo*=.88+.4*fine+.21*(frost(p*.37)-.5)+.08*bands;
- float direct=sun.w<0?0:saturate(dot(n,sun.xyz))*siteVisibility(p,i.height)*objectVisibility(i.pos+eyeOffset(),n);
- float3 color=albedo*(.047+1.57*direct);
+ float basalt=1-smoothstep(.1,.49,stain+.13*geo.province);
+ albedo*=.87+.26*geo.province+.30*geo.chips+.43*geo.grain+.10*bands;
+ albedo*=lerp(float3(1.03,.96,.86),float3(.91,.84,.93),basalt);
+ float direct=sun.w<0||sun.y<=0?0:saturate(dot(n,sun.xyz))*siteVisibility(p,i.height)*objectVisibility(i.pos+eyeOffset(),n);
+ float3 fill=satelliteFill(i.pos+eyeOffset(),float3(0,1,0),n,.047);
+ float3 color=albedo*(fill+1.57*direct);
  color+=albedo*artificial(i.pos+eyeOffset(),n);
- return color;
+ color=peleLava(color,st,i.height,n,span);
+ return pelePlume(color,normalize(i.pos),d);
 }
 float3 siteGround(Vertex i){
  float k=lighting[224].w;
@@ -1517,6 +1624,7 @@ float3 siteGround(Vertex i){
  float extent=length(i.local-lighting[225].xz);
  float alt=lighting[225].y-lighting[ridgeBase+2].w;
  float blend=max(smoothstep(16500,30600,extent),smoothstep(6800,26000,alt));
+ if(k<0 && lighting[221].w==-1)blend=smoothstep(6800,26000,alt);
  float3 farColor=0;
  [branch]if(blend>0)farColor=siteBackdrop(normalize(i.pos));
  [branch]if(blend>=1)return farColor;
@@ -1547,20 +1655,26 @@ float3 siteGround(Vertex i){
       regolith*=weatheredStone(i,n)*(.5+.14*(i.recess-1));
    }
    float2 st=siteCoord(p);
-   float grain=(frost(st*1.7)-.5)*(1-smoothstep(18,85,d));
-   regolith*=.85+.42*grain+.18*(frost(st*.036)-.5)+.17*(frost(st*15)-.5)*(1-smoothstep(4,18,d));
+   float span=geologySpan(st);
+   Geology geo=geology(st,span);
+   regolith=frostDeposit(bodyId,regolith,n,geo,st,span);
+   if(i.recess==0)n=geoNormal(n,geo,.84);
    if(i.recess==0&&d<34){
       regolith*=stoneLight(p,n,false);
    }
-   float visible=sun.w<0?0:objectVisibility(i.pos+eyeOffset(),n)*siteVisibility(p,i.height);
+   float visible=sun.w<0||dot(sun.xyz,radial)<=0?0:objectVisibility(i.pos+eyeOffset(),n)*siteVisibility(p,i.height);
    float beam=visible*saturate(dot(n,sun.xyz));
-   local=regolith*(.043+1.6*beam+artificial(i.pos+eyeOffset(),n));
+   float3 fill=satelliteFill(i.pos+eyeOffset(),radial,n,.043);
+   local=regolith*(fill+1.6*beam+artificial(i.pos+eyeOffset(),n));
    local=lerp(local,map*(.66+.73*beam),.85*smoothstep(120,6500,d));
  }else if(k==4)local=venusGround(i);
  else if(k==5)local=ioGround(i);
  else local=iceColor(i);
  return lerp(local,farColor,blend);
 }
+#ifdef EARTH_SHARED
+#include "terrain/earth_tiles.hlsli"
+#endif
 float4 psTerrain(Vertex i):SV_Target{
  [branch]if(lighting[228].w==44)return display(siteGround(i));
  float3 ray=normalize(i.pos);
@@ -1616,7 +1730,19 @@ float4 psTerrain(Vertex i):SV_Target{
       float phase=i.height*3.6+.45*sin(i.local.x*.032+i.local.y*.017);
       float bands=cos(phase)*(1-smoothstep(.24,.86,bedWidth));
       albedo*=lerp(float3(1,1,1),float3(1.13,1.06,.94)+.14*bands,exposed);
-   }else albedo*=1-.21*exposed;
+   }else{
+      albedo*=1-.21*exposed;
+      // The survey defines the crater profile. Add filtered ejecta and
+      // regolith relief only in the fixed local chart, before tire tracks.
+      float span=geologySpan(i.local);
+      [branch]if(aerialOrigin.x!=0 && range<2200){
+         Geology soil=geology(i.local,span);
+         float blend=(1-smoothstep(600,2200,range))*influence;
+         float2 slope=soil.slope*blend*.58;
+         n=normalize(n-east*slope.x-north*slope.y);
+         albedo*=lerp(1,regolithVariation(soil,0),.6*blend);
+      }
+   }
    // Resolve stony regolith only when the projected footprint supports it.
    float footprint=max(length(ddx(i.local)),length(ddy(i.local)));
    [branch] if(range<65 && footprint<.14){
@@ -1657,7 +1783,7 @@ float4 psTerrain(Vertex i):SV_Target{
       lit+=albedo*(float3(.015,.23,.32)*exp(-2.6*dot(d,d))+
          float3(.43,.36,.27)*exp(-.064*dot(door,door)));
    }
-   if(patch.z==3)lit=marsAir(lit*(1-.34*lighting[irisBase+3].z),range,day);
+   if(patch.z==3)lit=marsAir(lit*(1-.34*lighting[irisBase+3].z),range,day,i.height,-dot(surface,ray),dot(ray,sun.xyz));
    return display(lerp(lit,distant,transition));
  }
  // Interpolate directions across the pole instead of discontinuous longitudes.
@@ -1726,6 +1852,9 @@ float4 psTerrain(Vertex i):SV_Target{
      }
    }
  }
+#ifdef EARTH_SHARED
+ c=earthTileColor(c,ll,high,airportFeather);
+#endif
  n=earthNormal(ll,uv,l,i.unit,page);
  if(i.recess<.04){
    float streetDistance=length(i.pos);
@@ -1933,7 +2062,14 @@ SkyV vsSky(uint i:SV_VertexID){
 float4 psSky(SkyV i):SV_Target{
  if(frustum.x>frustum.y)return float4(.025,.035,.055,1);
  float3 ray=normalize(i.dir);
- if(lighting[228].w==44)return display(siteBackdrop(ray));
+ if(lighting[228].w==44){
+    if(lighting[224].w<0 && lighting[221].w==-1){
+       float blend=smoothstep(6800,26000,lighting[225].y-lighting[ridgeBase+2].w);
+       if(blend==0)return display(mercurySky(ray));
+       return display(lerp(mercurySky(ray),siteBackdrop(ray),blend));
+    }
+    return display(siteBackdrop(ray));
+ }
  if(lighting[228].w==43)return display(systemSky(ray));
  if(lighting[228].w==42){
     if(lighting[212].w==1)return display(venusAtlas(ray));
@@ -2066,7 +2202,8 @@ PartV vsPart(uint id:SV_VertexID){
  }
  if(bodies[0].w==2){
    uint j=3+3*(uint)bodies[4].x;
-   float4 light=lighting[j];
+   bool independent=bodies[4].w>0;
+   float4 light=independent?float4(p,bodies[4].w):lighting[j];
    p=light.w==0?-lighting[j+1].xyz*100000:light.xyz;
    o.pos=p;
    float d=max(.001,length(p-eyeOffset()));
@@ -2076,10 +2213,17 @@ PartV vsPart(uint id:SV_VertexID){
    if(bodies[2].y>0)extent=max(core*2,min(d*.21,(core*5+d*.034)*bodies[2].y));
    o.normal.x=core/extent;
    // Visible source radiance is independent of the projected beam's near falloff.
-   float4 axis=lighting[j+1];
-   float cone=bodies[4].z>=0?bodies[4].z:axis.w;
+   float4 axis=independent?bodies[3]:lighting[j+1];
+   float cone=independent?axis.w:(bodies[4].z>=0?bodies[4].z:axis.w);
    float gain=light.w==0?1:pow(saturate(1-d*d/(light.w*light.w)),2);
-   if(cone>=0)gain*=smoothstep(cone,lerp(cone,1,.25),dot(axis.xyz,(eyeOffset()-p)/d));
+   if(independent && bodies[4].z>0){
+      float2 pixels=lighting[airBase+11].yz/max(.001,float2(frustum.y-frustum.x,frustum.w-frustum.z));
+      float span=bodies[4].z*max(pixels.x,pixels.y)/max(.08,dot(p-eyeOffset(),forwardAxis.xyz));
+      gain*=1-smoothstep(1.5,5.5,span);
+      if(patch.z==1 || patch.z==3)
+         gain*=exp(-d*exp(-max(0,geo.z)/9500)*(patch.z==1?.000055:.00009));
+   }
+   if(cone>=0 || (independent && cone>-.9999))gain*=smoothstep(cone,lerp(cone,1,.25),dot(axis.xyz,(eyeOffset()-p)/d));
    o.normal.y=gain;
    o.normal.z=saturate(physical/core);
    o.clip=projectObject(p+(u*rightAxis.xyz+v*upAxis.xyz)*extent);
@@ -2342,6 +2486,7 @@ float4 rotorPaint(PartV i){
  return float4(display(objectAir(lit,i.pos)).rgb,opacity);
 }
 #include "vehicles/raceta_display.hlsli"
+Texture2D<float4> carViews[6]:register(t79);
 float3 surveyPixel(int2 p){
  p=clamp(p,0,int2(511,319));
  uint packed=asuint(lighting[treadBase+4097+p.y*128+(p.x>>2)])[p.x&3];
@@ -2351,6 +2496,18 @@ float4 psPart(PartV i):SV_Target{
  if(bodies[0].w==6){
    float2 p=(i.uv*float2(.5,-.5)+.5)*float2(512,320)-.5;
    if(bodies[3].w>0)return rcHud(i.pos);
+   // Docking lens, status strip and survey display share the world-space quad.
+   if(bodies[3].w==-2)return display(bodies[4].rgb);
+   if(bodies[3].w==-3)p.y=(p.y+.5)*.25-.5;
+   [branch] if(bodies[3].w==-1 && p.y>=79.5){
+      int2 at=clamp((int2)(p+.5),int2(0,80),int2(511,319));
+      uint pixel=asuint(lighting[treadBase+4097+at.y*128+(at.x>>2)])[at.x&3];
+      if(pixel==0){
+         float2 uv=(p+float2(.5,-79.5))/float2(512,240);
+         if(bodies[3].x<0)uv.x=1-uv.x;
+         return float4(carViews[5].SampleLevel(linearS,clamp(uv,.003,.997),0).rgb,1);
+      }
+   }
    int2 q=(int2)floor(p);float2 t=frac(p);
    float3 ink=lerp(lerp(surveyPixel(q),surveyPixel(q+int2(1,0)),t.x),
                    lerp(surveyPixel(q+int2(0,1)),surveyPixel(q+1),t.x),t.y);
@@ -2396,7 +2553,7 @@ float4 psPart(PartV i):SV_Target{
 }
 
 
-Texture2D<float4> carViews[6]:register(t79);
+
 TextureCube<float4> localScenery:register(t89);
 TextureCube<float4> localInterior:register(t98);
 // Geometry over a transparent background. Filter coverage with RGB to keep
@@ -2469,6 +2626,30 @@ float4 hangarSlice(uint k,float2 f){
  return lerp(lerp(lighting[k],lighting[k+1],f.x),lerp(lighting[k+133],lighting[k+134],f.x),f.y);
 }
 static const uint islandBase=hangarBase+5+133*27*9, plotBase=islandBase+31*32*39;
+// A 3-D field supports multiple surfaces above the same XY position.
+static const uint hullBase=plotBase+19+5*640*400/4,hullEnd=hullBase+48*144*36;
+float hullPair(uint k,uint j,float u){
+ float4 t=lighting[k];
+ return lerp(t[j],j==3?lighting[k+1].x:t[(j+1)&3],u);
+}
+float hullPlane(uint k,uint j,float2 f){
+ return lerp(hullPair(k,j,f.x),hullPair(k+48,j,f.x),f.y);
+}
+float3 hullWash(float3 pos,float3 normal,float3 albedo){
+ float gain=lighting[cab+5].w;
+ if(gain<=0)return 0;
+ float3 pointLocal=cabPos(pos);
+ float3 uv=(pointLocal+float3(16,14.4,3.6))*5;
+ if(any(uv<0)||any(uv>=float3(191,143,35)))return 0;
+ uint3 a=uint3(uv);float3 f=frac(uv);
+ uint k=hullBase+(a.x>>2)+48*(a.y+144*a.z);
+ float irradiance=lerp(hullPlane(k,a.x&3,f.xy),hullPlane(k+48*144,a.x&3,f.xy),f.z);
+ float side=abs(pointLocal.y);
+ float3 N=toCab(normal);N.y*=sign(pointLocal.y);
+ float3 L=normalize(float3(-6.5,9.2,1.4)-float3(pointLocal.x,side,pointLocal.z));
+ irradiance*=lerp(1,.055+.86*saturate(dot(N,L)),smoothstep(8.3,9.35,side));
+ return gain*float3(.51,.79,1)*(.06+albedo)*1.65*irradiance;
+}
 float4 islandSlice(uint k,float2 f){
  return lerp(lerp(lighting[k],lighting[k+1],f.x),lerp(lighting[k+31],lighting[k+32],f.x),f.y);
 }
@@ -3113,7 +3294,38 @@ float4 psMesh(MeshV i):SV_Target{
    float3 tint=c/max(.01,max(c.r,max(c.g,c.b)));
    lit+=level==3?float3(.95,.96,1):tint*(level==2?1.4:(level==1?.21:0));
  }
- [branch] if(cabinMesh())lit=cabinLight(i.pos,n,ray,c,lit,emission,i.color.a>=0 && (code&96)==32);
+ [branch] if(cabinMesh()){
+    bool lampMaterial=i.color.a>=0 && (code&96)==32;
+    float3 p=cabPos(i.pos);
+    if(lampMaterial && abs(p.y)>13.5 && p.z>2.8){
+       float4 lens=lighting[hullEnd+(p.y>0?0:1)];
+       // Resolve the curved cover in scene radiance. Occlusion happens
+       // before the normal per-eye highlight extraction and scattering pass.
+       float3 local=float3(p.x,abs(p.y),p.z);
+       float3 q=(local-float3(-8.60,13.78,2.918))*float3(7,8,24);
+       float diffuser=exp2(-dot(q,q));
+       float3 tail=(local-float3(-8.79,13.73,2.922))*float3(15,9,23);
+       float flash=exp2(-dot(tail,tail));
+       float edge=pow(1-saturate(abs(dot(n,ray))),5);
+       float3 reflected=reflect(ray,n);
+       float3 coating=flightEnv(reflected,i.pos,sky(reflected,true,false),.006);
+       float3 shell=max(0,lit-c*emission);
+       float3 led=lens.rgb*(.33+.6*emission+5.2*diffuser)
+                  +max(lens.r,lens.g)*.22*diffuser*diffuser;
+       led+=lens.w*float3(.85,.94,1)*(.18+13*flash);
+       lit=lerp(shell+led,coating,.035+.58*edge);
+    }else lit=cabinLight(i.pos,n,ray,c,lit,emission,lampMaterial)+hullWash(i.pos,n,c);
+ }
+ // Physical cruiser diffusers are opaque depth-writing faces. Glare hands
+ // over to these pixels as the aperture resolves in each eye.
+ [branch] if(i.color.a<=-99.5 && i.color.a>=-163.5){
+    uint bank=(uint)max(0.,bodies[2].w)>>6;
+    uint fixture=(uint)round(-100-i.color.a);
+    float3 r=reflect(ray,n);
+    float fresnel=.045+.66*pow(1-saturate(abs(dot(n,ray))),5);
+    lit=lerp(lit,flightEnv(r,i.pos,sky(r,true,false),.014),fresnel);
+    if(bank>0 && bank<=8)lit+=lighting[hullEnd+2+64*(bank-1)+fixture].rgb*(1-.65*fresnel);
+ }
  float4 result=display(objectAir(lit,i.pos));
  if(bodies[4].w<0)result.a=saturate(-bodies[4].w*opacity);
  return result;

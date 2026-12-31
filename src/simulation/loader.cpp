@@ -46,7 +46,18 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
     assets.normalFormat = root.attr("NormalMapFormat", "Auto");
     if (assets.normalFormat != "Auto" && assets.normalFormat != "DirectX" && assets.normalFormat != "OpenGL")
         throw runtime_error("Expected NormalMapFormat Auto, OpenGL or DirectX");
-    const auto package = file.parent_path() / "vehicle.s27";
+    // A selection may replace geometry while inheriting the family rig.
+    // Keep the original S27RIG01 container and shared vehicle.s27 fallback.
+    auto package = file;
+    package += ".s27";
+    if (!fs::is_regular_file(package))
+    {
+        package = file.parent_path() / "vehicle.s27";
+        const auto carrier = root.child("CargoMount").attr("Carrier");
+        if (!carrier.empty() && _wcsicmp(fs::u8path(carrier).c_str(), file.filename().c_str()) &&
+            fs::is_regular_file(package))
+            throw runtime_error("Missing cooked cargo selection " + file.filename().string() + ".s27");
+    }
     const bool embedded = fs::is_regular_file(package);
     auto local = [&](string name) {
         auto p = fs::u8path(name);
@@ -61,9 +72,17 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
     // Older exports identify the exterior by its longer viewing range.
     assets.exterior = meshes.size() > 1 ? 1 : 0;
     double longest = 0;
+    vector<double> minRanges(meshes.size(), -1);
     for (int i = 0; i < int(meshes.size()); i++)
     {
         double range = number(meshes[i].attr("ViewRange", "0"), "ViewRange");
+        if (!meshes[i].attr("MinViewRange").empty())
+        {
+            double start = attr(meshes[i], "MinViewRange");
+            if (!(start >= 0 && start < range && std::isfinite(range)))
+                throw runtime_error("Expected 0 <= MinViewRange < ViewRange in feet");
+            minRanges[i] = start * .3048;
+        }
         if (range > longest)
         {
             assets.exterior = i;
@@ -211,7 +230,7 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
                     assets.cruiserPanels.emplace(material.text,4+side);
             }
     }
-    if(model.raceta){
+    if(model.raceta || (inspect && root.attr("FlightSystem")=="Raceta")){
         for(auto name:{"AirlockDoorLeft","AirlockDoorRight","RearDoor","RearDoorRamp"})
             assets.animated.emplace(0,name);
         assets.cruiser=true;
@@ -237,6 +256,37 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
         for (auto &g : handler.child("Groups").children)
             assets.animated.emplace(assets.exterior, g.child("SubmeshNodeName").text);
     }
+    auto &lift=root.child("RoverBay");
+    auto &mount=root.child("CargoMount");
+    if(!mount.tag.empty()){
+        auto name=mount.attr("Node");
+        r.mountPod.kg=attr(mount,"MassKg");
+        r.mountPod.carrier=fs::weakly_canonical(file.parent_path()/mount.attr("Carrier"));
+        if(!assets.cruiser || name.empty() || !(r.mountPod.kg>0 && r.mountPod.kg<attr(root.child("Properties"),"Mass_Empty")*.45359237*.5))
+            throw runtime_error("Invalid CargoMount");
+        if(lift.tag.empty())assets.animated.emplace(assets.exterior,name);
+        else if(name!=lift.attr("Replace"))throw runtime_error("Missing cargo replacement at CargoMount");
+    }
+    static constexpr const char* roles[]={"Deck","PortRamp","StarboardRamp","ForwardDoor","AftDoor","ForwardLock","AftLock"};
+    if(!lift.tag.empty()){
+        auto &bay=r.bay;
+        bay.mesh=index(attr(lift,"Mesh"));
+        bay.payload=lift.attr("Payload");
+        bay.netMass=attr(lift,"NetKg");
+        assets.replacedCargo=lift.attr("Replace");
+        if(!assets.cruiser || lift.attr("Mechanism")!="Transverse" || bay.mesh<0 ||
+           bay.mesh>=assets.bodyCount || bay.mesh==assets.exterior || assets.replacedCargo.empty() ||
+           bay.payload.empty() || (!storePath(bay.payload) && bay.payload.find_first_of("/\\:")!=string::npos) || bay.payload=="." || bay.payload==".." ||
+           !(bay.netMass>=0 && bay.netMass<=3000))
+            throw runtime_error("Invalid RoverBay definition");
+        for(auto role:roles){
+            auto name=lift.attr(role);
+            if(name.empty() || !assets.animated.emplace(bay.mesh,name).second)
+                throw runtime_error(string("Invalid RoverBay role ")+role);
+        }
+    }
+#include "src/vehicles/loading/lens_bindings.inl"
+#include "src/vehicles/loading/cruiser_emitters.inl"
     if (embedded)
     {
         r.folder = package;
@@ -251,10 +301,32 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
     }
     else
         prepare(r, assets);
+    if(auto &c=r.car.cluster;c.installed){
+        for(size_t i=0;i<c.names.size();++i){
+            auto node=assets.ids.find({0,c.names[i]});
+            if(node==assets.ids.end())throw runtime_error("Unknown CarCluster node "+c.names[i]);
+            c.ids[i]=node->second;
+        }
+    }
+    if(r.mountPod.kg>0&&r.bay.mesh<0){
+        auto it=assets.ids.find({assets.exterior,mount.attr("Node")});
+        if(it==assets.ids.end())throw runtime_error("Unknown CargoMount node");
+        r.mountPod.node=it->second;
+    }
+    if(r.bay.mesh>=0){
+        for(int i=0;i<7;++i){
+            auto it=assets.ids.find({r.bay.mesh,lift.attr(roles[i])});
+            if(it==assets.ids.end())throw runtime_error(string("Missing RoverBay node ")+roles[i]);
+            r.bay.nodes[i]=it->second;
+        }
+    }
     loadDeck(root, r, assets);
     for (auto &b : r.batches)
+    {
         b.range =
             b.mesh >= r.bodyCount ? 200 : .3048 * number(meshes.at(b.mesh).attr("ViewRange", "10000"), "ViewRange");
+        b.minRange = b.mesh >= r.bodyCount ? -1 : minRanges.at(b.mesh);
+    }
     for (size_t i = 0; i < wheels.size(); i++)
     {
         auto &w = wheels[i];

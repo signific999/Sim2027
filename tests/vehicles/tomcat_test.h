@@ -20,6 +20,19 @@ inline int testTomcat()
     auto &s = *scene.driver();
     auto &r = *s.rig;
     auto &v = s.vehicle;
+    check(r.radar && any_of(r.radar->keys.begin(),r.radar->keys.end(),[](auto &key){
+        return key.command==9 && key.vk==VK_NUMPAD5 && !key.mod;
+    }), "radar lock key");
+    auto handle=find_if(r.sections.begin(),r.sections.end(),[](auto &sec){return sec.name=="CanopyHandle";});
+    check(handle!=r.sections.end() && handle->nodes.size()==1,"canopy grip binding");
+    auto &grip=r.nodes.at(handle->nodes.front());
+    check(grip.mesh==4 && grip.name=="CanopyHandle_Cylinder","canopy grip detail node");
+    auto &canopy=r.act("Canopy");
+    for(double fraction:{0.,.5,1.,0.}){
+        canopy.target=canopy.value=fraction;
+        r.evaluate({},v,s.origin,s.environment(),0);
+        check((grip.shift-dyn::V{-.03048*fraction,0,0}).length()<1e-6,"canopy grip travel");
+    }
     auto span=[](const dyn::Vehicle &jet){
         double left=0,right=0;
         for(auto &c:jet.spec.contacts){
@@ -48,7 +61,25 @@ inline int testTomcat()
     r.flapStep(true);
     check(abs(r.act("Flaps").target - .714286) < 1e-6, "declared flap steps");
     r.flapStep(false);
-    check(r.views.size() == 4 && r.bodyCount == 4 && r.wheelMesh[0] == 4, "views and nozzle mesh");
+    check(r.views.size() == 4 && r.bodyCount == 6 && r.wheelMesh[0] == r.bodyCount, "views and wheel mesh");
+    auto visibleMesh = [&](int index, double distance, double zoom) {
+        return any_of(r.batches.begin(), r.batches.end(), [&](const auto &batch) {
+            return batch.mesh == index && batch.inRange(distance, zoom);
+        });
+    };
+    check(visibleMesh(3, 0, 1) && visibleMesh(r.wheelMesh[0], 0, 1), "nozzles and wheels");
+    for (double zoom : {1., 2.})
+    {
+        for (double feet : {0., 40., 40.01, 90., 90.01, 150., 150.01})
+        {
+            double distance = feet * .3048 * zoom;
+            check(visibleMesh(0, distance, zoom) == (feet <= 90.) &&
+                  visibleMesh(4, distance, zoom) == (feet <= 40.) &&
+                  visibleMesh(5, distance, zoom) == (feet > 90. && feet <= 150.), "interior LOD boundaries");
+        }
+    }
+    for (const auto &view : r.views)
+        check(visibleMesh(4, view.eye.length(), 1) && visibleMesh(4, view.vr.length(), 1), "cockpit detail");
     check(r.parking && r.amount("Flaps") == 1 && r.amount(r.gearName) == 0 && r.amount("Canopy") == 0,
           "takeoff profile");
     Camera cam;

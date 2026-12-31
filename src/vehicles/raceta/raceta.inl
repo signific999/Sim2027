@@ -6,7 +6,7 @@ double stickPitch=0,stickRoll=0,strafe=0,reverse=0,braking=0,lastThrottle=0;
 V cruiseVelocity{};
 V liftJets[4]{};
 double rcsLoad=0,translationLoad=0;
-// Specific thrust along the hull axes, in m/s². Only the aft engines
+// Specific thrust along the hull axes, in m/sÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â². Only the aft engines
 // receive the .veh main-engine rating. No gravity scaling on other worlds.
 static constexpr double standardG=9.80665, liftMax=1.15*standardG, rescueMax=1.35*standardG;
 static constexpr double retroMax=.20*standardG, lateralMax=.12*standardG, downMax=.08*standardG;
@@ -42,6 +42,7 @@ void requestDock(){
     setAssist(Assist::Dock);
 }
 const char *flightMode() const {
+    if(flyingSite)return activeEntry==3?"AUTOLAND":activeEntry==2?"APPROACH":"DEORBIT";
     if(transfer)return transferSeconds>31?"ALIGN":"TRANSFER";
     if(circularize)return orbitCoast?"COAST":"INSERT";
     if(fastTransition())return lever?"DEPART":"BRAKING";
@@ -62,6 +63,10 @@ const char *flightMode() const {
     }
 }
 void setAssist(Assist next=Assist::Normal){
+    flyingSite=false;
+    if((next==Assist::Approach||next==Assist::Land)&&nav::gas(int(origin.planet))){
+        announce("ORBIT ONLY / NO SURFACE");return;
+    }
     noticeUntil=-1;orbitCoast=false;orbitQueued=false;hover=damp=true;circularize=false;assist=next;lever=0;throttleReady=false;
     cruiseVelocity=vehicle.body.velocity;cruiseVelocity.z=0;
 }
@@ -87,10 +92,11 @@ void toggleFree(){
     if(hover||circularize)freeMode();
     else setAssist();
 }
+#include "ascent.inl"
 void orbitHold(){
     pages[focusPanel]=3;
-    if(assist==Assist::Ascent&&origin.alt<150000){
-        orbitQueued=true;announce("ORBIT ARMED  /  CLIMB + ACCEL");return;
+    if(assist==Assist::Ascent&&origin.alt<climbTarget()){
+        climbPeakQ=0;orbitQueued=true;announce("ORBIT ARMED  /  CLIMB + ACCEL");return;
     }
     if(origin.alt<100000){announce("ORBIT REQUIRES 100 KM");return;}
     setAssist();circularize=true;hover=false;
@@ -153,6 +159,10 @@ double trendTime=-1;
 int trendBody=-1,trendDestination=-1;
 bool trendTransit=false;
 int armedBody=-1,requestedBody=-1;
+int mapMode=0,departureBody=-1;
+double arrivalInclination=0;
+int routeBends=0;
+bool dayCapture=false;
 double armedUntil=0,rangeRate=0,previousRange=0,previousTime=0;
 int previousTarget=-1;
 bool previousTransit=false;
@@ -299,8 +309,10 @@ void cycleLock(){
     else lockAction(equal(cabinKpa)?'B':'P');
 }
 void toggleGear(){
+    if(cargo.inhibit()){announce("SECURE CARGO BAY");return;}
     if(!gearDown||clearanceM>1.5)gearDown=!gearDown;
 }
+#include "exterior.inl"
 void mechanisms(double dt){
     cabin.update(dt);
     regulateCabin(dt);
@@ -326,6 +338,7 @@ void mechanisms(double dt){
         stroke(mains,gearDown,M::Mains);
         stroke(noseFold,!gearDown,M::Nose);
     }
+    updateExterior(dt);
     const double command[]={inner,1-rear,extension,bays,mains,noseFold};
     for(auto &l:cfg.links){
         auto &n=rig->nodes[l.node];
@@ -334,10 +347,43 @@ void mechanisms(double dt){
         else n.shift=n.axis[l.axis]*(v*.3048);
     }
 }
-void nextTarget(){
+#include "surface_guidance.inl"
+void nextTarget(bool system=false){
     disarm();
-    do targetBody=(targetBody+1)%3;while(targetBody==int(origin.planet));
+    int home=int(origin.planet),p=nav::primary(targetBody);
+    if(!system){
+        for(int i=targetBody+1;i<worldCount;i++)
+            if(i!=home&&nav::primary(i)==p){targetBody=i;return;}
+    }
+    for(int n=1;n<=worldCount;n++){
+        int j=(p+n)%worldCount;
+        if(nav::primary(j)!=j)continue;
+        for(int i=0;i<worldCount;++i)
+            if(i!=home&&nav::primary(i)==j){targetBody=i;return;}
+    }
 }
+void navCommand(int command){
+    if(transfer)return;
+    pages[focusPanel]=4;
+    if(command<2){if(flyingSite)return;siteBody=-1;nextTarget(command==0);return;}
+    if(walking||rig->view>3||lockBusy()){announce("TRANSFER / CHECK STATION AND SEALS");return;}
+    if(siteBody==int(origin.planet)){
+        if(flyingSite){setAssist();announce("APPROACH CANCELLED");return;}
+        noticeUntil=-1;
+        if(armedBody==siteBody&&avTime<armedUntil){disarm();arriveSite();}
+        else{armedBody=siteBody;armedUntil=avTime+4;}
+        return;
+    }
+    if(origin.alt<100000){announce("TRANSFER / BELOW 100 KM");return;}
+    noticeUntil=-1;
+    if(armedBody==targetBody&&avTime<armedUntil){requestedBody=targetBody;disarm();}
+    else{armedBody=targetBody;armedUntil=avTime+4;}
+}
+static constexpr int cargoPage=10;
+int panelCount() const {return cargo.hasPage()?11:10;}
+double tabWidth() const {return 1200./(cargo.hasPage()?9:8);}
+static constexpr int cargoKeyWidth=200,cargoKeyTop=236;
+
 void panelAction(ScreenPoint hit){
     if(hit.panel<0||transfer)return;
 
@@ -352,12 +398,32 @@ void panelAction(ScreenPoint hit){
     }
     focusPanel=hit.panel;
     int &p=pages[focusPanel];
-    if(hit.y>=296){p=clamp(int(hit.x/150),0,7);return;}
+    if(hit.y>=296){
+        int tab=clamp(int(hit.x/tabWidth()),0,cargo.hasPage()?8:7);
+        p=tab==8?cargoPage:tab;
+        return;
+    }
     if(hit.y<36){
         if(hit.x>1080)boostDisplay=!boostDisplay;
         else if(hit.x>920)hudMode=(hudMode+1)%4;
         else if(hit.x>=295&&hit.x<455)p=8;
-        else p=(p+1)%10;
+        else p=(p+1)%panelCount();
+        return;
+    }
+    if(p==cargoPage){
+        if(cargo.detached&&cargo.exchangeable&&!cargo.changing&&hit.y>=236&&hit.y<292&&hit.x>=312&&hit.x<=888){
+            cargo.request=8;return;
+        }
+        if(cargo.modular && hit.x>=900 && hit.y>=36 && hit.y<73){
+            cargo.request=7;return;
+        }
+        if(cargo.detached||cargo.changing)return;
+        // Queue a single touch. Stop always has priority over a second pointer event.
+        if(cargo.installed&&hit.y>=cargoKeyTop&&hit.y<292&&hit.x>=0&&hit.x<1200){
+            int command=1+int(hit.x/cargoKeyWidth);
+            if(hit.x-(command-1)*cargoKeyWidth>=3&&command*cargoKeyWidth-hit.x>3&&
+               (!cargo.request||command==5))cargo.request=command;
+        }
         return;
     }
     if(p==5){
@@ -373,6 +439,7 @@ void panelAction(ScreenPoint hit){
         if(y>228 && y<286 && x>=0 && x<300){p=9;return;}
     }
     if(p==9){
+        if(ext.tab || hit.y>=268){ext.touch(hit.x,hit.y);return;}
         if(hit.y>=42&&hit.y<90)cabin.select(clamp(int(hit.x/200),0,5)-1);
         if(hit.y>=100&&hit.y<224){
             int j=clamp(int(hit.x/300),0,3);
@@ -393,6 +460,22 @@ void panelAction(ScreenPoint hit){
             selectFlight(4*int((hit.y-43)/52)+int(hit.x/300));
         return;
     }
+    if(p==6&&survey.open){
+        if(hit.y>=246){
+            if(hit.x<300)survey.open=false;
+            else if(hit.x<590)startSurvey(!survey.wide);
+            else if(hit.x<890)cyclePad(1);
+            else designatePad();
+        }else if(validSurvey()&&hit.x>=314&&hit.x<886&&hit.y>=42&&hit.y<240){
+            int k=int((hit.y-42)/22)*11+int((hit.x-314)/52);
+            if(k<survey.done)survey.selected=k;
+        }
+        return;
+    }
+    if(p==6&&!nav::gas(int(origin.planet))&&hit.y>=240&&hit.y<291&&hit.x>=600&&hit.x<890){startSurvey();return;}
+    if(p==4&&hit.y>=40&&hit.y<238&&hit.x<300){chooseSite(hit.y>144);return;}
+    if(p==4&&hit.y>=40&&hit.y<238&&hit.x>900&&!flyingSite){siteMode=(siteMode+1)%4;disarm();return;}
+    if(p==4&&hit.y>=40&&hit.y<236&&hit.x>310&&hit.x<890){mapMode=(mapMode+1)%3;return;}
     if(hit.y<240||hit.y>290||hit.x<310||hit.x>890)return;
     if(p==2){
         if(circularize||assist==Assist::Path||assist==Assist::Ascent||assist==Assist::Cruise){
@@ -403,17 +486,11 @@ void panelAction(ScreenPoint hit){
     if(p==0)toggleFree();
     if(p==3)orbitHold();
     if(p==4){
-        if(outerWorld(origin.planet)){announce("TRANSFER UNAVAILABLE");return;}
-        if(avTime<noticeUntil&&notice.starts_with("TRANSFER"))return;
-        if(hit.x<600)nextTarget();
-        else if(origin.alt>=100000){
-            if(armedBody==targetBody && avTime<armedUntil){
-                requestedBody=targetBody;disarm();
-            }else{armedBody=targetBody;armedUntil=avTime+4;}
-        }
+        if(siteBody>=0){navCommand(2);return;}
+        navCommand(hit.x<455?0:hit.x<600?1:2);
     }
     if(p==5)cycleLock();
-    if(p==6)setAssist();
+    if(p==6&&!nav::gas(int(origin.planet)))setAssist();
     if(p==1)pages[focusPanel]=7;
     if(p==7){
         if(hit.x<425)pages[focusPanel]=1;
@@ -439,7 +516,10 @@ void cruiserControls(double dt,double look,double pitch,bool inside,double seatA
     }
     int shortcut=-1;
     for(int i=0;i<9;i++)if(edge('1'+i)){
-        if(ctrl)pages[focusPanel]=i;
+        if(ctrl&&i==6){
+            pages[focusPanel]=6;
+            if(key(VK_SHIFT))startSurvey(survey.open&&!survey.wide);else survey.open=false;
+        }else if(ctrl)pages[focusPanel]=cargo.hasPage()&&i==8&&key(VK_SHIFT)?cargoPage:i;
         else if(key(VK_SHIFT)&&i<5)shortcut=6+i;
     }
     if(ctrl){
@@ -448,15 +528,19 @@ void cruiserControls(double dt,double look,double pitch,bool inside,double seatA
         if(key(VK_SHIFT))svs.adjust(dt*(key(VK_UP)-key(VK_DOWN)));
         else displayGain=clamp(displayGain+dt*(key(VK_UP)-key(VK_DOWN)),.15,2.);
         if(bKey)boostDisplay=!boostDisplay;
-        if(nKey&&!transfer&&!outerWorld(origin.planet))nextTarget();
+        if(edge(VK_OEM_2))mapMode=(mapMode+1)%3;
+        if(nKey)navCommand(key(VK_SHIFT)?0:1);
     }else{
 
         cruiserHeld[VK_LEFT]=cruiserHeld[VK_RIGHT]=false;
     }
-    if(direct>=0&&outerWorld(origin.planet)){announce("TRANSFER UNAVAILABLE");direct=-1;}
-    if(direct>=0&&!transfer){
+
+    if(!ctrl)cruiserHeld[VK_OEM_2]=false;
+    if(direct>=0&&!transfer&&!flyingSite){
+        siteBody=-1;
         pages[focusPanel]=4;disarm();
-        if(walking||rig->view>3)announce("USE FLIGHT STATION");
+        if(lockBusy())announce("SEAL AIRLOCK");
+        else if(walking||rig->view>3)announce("USE FLIGHT STATION");
         else if(origin.alt<100000)announce("TRANSFER NEEDS 100 KM");
         else if(direct==int(origin.planet))announce("ALREADY AT DESTINATION");
         else requestedBody=targetBody=direct;
@@ -464,9 +548,20 @@ void cruiserControls(double dt,double look,double pitch,bool inside,double seatA
     if(edge('M')&&ctrl)cycleLayout(focusPanel);
     bool toggle=edge('H');
     if(ctrl&&toggle)hudMode=(hudMode+1)%4;
-    if(edge('P')&&!walking)pages[focusPanel]=(pages[focusPanel]+(key(VK_SHIFT)?9:1))%10;
+    if(edge('P')&&!walking)pages[focusPanel]=(pages[focusPanel]+(key(VK_SHIFT)?panelCount()-1:1))%panelCount();
     pointer={};
     bool click=edge(VK_LBUTTON),enter=edge(VK_RETURN);
+    if(edge(VK_OEM_3)&&ctrl){expedite=!expedite;announce(expedite?"AUTO TIME ON":"REAL TIME");}
+    bool siteKey=edge(VK_OEM_4),modeKey=edge(VK_OEM_6);
+    if(edge(VK_OEM_5)&&ctrl)standOff=standOff==150?300:standOff==300?50:150;
+    if(ctrl&&siteKey&&!transfer)chooseSite(key(VK_SHIFT));
+    if(ctrl&&modeKey&&!transfer&&!flyingSite){siteMode=(siteMode+1)%4;disarm();pages[focusPanel]=4;}
+    bool prevPad=edge(VK_OEM_COMMA),nextPad=edge(VK_OEM_PERIOD);
+    if(ctrl&&survey.open&&pages[focusPanel]==6&&!walking&&rig->view<4){
+        if(prevPad||nextPad)cyclePad(nextPad?1:-1);
+        if(enter){designatePad();enter=false;}
+    }
+    if(ctrl&&enter){navCommand(2);enter=false;}
     bool trigger=vr&&(input::xrValues[5]>(triggerHeld?.30f:.68f)||input::xrValues[10]>.5f);
     if(inside && (walking||rig->view<4)){
         if(vr&&aimValid){
@@ -492,10 +587,22 @@ void cruiserControls(double dt,double look,double pitch,bool inside,double seatA
     }
     if(edge(VK_SPACE)){
         if(rig->seat.x<-10)cycleLock();
-        else if(rig->seat.x>13)pages[focusPanel]=(pages[focusPanel]+1)%10;
+        else if(rig->seat.x>13)pages[focusPanel]=(pages[focusPanel]+1)%panelCount();
     }
     bool lamp=edge('L'), usb=input::value[input::ShipLights]>.5, preset=input::value[input::ShipPreset]>.5;
-    if(edge('0')&&ctrl)pages[focusPanel]=9;
+    if(edge('0')&&ctrl){pages[focusPanel]=9;ext.tab=key(VK_SHIFT)?1:0;}
+    auto lampButton=[&](input::Action a,int k){
+        bool down=input::value[a]>.5, pulse=down&&!held[a];held[a]=down;
+        return (edge(k)&&ctrl)||pulse;
+    };
+    if(lampButton(input::ShipExterior,VK_OEM_5))ext.master=!ext.master;
+    if(lampButton(input::ShipScene,VK_OEM_6))ext.select((ext.scene+1)%9);
+    if(lampButton(input::ShipSearch,VK_OEM_4))ext.search=!ext.search;
+    if(lampButton(input::ShipAim,VK_OEM_1))ext.point((ext.aim+1)%5);
+    if(inside&&!walking&&rig->view<2){
+        auto rot=Q::rotation(Z*(-look))*Q::rotation(Y*(-pitch));
+        ext.head=rot.rotate(vr?ext.xrHead:X);
+    }
     if((lamp&&ctrl&&key(VK_SHIFT))||(preset&&!held[input::ShipPreset]))cabin.select(cabin.on?(cabin.preset+1)%5:0);
     else if((lamp&&ctrl)||(usb&&!held[input::ShipLights]))cabin.on=!cabin.on;
     else if(lamp)cycleLock();
@@ -512,6 +619,12 @@ void cruiserControls(double dt,double look,double pitch,bool inside,double seatA
     auto press=[&](Action a){
         bool down=value[a]>.5, first=down&&!held[a];held[a]=down;return first;
     };
+    if(press(ShipSite))chooseSite(false);
+    if(press(ShipLocal))chooseSite(true);
+    if(press(ShipEntry)&&!transfer&&!flyingSite){siteMode=(siteMode+1)%4;disarm();pages[focusPanel]=4;}
+    if(press(ShipSystem))navCommand(0);
+    if(press(ShipTarget))navCommand(1);
+    if(press(ShipExecute))navCommand(2);
     auto signedInput=[](double x){return clamp(x,-1.,1.);};
     // Read pedal axis directly. Legacy rudder keys Z/X conflict with roll and stop.
     double pedals=value[Rudder];
@@ -559,6 +672,8 @@ void cruiserControls(double dt,double look,double pitch,bool inside,double seatA
     // Do not let residual axis noise abort a long burn or skew its heading.
     bool rotation=max({abs(yawInput),abs(stickPitch),abs(stickRoll)})>.14;
     bool translation=power||max({abs(lift),abs(strafe),reverse,braking})>.12;
+    if(flyingSite&&(translation||rotation)){setAssist();announce("MANUAL / APPROACH OFF");}
+    if(flyingSite){clearAxes();return;}
     if(circularize||assist==Assist::Ascent||assist==Assist::Approach||assist==Assist::Land){
         if(!translation&&!rotation){clearAxes();return;}
         if(circularize){
@@ -582,6 +697,14 @@ void cruiserControls(double dt,double look,double pitch,bool inside,double seatA
     if(braking||reverse){lever=0;throttleReady=false;}
 }
 void cruiserStep(World &w,double dt){
+    if(cargo.changing || (cargo.inhibit() && clearanceM<.15)){
+        lift=lever=reverse=strafe=0;
+        vehicle.body.velocity=vehicle.body.L={};
+        vehicle.thrust=vehicle.spool=wash=0;
+        fill(begin(liftJets),end(liftJets),V{});
+        mechanisms(dt);
+        return;
+    }
     auto &b=vehicle.body;
     vehicle.impactSpeed=0;
     auto env=environment();
@@ -597,6 +720,7 @@ void cruiserStep(World &w,double dt){
     double scale=dock?.15:1.;
     double vertical=lift*lerp(8.,40.,clamp(clearanceM/800.,0.,1.));
     double climbReserve=max(.25,liftMax-g);
+    double previousPitch=ascentPitch;
     ascentPitch=0;
     if(dock)vertical=lift*1.5;
     bool atmospheric=hover&&assist==Assist::Atmosphere;
@@ -604,10 +728,10 @@ void cruiserStep(World &w,double dt){
     bool landing=hover&&(assist==Assist::Approach||assist==Assist::Land);
     if(fastTransition()&&!lever)vertical=0; // Brake before accepting a hover climb.
     if(hover&&assist==Assist::Ascent){
-        double remaining=150000-origin.alt;
+        double remaining=climbTarget()-origin.alt;
         // Brake a climb by easing off thrust. Low gravity needs an earlier flare.
         double arrest=remaining>0?max(.4,.54*(g-curve+downMax)):.72*climbReserve;
-        double approachLimit=min(orbitQueued?800.:1600.,sqrt(2*abs(remaining)*arrest));
+        double approachLimit=min(1600.,sqrt(2*abs(remaining)*arrest));
         vertical=clamp(remaining*.9,-approachLimit,approachLimit);
         if(abs(remaining)<.05&&abs(b.velocity.z)<.05){
             bool insert=orbitQueued;setAssist();
@@ -632,27 +756,25 @@ void cruiserStep(World &w,double dt){
         vertical=(landing?-1.:lift)*min(rate,descent);
         if(landing&&speed>2)vertical=0;
     }
+    V surfaceCommand{};
+    if(flyingSite)surfaceCommand=siteControl(w,horizontal,g,limit,vertical);
     double up=g-curve+(vertical-b.velocity.z)*1.8;
     recovering=hover && b.velocity.z<-.8 && stoppingHeight()+.5>clearanceM && !dock;
     if(recovering && rescueTime<12)up=max(up,rescueMax);
     if(clearanceM<.001&&vertical<=0&&!lever&&!speed)up=0;
+    double rho=air(env.planet,origin.alt).density;
+    double drag=.5*rho*dragArea*b.velocity.length()/b.mass;
+    double ascentForward=0;
     if(orbitQueued){
-        // Clear the pad, then pitch up under main thrust. Reduce the climb
-        // component as the atmosphere thins and the target altitude approaches.
-        double airTurn=clamp((origin.alt-15000.)/65000.,0.,1.);
-        double launch=clamp((clearanceM-3.)/55.,0.,1.);
-        ascentPitch=launch*lerp(.92,.36,airTurn)*clamp((150000-origin.alt)/55000.,0.,1.);
-        // Flatten the trajectory before the vertical stopping point. With the
-        // nose up we cannot cancel main-engine lift using the small dorsal jets.
-        double pitchBudget=asin(clamp((up-.4)/limit,0.,1.));
-        ascentPitch=min(ascentPitch,pitchBudget);
-        up=min(up,liftMax+limit*sin(ascentPitch)*.72);
-    }
-    up=clamp(up,-downMax,limit);
+        auto plan=climbGuidance(horizontal.dot(f),b.velocity.z,curve,g,limit,rho,drag/(1+drag*dt),radius);
+        ascentPitch=previousPitch+clamp(ascentPitch-previousPitch,-.16*dt,.16*dt);
+        up=plan.up;ascentForward=plan.forward;
+    }else up=clamp(up,-downMax,limit);
     V command;
     if(hover||circularize){
         V h=f*(limit*lever*scale)+left*(strafe*lateralMax*scale)-f*(reverse*retroMax*scale);
-        if(circularize||orbitQueued)h=f*(sqrt(g*radius)-horizontal.dot(f))-(horizontal-f*horizontal.dot(f))*.6;
+        if(orbitQueued)h=f*ascentForward-(horizontal-f*horizontal.dot(f))*.6;
+        else if(circularize)h=f*(sqrt(g*radius)-horizontal.dot(f))-(horizontal-f*horizontal.dot(f))*.6;
         else if(assist==Assist::Altitude||assist==Assist::Path){
             if(assist==Assist::Path)h=(cruiseVelocity-horizontal)*1.5;
         }
@@ -664,13 +786,8 @@ void cruiserStep(World &w,double dt){
             h=h-left*(g*tan(clamp(bankAngle,-.75,.75))*min(1.,speed/25.));
         }
         if(braking>0)h=horizontal.unit()*(-min(speed*2,braking*limit));
-        double room=limit;
-        if(orbitQueued){
-            double launch=clamp((clearanceM-3.)/55.,0.,1.);
-            room=launch*limit*max(.1,cos(ascentPitch));
-            if(nose.z>.001)room=min(room,max(0.,(up+downMax*.9)/nose.z));
-        }
-        if(h.length()>room)h=h.unit()*room;
+        if(flyingSite)h=surfaceCommand;
+        if(h.length()>limit)h=h.unit()*limit;
         command=q.inverse().rotate(h+Z*up);
     }else{
         command={lever*limit-reverse*retroMax,strafe*lateralMax,lift*(lift>0?liftMax:downMax)};
@@ -692,6 +809,16 @@ void cruiserStep(World &w,double dt){
     double goal=clamp(command.z,-downMax,cap);
     liftOutput+=clamp(goal-liftOutput,-24*dt,18*dt);
     command.z=liftOutput;
+    if(orbitQueued||circularize){
+        double capAccel=min(limit,2.6*standardG);
+        if(circularize){
+            // Keep gravity support intact through the ascent handoff. Trimming
+            // lift along with forward thrust accumulates a large radial drift.
+            double room=sqrt(max(0.,capAccel*capAccel-command.z*command.z-command.y*command.y));
+            command.x=clamp(command.x,-room,room);
+        }else if(command.length()>capAccel)command=command.unit()*capAccel;
+        liftOutput=command.z;
+    }
     rescueTime=clamp(rescueTime+(liftOutput>liftMax?1.:recovering?0.:-.2)*dt,0.,12.);
     // Feedback requests body rates. Free flight without damping commands torque directly.
     V omega=q.inverse().rotate(b.omega(q,b.L));
@@ -714,6 +841,8 @@ void cruiserStep(World &w,double dt){
         if(aim.x<0&&axis.length()<1e-6)axis=Z;
         rates=b.velocity.length()<1?V{}:axis.unit()*min(.78,angle*1.7);
     }
+    if(flyingSite&&surfaceCommand.length()>.65&&speed>6)
+        rates.z=clamp(atan2(surfaceCommand.dot(left),surfaceCommand.dot(f))*1.5,-.65,.65);
     V alpha=(hover||circularize||damp)?(rates-omega)*5:rates*1.5;
     alpha.x=clamp(alpha.x,-.48,.48);
     alpha.y=clamp(alpha.y,-.24,.24);
@@ -726,7 +855,8 @@ void cruiserStep(World &w,double dt){
     double verticalForce=max(0.,command.z)*b.mass;
     // Dorsal jets push down through the centre. Belly nozzles cannot pull.
     if(command.z<0)fire(Z*(command.z*b.mass),{});
-    moment.y-=.28*axial;
+    // Lowering the combined centre of mass lengthens the main thrust arm.
+    moment.y-=(.28-cargo.cg)*axial;
     // Differential lift takes the first share of roll and pitch. RCS handles
     // residual torque, including in free flight with the lift bank shut down.
     double authority=abs(verticalForce)*.06;
@@ -736,7 +866,7 @@ void cruiserStep(World &w,double dt){
     double trim=-pitchTrim;
     int jet=0;
     for(double side:{-1.,1.}){
-        fire(X*(axial*.5),{-13.93,side*5.65,.28});
+        fire(X*(axial*.5),{-13.93,side*5.65,.28-cargo.cg});
         for(double x:{-6.,8.}){
             double force=(x<0?verticalForce*8/14-trim:verticalForce*6/14+trim)*.5+side*differential;
             liftJets[jet++]=Z*force;
@@ -751,9 +881,10 @@ void cruiserStep(World &w,double dt){
     }
     // Keep translation separate from the attitude controller's RCS display.
     translationLoad=clamp(max({-command.x/retroMax,abs(command.y)/lateralMax,-command.z/downMax}),0.,1.);
-    rcsLoad=0;
+    int coupleIndex=0;rcsLoad=0;
     auto couple=[&](V arm,V axis,double torque){
         double force=clamp(torque/(2*arm.length()),-6000.,6000.);
+        ext.jets[coupleIndex++]=abs(force)/6000.;
         rcsLoad+=abs(force)/18000.;
         fire(axis*force,arm);fire(axis*(-force),arm*(-1));
     };
@@ -763,7 +894,7 @@ void cruiserStep(World &w,double dt){
     wash=max(0.,command.z)/rescueMax;
     vehicle.spool=axial/model.spec.rating;
     vehicle.thrust=command.length()*b.mass;
-    double drag=.5*air(env.planet,origin.alt).density*6*b.velocity.length()/b.mass;
+
     b.apply((Z*(curve-g)-horizontal*(b.velocity.z/radius)-b.velocity*(drag/(1+drag*dt)))*b.mass);
     svs.accel=b.force*(1./b.mass);
     b.integrate(dt);
@@ -788,6 +919,7 @@ void cruiserStep(World &w,double dt){
         if(!lever&&!strafe&&!reverse&&speed<.1)b.velocity.x=b.velocity.y=0;
     }
     clearanceM=origin.alt-surface;
+    acquireGround(w);
     mechanisms(dt);
 }
 // Display pages. Navigation data is geometric in the simulator's local frame.
@@ -852,8 +984,7 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
         double a=abs(metres);
         return a>=1e10?fmt(metres/1e9,2)+" GM":a>=1e6?fmt(metres/1000)+" KM":a>=10000?fmt(metres/1000,1)+" KM":fmt(metres)+" M";
     };
-    if(outerWorld(origin.planet)&&!localWorld(origin.planet))return;
-    const bool routes=!outerWorld(origin.planet);
+
     static const auto names=[](){
         array<string,worldCount> out{};
         for(int i=0;i<worldCount;i++){out[i]=bodyNames[i];for(char &c:out[i])c=char(toupper((unsigned char)c));}
@@ -861,6 +992,7 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
     }();
     int home=int(origin.planet);
     if(!transfer&&targetBody==home)nextTarget();
+    bool surfaceSite=siteBody>=0&&(siteBody==home||siteBody==targetBody);
     string mode=flightMode();
     double remainingDV=orbitError();
     string guidance;
@@ -868,7 +1000,7 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
         rescueTime>=12?"BOOST LIMIT  /  LEVEL SHIP":"LIFT BOOST";
     else if(avTime<noticeUntil)guidance=notice;
     else if(fastTransition()&&!lever)guidance="BRAKING  /  HOVER BELOW 40 M/S";
-    else if(orbitQueued)guidance="CLIMB + INSERT   "+fmt(horizontal)+" M/S";
+    else if(orbitQueued)guidance=string(climbPhase)+"   /   "+lengthText(climbTarget())+" ORBIT";
     else if(circularize)guidance=orbitCoast?"ORBIT STABLE  /  COAST":
         "INSERT  "+fmt(100*clamp(1-remainingDV/vc,0.,1.))+"%   DV "+fmt(remainingDV)+" M/S   EST "+fmt(remainingDV/acc)+" S";
     else if(assist==Assist::Altitude)guidance="ALT HOLD   "+lengthText(altitudeTarget);
@@ -878,9 +1010,9 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
         guidance=speed<1?"NO VELOCITY VECTOR":mode+"   ERROR "+fmt(acos(clamp((assist==Assist::Prograde?1:-1)*local.x/speed,-1.,1.))/rad,1)+" DEG";
     else if(assist==Assist::Attitude)guidance="ATTITUDE HOLD   /   COAST";
     else guidance=mode+"   /   "+names[home];
-    auto sys=solar::System(Astronomy_AddDays(Astronomy_MakeTime(2026,6,21,0,0,0),origin.hour/24+avTime/86400));
+    auto sys=nav::System(Astronomy_AddDays(Astronomy_MakeTime(2026,6,21,0,0,0),origin.hour/24+(avTime-acceleratedSeconds)/86400));
     V target{};
-    if(routes){
+    {
         auto basis=sys.axes[home].horizon(origin.lon,origin.lat);
         V eye=sys.center[home]+basis.y*r;
         target=basis.local(sys.center[targetBody]-eye);
@@ -913,7 +1045,7 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
     bool armed=armedBody==targetBody&&avTime<armedUntil;
     bool terrainNeeded=false;
     for(int p:pages)terrainNeeded|=p==0||p==1||p==6||p==7;
-    if(terrainNeeded && terrainTimer<=0 && !transfer)surveySite(world);
+    if(!nav::gas(home)&&terrainNeeded && terrainTimer<=0 && !transfer)surveySite(world);
     static constexpr unsigned cyan=0x55ecff,white=0xe2f4ff,green=0x4af3b8,gold=0xffc361,
         lilac=0xc5a3ff,blue=0x398aff,red=0xff5965,muted=0x87adc4,grid=0x24516a,navy=0x0c2135,black=0x050d19;
     auto txt=[&](double x,double y,string s,unsigned c=white,double sz=17,int align=0){d.text(x,y,s,c,sz,align);};
@@ -944,8 +1076,8 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
                 i%18?deg(i*5):string(1,"NESW"[i/18]),cyan,14);
         }
         polar(x,y,slip*rad,0,radius*.78,green,2);
-        if(routes)polar(x,y,aim*rad,8,radius,lilac,2);
-        if(routes)bug(x+.78*radius*sin(aim*rad),y-.78*radius*cos(aim*rad),lilac);
+        polar(x,y,aim*rad,8,radius,lilac,2);
+        bug(x+.78*radius*sin(aim*rad),y-.78*radius*cos(aim*rad),lilac);
         d.line(x-9,y+9,x,y-13,white,3);d.line(x+9,y+9,x,y-13,white,3);
         d.line(x-9,y+9,x+9,y+9,white,2);
     };
@@ -1030,12 +1162,12 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
             double y=cy+clamp(-asin(clamp(local.z/speed,-1.,1.))/rad*k,-cap+9,cap-9);
             d.ring(x,y,9,green,2.4);d.line(x-23,y,x-9,y,green,2);d.line(x+9,y,x+23,y,green,2);d.line(x,y-16,x,y-9,green,2);
         }
-        if(hud&&space&&routes)bug(cx+clamp(aim*k,-310.,310.),cy-clamp(tilt*k,-180.,180.),lilac);
+        if(hud&&space&&siteBody!=home)bug(cx+clamp(aim*k,-310.,310.),cy-clamp(tilt*k,-180.,180.),lilac);
         if(!hud)d.box(308,252,584,39,black,.92);
         double y=hud?554:272;
         mid(cx,y,"VS "+fmt(vs,1)+" M/S    "+(space?"CIRC "+fmt(vc)+" M/S":"AGL "+lengthText(clearanceM)),hud?green:white,hud?25:18);
     };
-    const string titles[]={"FLIGHT","NAV","DRIVE","ORBIT","TRANSFER","SYSTEMS","LAND","TERRAIN","CONTROL","LIGHTING"};
+    const string titles[]={"FLIGHT","NAV","DRIVE","ORBIT","TRANSFER","SYSTEMS","LAND","TERRAIN","CONTROL","LIGHTING","CARGO"};
     const string hudNames[]={"OFF","MIN","VDI","LAND"};
     d.words[1]={float(hudMode),0,0,0};
     auto tape=[&](int x,int y,int w,double t,unsigned color){
@@ -1101,16 +1233,16 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
         auto a=env.atmosphere();
         double available=recoveryMargin(),net=vehicle.thrust/b.mass;
         double stop=stoppingHeight();
-        if(!routes&&p==4)return;
+
         if(transfer||p==4){
             double radius=bodyRadius(Body(targetBody));
-            double surfaceG=targetBody==0?9.80665:targetBody==1?1.62:3.71;
+            double surfaceG=surfaceGravity(Body(targetBody));
             strip(0,0,"TARGET RADIUS",lengthText(radius),cyan);
-            strip(0,1,"SURFACE G",fmt(surfaceG,2)+" M/S2",white);
-            strip(0,2,"ARRIVAL CIRC",rateText(sqrt(surfaceG*radius/2.2)),green);
+            strip(0,1,nav::gas(targetBody)?"REFERENCE G":"SURFACE G",fmt(surfaceG,2)+" M/S2",white);
+            strip(0,2,"ARRIVAL CIRC",rateText(nav::circular(targetBody)),green);
             strip(0,3,"LIMB DIAMETER",fmt(2*asin(min(1.,radius/max(1.,target.length())))/rad,3)+" DEG",lilac);
             strip(1,0,"DESTINATION",names[targetBody],lilac);
-            strip(1,1,"TO SURFACE",lengthText(target.length()-radius),cyan);
+            strip(1,1,"TO ORBIT",lengthText(max(0.,target.length()-nav::capture(targetBody))),cyan);
             strip(1,2,"PROGRESS",fmt(transferFraction*100,1)+" %",green);
             strip(1,3,"GUIDANCE",transfer?"ACTIVE":armed?"ARMED":"STANDBY",armed?gold:green);
             graph(0,"RANGE  M",&TrendPoint::range,lilac,100);
@@ -1132,12 +1264,17 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
                 strip(0,2,"LATERAL  R+",rateText(-local.y),green);
                 strip(0,3,"PATH ANGLE",speed>.1?fmt(gamma,1)+" DEG":"--",lilac);
             }
-            if(p==6||p==7){
+            if((p==6||p==7)&&nav::gas(home)){
+                strip(1,0,"ORBIT",names[home],lilac);
+                strip(1,1,"LOCAL G",fmt(g,3)+" M/S2",white);
+                strip(1,2,"CIRC SPEED",rateText(vc),cyan);
+                strip(1,3,"ENTRY","INHIBITED",gold);
+            }else if(p==6||p==7){
                 strip(1,0,"BRAKE MARGIN",lengthText(clearanceM-stop),stop>clearanceM?red:green);
                 strip(1,1,"UP AUTHORITY",fmt(available,2)+" M/S2",cyan);
                 strip(1,2,"GROUND MSL",lengthText(origin.alt-clearanceM-3.9),white);
                 strip(1,3,"LIFT LOAD",fmt(wash*100,1)+" %",gold);
-            }else if(routes&&(p==1||p==3||space)){
+            }else if((p==1||p==3||space)){
                 strip(1,0,"TARGET",names[targetBody],lilac);
                 strip(1,1,"RANGE",lengthText(target.length()),white);
                 strip(1,2,"CLOSING",rateText(rangeRate),green);
@@ -1153,7 +1290,8 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
                 graph(0,"LOAD  %",&TrendPoint::load,cyan,5);
                 graph(901,"LIFT  %",&TrendPoint::lift,green,5);
             }else{
-                if(p==6||p==7)graph(0,"CLEARANCE  M",&TrendPoint::clearance,cyan,2);
+                if((p==6||p==7)&&nav::gas(home))graph(0,"ALTITUDE  M",&TrendPoint::altitude,cyan,2);
+                else if(p==6||p==7)graph(0,"CLEARANCE  M",&TrendPoint::clearance,cyan,2);
                 else if(p==3)graph(0,"ALTITUDE  M",&TrendPoint::altitude,lilac,5);
                 else graph(0,"SPEED  M/S",&TrendPoint::speed,cyan,2);
                 graph(901,"VERTICAL  M/S",&TrendPoint::vertical,green,2);
@@ -1180,12 +1318,12 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
                 row(int(x+253),103,218,"LAT",fmt(origin.lat,5));
                 row(int(x+253),137,218,"LON",fmt(origin.lon,5));
                 d.box(x+252,160,221,1,grid);
-                if(routes){
+
                 row(int(x+253),185,218,"TARGET",names[targetBody],lilac);
                 row(int(x+253),219,218,"AZ",deg(bearing)+" DEG",lilac);
                 row(int(x+253),253,218,"RANGE",lengthText(target.length()));
                 row(int(x+253),287,218,"CLOSE",rateText(rangeRate),green);
-                }else row(int(x+253),185,218,"LOCAL",names[home],cyan);
+
             }else if(transfer){
                 mid(x+248,93,names[targetBody],lilac,32);
                 mid(x+248,148,lengthText(target.length()),white,33);
@@ -1205,8 +1343,8 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
         }
         d.box(sx(0),0,sw(1200),34,0x0b2539);
         d.box(sx(0),33,sw(1200),2,focused?cyan:grid);
-        txt(sx(18),17,narrow?(panel?"02  COPILOT":"01  CAPTAIN"):(panel?"02  /  COPILOT":"01  /  CAPTAIN"),focused?cyan:muted,narrow?14:18);
-        txt(sx(201),17,names[home],white,narrow?14:18);d.box(sx(295),3,sw(160),28,0x104044);
+        txt(sx(18),17,narrow?(panel?"COPILOT":"CAPTAIN"):(panel?"02  /  COPILOT":"01  /  CAPTAIN"),focused?cyan:muted,narrow?14:18);
+        txt(sx(288),17,names[home],white,narrow?12:17,2);d.box(sx(295),3,sw(160),28,0x104044);
         mid(sx(375),17,mode,green,narrow?14:18);
         mid(sx(600),17,narrow?titles[p]:"R A C E T A   /   "+titles[p],white,narrow?16:18);
         txt(sx(746),17,lockBusy()?lockLabel():"LOCK SEALED",lockBusy()?gold:muted,narrow?12:16);
@@ -1223,8 +1361,60 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
             d.box(sx(312),248,sw(576),40,0x102e47);d.box(sx(312),248,sw(576),2,blue);
             mid(sx(600),268,name,cyan,narrow?14:18);
         };
-        if(p==9){
+        if(p==cargoPage){
+            if(cargo.installed&&!cargo.detached&&!cargo.changing){
+#include "cargo_panel.inl"
+            }else{
+                d.compact=false;
+                mid(sx(440),55,cargo.detached?(cargo.installed?"SCOUT POD  /  SURFACE":"FREIGHT POD  /  SURFACE"):"CARGO MODULE",cyan,18);
+                if(cargo.changing){
+                    mid(sx(600),146,cargo.pickup?"AUTO PICKUP":"LOWERING SUPPORTS",cyan,24);
+                    d.box(sx(100),188,sw(1000*cargo.progress),8,green);
+                }else if(cargo.detached){
+                    mid(sx(600),104,"RANGE "+fmt(cargo.range,1)+" M    HEIGHT "+fmt(cargo.height,1)+" M",white,21);
+                    mid(sx(600),151,string(cargo.along>=0?"FWD ":"AFT ")+fmt(abs(cargo.along),1)+(cargo.side>=0?" M   PORT ":" M   STBD ")+fmt(abs(cargo.side),1)+" M",cyan,20);
+                    mid(sx(600),196,string("TURN ")+(cargo.angle>=0?"LEFT ":"RIGHT ")+fmt(abs(cargo.angle),1)+" DEG",white,18);
+                    if(cargo.exchangeable)
+                        action(cargo.installed?"TARGET FREIGHT POD":"TARGET SCOUT POD");
+                    else action("HOVER 4-24 M   /   WITHIN 12 M   /   25 DEG");
+                }else{
+                    mid(sx(600),144,"STANDARD CARGO   /   LOCKED",green,20);
+                    action("PARK LEVEL   /   THRUST OFF");
+                }
+            }
+            if(cargo.modular){
+                if(!cargo.notice.empty()){
+                    d.box(sx(0),38,sw(894),32,navy);
+                    mid(sx(447),54,cargo.notice,white,narrow?14:18);
+                }
+                d.box(sx(900),38,sw(298),33,cargo.confirm?0x8a361a:navy);
+                mid(sx(1049),54,cargo.changing?"BUSY":cargo.confirm?"CONFIRM":cargo.detached?"RECONNECT":"RELEASE POD",cyan,narrow?14:18);
+            }
+        }else if(p==9){
             d.compact=false;
+            auto lampKey=[&](double x,double y,double width,double height,const char* text,bool on){
+                d.box(sx(x+2),y,sw(width-4),height-2,on?0x165b64:navy);
+                mid(sx(x+width*.5),y+height*.5,text,on?green:white,narrow?13:16);
+            };
+            for(int j=0;j<3;j++)lampKey(j*400,268,400,26,j==0?"INTERIOR":j==1?"EXTERIOR":"SEARCH",j==ext.tab);
+            if(ext.tab==1){
+                for(int j=0;j<9;j++)lampKey(j*1200./9,42,1200./9,44,Exterior::scenes[j],j==ext.scene);
+                for(int j=0;j<15;j++)lampKey((j%5)*240,92+(j/5)*37,240,37,Exterior::groups[j],ext.master&&(ext.mask&(1u<<j)));
+                lampKey(0,206,225,43,ext.master?"MASTER ON":"MASTER OFF",ext.master);
+                d.box(sx(250),222,sw(530),10,grid);d.box(sx(250),222,sw(530*min(1.,ext.brightness)),10,cyan);
+                mid(sx(500),252,string(Exterior::scenes[ext.active])+"   /   "+fmt(ext.brightness*100)+"%",cyan,14);
+                lampKey(820,206,190,43,"TILT -",false);lampKey(1010,206,190,43,"TILT +",false);
+                mid(sx(1010),256,"LAND "+fmt(3.8+ext.tilt,1)+" DEG",gold,13);
+            }else if(ext.tab==2){
+                for(int j=0;j<5;j++)lampKey(j*240,42,240,55,Exterior::aims[j],j==ext.aim);
+                lampKey(0,113,285,96,ext.search?"LIGHT ON":"LIGHT OFF",ext.search&&ext.master);
+                lampKey(920,113,280,96,ext.tracking?"LOCKED":"LOCK POINT",ext.tracking);
+                d.box(sx(300),113,sw(600),113,0x0b293a);
+                auto v=rig->cruiserLamps.search;
+                double x=600-clamp(atan2(v.y,v.x)/rad,-150.,150.)*2,y=113+asin(clamp(-v.z,0.,1.))/rad/.8;
+                d.line(sx(300),y,sx(900),y,cyan);d.line(sx(x),113,sx(x),226,cyan);
+                mid(sx(600),246,ext.master?"TOUCH TO AIM  /  LOCK TO TRACK":"EXTERIOR MASTER OFF",gold,15);
+            }else{
             const char *presets[]={"OFF","NIGHT","CRUISE","NORMAL","WORK","EMERGENCY"};
             for(int j=0;j<6;j++){
                 bool active=cabin.on?j==cabin.preset+1:j==0;
@@ -1241,17 +1431,18 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
                 d.box(sx(x+25),180,sw(250*cabin.level[j]/1.65),14,cabin.on?gold:muted);
                 mid(sx(x+150),211,j==3?lockLabel():"-                  +",muted,13);
             }
-            mid(sx(125),264,cabin.on?"MASTER ON":"MASTER OFF",green,16);
-            d.box(sx(285),258,sw(650),12,grid);
-            d.box(sx(285),258,sw(520*cabin.gain),12,cyan);
-            mid(sx(605),243,"DIMMER "+fmt(100*cabin.gain)+"%",white,14);
-            mid(sx(1075),264,"SYSTEMS",cyan,16);
+            mid(sx(125),250,cabin.on?"MASTER ON":"MASTER OFF",green,15);
+            d.box(sx(285),246,sw(650),10,grid);
+            d.box(sx(285),246,sw(520*cabin.gain),10,cyan);
+            mid(sx(605),233,"DIMMER "+fmt(100*cabin.gain)+"%",white,13);
+            mid(sx(1075),250,"SYSTEMS",cyan,15);
+            }
         }else if(p==8){
             d.compact=false;
             const char* buttons[]={"HOVER","ATM","CRUISE","DOCK","INERTIAL","RATE","ATT HOLD","ALT HOLD",
                 "PROGRADE","RETRO","PATH","ASCENT","ORBIT","TRANSFER","APPROACH","GEAR"};
             const char* hints[]={"X   STOP","T   BANK","V   VELOCITY","N   PRECISION","FREE COAST","DAMP RATES",
-                "SHIFT 1","SHIFT 2","SHIFT 3","SHIFT 4","SHIFT 5","PG UP   150 KM","O   CIRCULARIZE","OPEN NAV","PG DN   LAND","G   TOGGLE"};
+                "SHIFT 1","SHIFT 2","SHIFT 3","SHIFT 4","SHIFT 5","PG UP   CLIMB","O   CIRCULARIZE","OPEN NAV","PG DN   LAND","G   TOGGLE"};
             for(int j=0;j<16;j++){
                 int x=(j%4)*300,y=43+(j/4)*52;
                 bool on=mode==buttons[j]||(j==12&&(circularize||orbitQueued))||
@@ -1311,9 +1502,9 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
                 }
                 compass(600,142,96);
                 txt(326,67,"HDG "+deg(hdg),cyan,20);
-                txt(326,195,"TRACK",green);txt(326,220,routes?names[targetBody]:names[home],lilac);
-                if(routes)txt(869,69,deg(bearing)+" DEG",lilac,20,2);
-                if(routes)txt(869,106,"EL "+fmt(tilt,1),white,17,2);
+                txt(326,195,"TRACK",green);txt(326,220,names[targetBody],lilac);
+                txt(869,69,deg(bearing)+" DEG",lilac,20,2);
+                txt(869,106,"EL "+fmt(tilt,1),white,17,2);
                 action("OPEN TERRAIN PROFILE");
             }else{
                 txt(330,59,"TERRAIN  /  HEADING "+deg(hdg),cyan);txt(865,59,lengthText(terrainSpan),white,18,2);
@@ -1331,6 +1522,15 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
             row(18,158,265,"ECC",fmt(ecc,4));row(18,190,265,"PERIOD",energy>=0?"OPEN":fmt(period/60,1)+" MIN");
             row(18,223,265,"TANGENT",fmt(horizontal)+" M/S");
             row(18,254,265,"RADIAL",fmt(vs)+" M/S");
+            if(orbitQueued){
+                label(917,"02   /   MANAGED ASCENT");
+                row(917,95,257,"TARGET",lengthText(climbTarget()),cyan);
+                row(917,128,257,"CIRC",fmt(climbCircular())+" M/S");
+                row(917,161,257,"Q KPA",fmt(climbQ/1000,1)+" / "+fmt(climbLimit/1000,1),climbQ>climbLimit?red:green);
+                row(917,194,257,"PEAK Q",fmt(climbPeakQ/1000,1)+" KPA");
+                row(917,227,257,"PITCH CMD",fmt(ascentPitch/rad,1)+" DEG");
+                mid(1045,266,climbPhase,gold,16);
+            }else{
             label(917,"02   /   INSERTION");
             row(917,95,257,"CIRC",fmt(vc)+" M/S",cyan);
             row(917,128,257,"ESCAPE",fmt(vc*sqrt(2.))+" M/S");
@@ -1338,6 +1538,7 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
             row(917,194,257,"GRAVITY",fmt(g,3)+" M/S2");
             row(917,227,257,"HEIGHT",lengthText(origin.alt));
             mid(1045,266,peri<0?"SURFACE INTERCEPT":"CLEAR OF DATUM",peri<0?red:green,16);
+            }
             double extent=max(r,energy<0?min(4*r,r0+apo):r*2);
             double scale=88/extent;
             d.ring(600,143,r0*scale,home==2?0x753b31:0x153f6a,0);
@@ -1356,41 +1557,146 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
             action(circularize||orbitQueued||avTime<noticeUntil||assist==Assist::Ascent?guidance:
                 space?"O    COMMAND CIRCULAR SPEED":"ASCEND TO 100 KM");
             if(circularize)tape(int(sx(312)),287,int(sw(576)),1-remainingDV/vc,green);
-        }else if(p==4&&!routes){
-            mid(600,150,"LOCAL NAVIGATION ONLY",cyan,24);
-            mid(600,190,"TRANSFER UNAVAILABLE",gold,18);
         }else if(p==4){
-            label(18,"01   /   TARGET VECTOR");
+            if(surfaceSite){
+                bool here=siteBody==home&&!transfer;
+                V delta=siteOffset();
+                double brg=fmod(360+atan2(delta.x,delta.y)/rad,360.);
+                double v=hypot(b.velocity.x,b.velocity.y);
+                double brake=v*v/(2*min(.68*acc,32.))+12*v;
+                double angle=nav::leadAngle(Body(siteBody),acc);
+                label(18,"DEST SITE / LOCAL SITE");
+                row(18,93,264,"BODY",names[siteBody],lilac);
+                row(18,128,264,"SITE",siteName().substr(0,16),green);
+                row(18,163,264,"LAT",fmt(siteLat,5));
+                row(18,198,264,"LON",fmt(siteLon,5));
+                row(18,233,264,"HOLD",lengthText(standOff));
+                label(917,"TAP / ENTRY MODE");
+                mid(1046,100,entryLabel(),cyan,22);
+                row(918,139,257,"ORBIT",lengthText(nav::entryAltitude(Body(siteBody))));
+                row(918,175,257,"LEAD",fmt(angle/rad,2)+" DEG");
+                row(918,211,257,"LAND",siteClear?"CLEAR":"UNVERIFIED",siteClear?green:gold);
+                mid(600,58,string(here?"GROUND TRACK":"ENTRY PROFILE")+
+                    (flyingSite?"   /   "+to_string(entryRate())+"X":expedite?"   /   AUTO TIME":"   /   1X"),cyan,18);
+                d.ring(448,155,75,grid,2);d.ring(448,155,44,grid,1);
+                double az=here?(brg-hdg)*rad:angle;
+                d.line(448,155,448+68*sin(az),155-68*cos(az),green,2);
+                bug(448+68*sin(az),155-68*cos(az),gold);
+                if(here){
+                    row(565,95,300,"RANGE",lengthText(delta.length()));
+                    row(565,127,300,"BEARING",deg(brg)+" DEG");
+                    row(565,159,300,"BRAKE",lengthText(brake));
+                    row(565,191,300,"AGL",lengthText(clearanceM));
+                    row(565,223,300,"CROSS",rateText(delta.unit().cross(b.velocity).z));
+                    row(18,267,264,"DIVERT","PILOT ONLY",cyan);
+                    row(918,248,257,"SINK CMD",flyingSite?rateText(commandedSink):"--");
+                    row(918,278,257,"SPD CMD",flyingSite?rateText(commandedGround):"--");
+                }else{
+                    row(565,95,300,"RANGE",lengthText(target.length()));
+                    row(565,127,300,"CAPTURE",rateText(nav::entrySpeed(Body(siteBody))));
+                    row(565,159,300,"INCLINATION",fmt(abs(siteLat),2)+" DEG");
+                    row(565,191,300,"LIFT MARGIN",fmt(liftMax-surfaceGravity(Body(siteBody)),2));
+                    row(565,223,300,"INSERT",transfer?fmt(transferSeconds,1)+" S":"36 S");
+                    auto future=nav::System(Astronomy_AddDays(Astronomy_MakeTime(2026,6,21,0,0,0),
+                        origin.hour/24+(avTime-acceleratedSeconds+(transfer?transferSeconds:36))/86400));
+                    auto normal=future.axes[siteBody].horizon(siteLon,siteLat).y;
+                    row(918,248,257,"SITE SUN",fmt(asin(clamp(-normal.dot(future.center[siteBody].unit()),-1.,1.))/rad,1)+" DEG");
+                    row(918,278,257,"DEORBIT",siteMode?"AUTO":"MANUAL");
+                }
+                action(transfer?"GUIDED TRANSFER":flyingSite?"CANCEL APPROACH":avTime<noticeUntil?notice:
+                    armedBody==siteBody&&avTime<armedUntil?"CONFIRM":here?"ARM LOCAL APPROACH":"ARM SITE TRANSFER");
+            }else{
+            label(18,"SITE   /   LOCAL SITE");
             row(18,95,264,"BODY",names[targetBody],lilac);
             row(18,128,264,"RANGE",lengthText(target.length()));
             row(18,161,264,"AZIMUTH",deg(bearing)+" DEG");
             row(18,194,264,"ELEV",fmt(tilt,1)+" DEG");
             row(18,227,264,"TURN",fmt(aim,1)+" DEG",gold);
             row(18,260,264,"CLOSURE",rateText(rangeRate),rangeRate>=0?green:gold);
-            label(917,"02   /   GUIDED TRANSFER");
+            label(917,"ENTRY   /   "+string(entryLabel()));
             mid(1046,105,transfer?(transferSeconds>31?"ALIGNING":"IN TRANSIT"):space?"READY":"BELOW 100 KM",space?green:gold,21);
             tape(918,134,256,transferFraction,lilac);
             row(918,168,257,"REMAIN",transfer?fmt(transferSeconds,1)+" S":"--");
-            row(918,203,257,"ARRIVAL",lengthText(bodyRadius(Body(targetBody))*1.2));
-            mid(1046,245,transfer?"GUIDED ROUTE":"CTRL + F"+to_string(9+targetBody)+"   EXECUTE",cyan);
-            mid(600,54,"ECLIPTIC   /   SOLAR SYSTEM",muted,15);
-            d.ring(600,151,9,gold,0);
-            for(int i:{0,2}){
-                V a=sys.center[i];
-                double u=a.x/solar::au*52,v=-(a.y*.91748+a.z*.39778)/solar::au*52;
-                d.ring(600,151,hypot(u,v),grid,1);
-                d.ring(600+u,151+v,5,i==0?cyan:gold,0);
-                double lx=i?481:709,ly=i?94:201;
-                d.line(600+u,151+v,lx,ly,i?gold:cyan,1.4);
-                txt(lx+(i?-6:6),ly,i?"MARS":"EARTH + MOON",white,15,i?2:0);
+            row(918,203,257,"ARRIVAL",lengthText(nav::capture(targetBody)-bodyRadius(Body(targetBody))));
+            mid(1046,245,transfer?"GUIDED ROUTE":"CTRL + ENTER",cyan);
+            int parent=nav::primary(targetBody);
+            bool family=false;
+            for(int i=0;i<worldCount;i++)family|=i!=parent&&nav::primary(i)==parent;
+            bool local=mapMode==0&&family;
+            V center=local?sys.center[parent]:V{};
+            V pole=local?sys.axes[parent].z:V{0,-.39778,.91748};
+            V east=local?Z.cross(pole).unit():X,north=pole.cross(east);
+            auto visible=[&](int i){return local?nav::primary(i)==parent&&i!=parent:nav::primary(i)==i;};
+            double scale=1;
+            for(int i=0;i<worldCount;i++)if(visible(i))scale=max(scale,(sys.center[i]-center).length());
+            mid(600,54,mapMode==2?"INTERCEPT   /   ESTIMATE":local?names[parent]+"  /  MOONS":"SOLAR SYSTEM  /  LOG SCALE",muted,15);
+            d.ring(462,155,6,gold,0);
+            auto point=[&](int i){
+                V a=sys.center[i]-center;
+                double radius=80*log1p(100*a.length()/scale)/log(101.);
+                auto dir=a.unit();
+                return V{462+radius*dir.dot(east),155-radius*dir.dot(north),radius};
+            };
+            int mark=local?targetBody:parent;
+            for(int i=0;i<worldCount;i++)if(visible(i))d.ring(462,155,point(i).z,grid,1);
+            V goal=point(mark);
+            if(!local||nav::primary(home)==parent){
+                V start=point(local?home:nav::primary(home));
+                d.line(start.x,start.y,goal.x,goal.y,lilac,1.5);
+                d.ring(start.x,start.y,5,cyan,1);
             }
-            if(transfer)action("GUIDED TRANSFER   /   "+names[targetBody]);
+            for(int i=0;i<worldCount;i++)if(visible(i)){
+                V a=point(i);d.ring(a.x,a.y,3,i==mark?green:white,0);
+            }
+            d.ring(goal.x,goal.y,8,green,1);
+            double brake=pow(max(0.,rangeRate),2)/(2*max(.01,acc));
+            V ray=(sys.center[targetBody]-sys.center[home]).unit();
+            bool lit=transfer?dayCapture:ray.dot(sys.center[targetBody].unit())>=0;
+            if(mapMode==2){
+                auto future=nav::System(Astronomy_AddDays(Astronomy_MakeTime(2026,6,21,0,0,0),
+                    origin.hour/24+(avTime-acceleratedSeconds+(transfer?transferSeconds:36))/86400));
+                int from=transfer&&departureBody>=0?departureBody:home;
+                V inbound=(future.center[targetBody]-future.center[from]).unit();
+                V pole=future.axes[targetBody].z;
+                V initial=sys.axes[home].horizon(origin.lon,origin.lat).y;
+                V normal=initial.cross(inbound).unit();
+                double inc=transfer?arrivalInclination:acos(clamp(normal.dot(pole),-1.,1.))/rad;
+                V fixed=future.axes[targetBody].local(inbound*-1);
+                double lat=asin(clamp(fixed.z,-1.,1.))/rad,lon=atan2(fixed.y,fixed.x)/rad;
+                double distance=max(0.,target.length()-nav::capture(targetBody));
+                double seconds=2*sqrt(distance/max(.01,acc));
+                double orbitG=nav::circular(targetBody)*nav::circular(targetBody)/nav::capture(targetBody);
+                row(575,89,300,"LAT / LON",fmt(lat,1)+" / "+fmt(lon,1),cyan);
+                row(575,120,300,"INCLINATION",fmt(inc,1)+" DEG",white);
+                row(575,151,300,"ORBIT G",fmt(orbitG,3)+" M/S2",green);
+                row(575,182,300,"IDEAL BURN",fmt(seconds/3600,2)+" H",gold);
+                row(575,213,300,"GUIDED ETA",fmt(transfer?transferSeconds:36,1)+" S",green);
+            }else{
+            string air=nav::gas(targetBody)?"ORBIT ONLY":Body(targetBody)==Body::Venus?"DENSE CO2":
+                Body(targetBody)==Body::Titan?"N2 / CH4":Body(targetBody)==Body::Mars?"THIN CO2":
+                Body(targetBody)==Body::Earth?"N2 / O2":"AIRLESS";
+            row(575,89,300,"PRIMARY",names[parent],cyan);
+            row(575,120,300,"ENTRY",air,gold);
+            row(575,151,300,"CAPTURE",lit?"DAY":"NIGHT",white);
+            row(575,182,300,"MAX ACC",fmt(acc,1)+" M/S2",white);
+            auto profile=nav::giantColumn(Body(targetBody));
+            if(profile.scale>0){
+                double radius=bodyRadius(Body(targetBody));
+                double GM=surfaceGravity(Body(targetBody))*radius*radius;
+                double floorQ=profile.crossing(radius,GM,-GM/(2*nav::capture(targetBody)),maxQPa);
+                row(575,213,300,"Q ALT EST",lengthText(floorQ),gold);
+            }else row(575,213,300,"BRAKE EST",lengthText(brake),green);
+            }
+            if(transfer)action(string(routeBends?"DIVERSION   /   ":"GUIDED TRANSFER   /   ")+names[targetBody]);
             else if(avTime<noticeUntil&&notice.starts_with("TRANSFER"))action(notice);
             else{
                 action("");
-                mid(sx(455),269,"NEXT TARGET",cyan,narrow?14:17);
+                mid(sx(380),269,"SYSTEM",cyan,narrow?14:17);
+                mid(sx(528),269,"NEXT",cyan,narrow?14:17);
+                d.line(sx(455),251,sx(455),285,grid,2);
                 d.line(sx(600),251,sx(600),285,grid,2);
                 mid(sx(741),269,!space?"LOCKED < 100 KM":armed?"CONFIRM "+names[targetBody]:"ARM "+names[targetBody],armed?gold:cyan,narrow?14:17);
+            }
             }
         }else if(p==5){
             label(18,"01   /   VEHICLE");
@@ -1416,6 +1722,10 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
                 mid(x+95,201,j==0?"AUTO":j==1?"SEALED":"EQUALIZE",active?green:white,16);
             }
             action("L    CYCLE AIRLOCK");
+        }else if(nav::gas(home)){
+#include "giant_panel.inl"
+        }else if(p==6&&survey.open){
+#include "landing_panel.inl"
         }else{
             label(18,"01   /   DESCENT");
             row(18,94,265,"CLEAR",lengthText(clearanceM),cyan);row(18,126,265,"VS",fmt(vs,1)+" M/S",vs< -3?gold:green);
@@ -1439,15 +1749,21 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
             d.ring(600,57,6,gold,3);
             txt(321,70,"48 X 32 M",cyan);txt(321,98,"NOSE UP",muted);
             txt(764,76,"HIGH",gold);txt(764,106,"LEVEL",green);txt(764,136,"LOW",cyan);
-            action(recovering?guidance:"X    BRAKE AND HOLD");
+            action("");
+            mid(sx(455),268,recovering?"PULL UP":"BRAKE / HOLD",recovering?red:cyan,narrow?14:17);
+            mid(sx(744),268,"SURVEY LZ",green,narrow?14:17);
+            d.line(sx(600),250,sx(600),287,grid,2);
         }
         d.compact=false;
-        if(p<8&&layout[panel]!=Layout::Wide)extra(p);
-        for(int j=0;j<8;j++){
-            int x=j*150;bool on=p==j;
-            d.box(sx(x)+1,296,sw(150)-2,44,on?0x144876:navy);
-            d.box(sx(x)+1,296,sw(150)-2,on?3:1,on?cyan:grid);
-            mid(sx(x+75),318,to_string(j+1)+" "+titles[j],on?white:muted,narrow?14:17);
+        if(p<8&&layout[panel]!=Layout::Wide&&!(p==4&&surfaceSite)&&!(p==6&&survey.open))extra(p);
+        for(int j=0;j<(cargo.hasPage()?9:8);j++){
+            double width=tabWidth(),x=j*width;
+            int page=j==8?cargoPage:j;
+            bool on=p==page;
+            d.box(sx(x)+1,296,sw(width)-2,44,on?0x144876:navy);
+            d.box(sx(x)+1,296,sw(width)-2,on?3:1,on?cyan:grid);
+            mid(sx(x+width*.5),318,j==8?titles[page]:to_string(j+1)+" "+titles[page],
+                on?white:muted,narrow?(cargo.hasPage()?13:14):17);
         }
     }
     d.panel=2;
@@ -1457,7 +1773,7 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
     row(325,78,365,"HEADING",deg(hdg)+" DEG",cyan);row(325,113,365,"GROUND TRACK",deg(track)+" DEG",green);
     row(325,148,365,"LATITUDE",fmt(origin.lat,5));row(325,183,365,"LONGITUDE",fmt(origin.lon,5));
     row(325,218,365,"HEIGHT",lengthText(origin.alt));row(325,253,365,"VELOCITY",fmt(speed,1)+" M/S");
-    if(routes)row(325,288,365,names[targetBody],lengthText(target.length()),lilac);
+    row(325,288,365,names[targetBody],lengthText(target.length()),lilac);
     d.panel=3;
     mid(119,18,"AIRLOCK  /  KPA",cyan,18);
     row(14,46,210,"CABIN",fmt(cabinKpa,1),green);
@@ -1478,7 +1794,7 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
     }
     if(hudVisible&&!walking&&rig->view<2&&hudMode){
         d.panel=4;
-        terrainHud(d,world,offset);
+        if(!nav::gas(home))terrainHud(d,world,offset);
         if(d.words[1].y>0){
             mid(127,242,string("SVS ")+svs.name()+(svs.warnings?"":"  MUTE"),cyan,21);
             if(svs.level)mid(600,268,svs.level==3?"PULL UP":svs.level==2?"TERRAIN   "+fmt(svs.conflict,1)+" S":"LOW CLEARANCE",svs.level>=2?red:gold,25);
@@ -1494,6 +1810,27 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
             mid(600,98,deg(hdg)+" DEG     "+fmt(speed)+" M/S     "+lengthText(origin.alt),green,26);
             d.ring(600,340,7,cyan,2);
         }
+        if(!transfer&&orbitQueued){
+            mid(600,130,"TAN "+fmt(horizontal)+" / "+fmt(climbCircular())+" M/S   VS "+fmt(vs)+" M/S",cyan,20);
+            mid(600,165,"PITCH CMD "+fmt(ascentPitch/rad)+" DEG   Q "+fmt(climbQ/1000,1)+" / "+fmt(climbLimit/1000,1)+" KPA",climbQ>climbLimit?red:gold,20);
+        }else if(!transfer&&siteBody==home&&assist!=Assist::Ascent){
+            V offset=siteOffset();
+            double az=remainder(atan2(offset.x,offset.y)/rad-hdg,360.);
+            double angle=offset.length()/r;
+            double siteRadius=r0+world.ground(siteLon,siteLat);
+            double el=atan2(siteRadius*cos(angle)-r,siteRadius*sin(angle))/rad-pitch;
+            if(offset.length()<1)az=0;
+            double x=600+clamp(az*22.,-390.,390.),y=340-clamp(el*22.,-180.,180.);
+            bug(x,y,gold);
+            if(clearanceM>0&&clearanceM<5000&&vs<-.5){
+                V impact=offset-V{b.velocity.x,b.velocity.y,0}*predictedContact();
+                mid(600,597,"BALLISTIC MISS "+lengthText(impact.length()),gold,19);
+            }
+            for(int j=1;j<=3;j++)d.ring(600+(x-600)*j/4,340+(y-340)*j/4,38-8*j,cyan,1);
+            mid(600,130,siteName()+"  "+lengthText(offset.length())+"  "+entryLabel()+
+                (flyingSite?"  "+to_string(entryRate())+"X":""),gold,24);
+            mid(600,165,"AGL "+lengthText(clearanceM)+"  BRAKE "+lengthText(horizontal*horizontal/(2*min(.68*acc,32.))+12*horizontal),cyan,20);
+        }
         if(!transfer&&hudMode==3){
             d.ring(600,340,107,green,2);
             double s=103/max(5.,horizontal);
@@ -1502,7 +1839,7 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
         }
         if(!transfer&&hudMode>1){
             bool feedback=recovering||fastTransition()||avTime<noticeUntil||circularize||orbitQueued||assist!=Assist::Normal;
-            mid(600,43,feedback?guidance:space&&routes?mode+"   /   "+names[targetBody]+"   "+lengthText(target.length()):guidance,
+            mid(600,43,feedback?guidance:space?mode+"   /   "+names[targetBody]+"   "+lengthText(target.length()):guidance,
                 recovering?red:avTime<noticeUntil?gold:feedback?green:space?lilac:cyan,24);
         }
         auto pack=[](V v,float k=0){return XMFLOAT4(float(v.x),float(v.z),float(v.y),k);};
@@ -1538,6 +1875,6 @@ void bridge(GPU &gpu,V offset,bool hudVisible,World &world){
     gpu.cabin[4]={level(0),level(1),level(2),level(3)};
     V tint=cabin.preset==4?V{1,.035,.008}:cabin.preset==0?V{1,.38,.11}:cfg.lightColor;
     V lockTint=cycling?V{1,.42,.06}:(rear>0||(!equal(cabinKpa)&&equal(outsidePressure())))?V{.52,.76,1}:tint;
-    gpu.cabin[5]={float(tint.x),float(tint.y),float(tint.z),0};
+    gpu.cabin[5]={float(tint.x),float(tint.y),float(tint.z),float(rig->cruiserLamps.gain[SL::Hull])};
     gpu.cabin[6]={float(lockTint.x),float(lockTint.y),float(lockTint.z),float(cycling?.65+.35*sin(cycleTime*6):0)};
 }

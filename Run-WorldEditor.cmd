@@ -5,4 +5,4 @@ if /i "%~1"=="--smoke" (
     if errorlevel 1 exit /b 1
     exit /b 0
 )
-start "" "build\Release\WorldEditor.exe"
+start "" "build\Release\WorldEditor.exe" %*

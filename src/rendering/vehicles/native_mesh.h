@@ -8,8 +8,19 @@ using Binding = pair<int, string>;
 struct Assets
 {
     bool cruiser=false;
+    string replacedCargo;
+    bool cargoMatched=false;
     bool companionORM=false;
     map<string,int> cruiserPanels;
+    struct EmitterRegion {
+        int slot;
+        V low, high, tint, shift, pivot;
+        Q turn;
+        bool found=false;
+    };
+    map<pair<int,string>,vector<EmitterRegion>> emitters;
+    map<Binding, Binding> mounts;
+    vector<string> emitterKeys;
     string normalFormat = "Auto";
     // Baked into transparent vertex color. RGB = reflection scale, roughness scale, absorption.
     map<string,int> glazing;
@@ -27,6 +38,18 @@ struct Assets
     map<string, int> displays;
     set<string> dimmers;
     map<string,int> lenses;
+    struct LensBinding {
+        int slot;
+        V tint, at;
+        string object, owner, duplicate;
+        vector<pair<unsigned,unsigned>> faces;
+        double radius=0;
+        bool found=false;
+    };
+    vector<LensBinding> covers;
+    map<string,vector<size_t>> lensObjects;
+    map<string,string> duplicates;
+    vector<int> lightSlots;
     bool isCar = false, inspect = false;
     map<Binding, int> ids;
     map<pair<string,int>,V> contacts;
@@ -49,6 +72,7 @@ inline ofstream output(fs::path path)
     out.open(path, ios::binary);
     return out;
 }
+#include "lens_patch.inl"
 struct Baker
 {
     Rig &r;
@@ -199,7 +223,9 @@ struct Baker
         }
         if (assets.emissive.count(m->name.data))
             code += !assets.dimmers.empty() && !assets.dimmers.count(m->name.data) ? 96 : 32;
-        if(assets.companionORM && (code&127)<32){
+        // Alpha-emissive paint still uses ordinary UVs and the same ORM response.
+        // The low seven bits retain the dimmer selector. Camera surfaces returned above.
+        if(assets.companionORM && ((code&127)<32 || assets.emissive.count(m->name.data))){
             auto orm=color.parent_path()/(color.stem().wstring()+L"_orm.png");
             if(fs::is_regular_file(orm)){
                 // Moving lift tops share the deck normal and ORM, but carry no runway paint.
@@ -254,6 +280,12 @@ struct Baker
                     node.axis[j] = transform.rotation.rotate(vec(m.cols[j]).unit());
                 owner = id;
             }
+            if(auto link=assets.mounts.find(key);link!=assets.mounts.end() && !assets.inspect){
+                mounted.insert(key);
+                auto parent=assets.ids.find(link->second);
+                if(parent==assets.ids.end())throw runtime_error("Missing fixture parent "+link->second.second);
+                owner=parent->second;
+            }
             owners[n] = owner;
             auto m = n->mesh;
             const ufbx_vertex_vec2 *recovery=nullptr,*liftTile=nullptr,*occlusion=nullptr;
@@ -265,6 +297,25 @@ struct Baker
                 }
             if (!m || !m->num_triangles)
                 continue;
+            auto cover = i==assets.exterior ? assets.lensObjects.find(name) : assets.lensObjects.end();
+            if (i==assets.exterior && assets.duplicates.count(name)) continue;
+            if(i==assets.exterior && !assets.replacedCargo.empty() && name==assets.replacedCargo){
+                if(assets.cargoMatched)throw runtime_error("Ambiguous cargo replacement "+name);
+                assets.cargoMatched=true;
+                continue;
+            }
+            vector<size_t> patches;
+            if (cover!=assets.lensObjects.end() && !geometryOnly) {
+                for (auto id:cover->second) {
+                    auto &lens=assets.covers[id];
+                    if (!assets.inspect && (owner<0 ? string{} : r.nodes.at(owner).name)!=lens.owner)
+                        throw runtime_error("AircraftLight LensObject owner mismatch "+name);
+                    if (!lens.faces.empty() && lens.faces.back().second>=m->num_faces)
+                        throw runtime_error("AircraftLight LensFaces out of range "+name);
+                    if (lens.radius) patches.push_back(id);
+                    if (!lens.duplicate.empty()) validateDuplicate(*scene,*n,lens.duplicate,transform.scale);
+                }
+            }
             if((i==0 || i==assets.exterior)&&!assets.contacts.empty()){
                 vector<V*> points;
                 // Some car exporters number polygon corners. If an index exceeds
@@ -318,6 +369,7 @@ struct Baker
                 }
                 unsigned slot = m->face_material.count ? m->face_material.data[fi] : 0;
                 array<float, 4> color{.4f, .4f, .4f, -1};
+                vector<Assets::EmitterRegion>* regions=nullptr;
                 bool transparent = glass;
                 int profile=assets.glazing.count(name)?assets.glazing.at(name):0;
                 bool combiner=r.optic.style && !r.optic.material && name==r.optic.surface;
@@ -330,6 +382,10 @@ struct Baker
                             colors[mat] = material(mat, path,i);
                         color = colors.at(mat);
                         string_view label(mat->name.data);
+                        if(!assets.emitters.empty()){
+                            auto match=assets.emitters.find({i,mat->name.data});
+                            if(match!=assets.emitters.end())regions=&match->second;
+                        }
                         if(!profile){
                             if(label=="Glass_Bridge")profile=8;
                             else if(label=="InstrumentClearFace" || label.starts_with("Glass_Gauge_"))profile=4;
@@ -354,9 +410,20 @@ struct Baker
                                assets.glassRoughness,assets.glassAbsorption,float(-20-max(profile,1))};
                     }
                 }
+                if (cover!=assets.lensObjects.end()) {
+                    for (auto id:cover->second) {
+                        auto &lens=assets.covers[id];
+                        if (lens.radius || (!lens.faces.empty() && none_of(lens.faces.begin(),lens.faces.end(),
+                            [&](auto range){return fi>=range.first && fi<=range.second;}))) continue;
+                        color=coverColor(lens);
+                        transparent=false;
+                        lens.found=true;
+                    }
+                }
                 // A caliper follows the carrier without inheriting tire spin.
                 bool carrier = i >= assets.bodyCount && name.starts_with("Caliper_");
                 auto &vertices = batches[{transparent || combiner, i, carrier ? -2 : owner, combiner}];
+                auto faceBegin=vertices.size();
                 for (unsigned k = 0; k < count; k++)
                 {
                     auto j = indices[k];
@@ -414,6 +481,31 @@ struct Baker
                         vertices.back().color[3]=(color[3]==-44 || color[3]==-52)?-40.f:-43.f;
                     }
                 }
+                if(regions){
+                    for(size_t j=faceBegin;j+2<vertices.size();j+=3){
+                        V c{};
+                        for(size_t k=j;k<j+3;k++)c=c+V{vertices[k].x,vertices[k].y,vertices[k].z};
+                        c=c*(1./3);
+                        bool bound=false;
+                        for(auto &region:*regions){
+                            V a=c-region.low,b=region.high-c;
+                            if(min({a.x,a.y,a.z,b.x,b.y,b.z})<0)continue;
+                            if(bound || transparent || combiner)throw runtime_error("Ambiguous or transparent cruiser emitter on "+name);
+                            bound=region.found=true;
+                            auto t=region.tint;
+                            for(size_t k=j;k<j+3;k++){
+                                auto &v=vertices[k];
+                                V position=region.pivot+region.shift+region.turn.rotate(V{v.x,v.y,v.z}-region.pivot);
+                                V normal=region.turn.rotate({v.nx,v.ny,v.nz});
+                                v.x=float(position.x);v.y=float(position.y);v.z=float(position.z);
+                                v.nx=float(normal.x);v.ny=float(normal.y);v.nz=float(normal.z);
+                                v.color={float(t.x),float(t.y),float(t.z),float(-100-region.slot)};
+                            }
+                        }
+                    }
+                }
+                if (!patches.empty())
+                    for (auto id:patches) cutLens(vertices,faceBegin,assets.covers[id]);
             }
         }
         if (!assets.displays.empty() && i == 0)
@@ -493,11 +585,20 @@ struct Baker
                     }
         }
     }
+    set<Binding> mounted;
     void bake()
     {
         DX(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)));
         for (int i = 0; i < int(assets.files.size()); i++)
             mesh(i, assets.files[i]);
+        for (auto &lens:assets.covers)
+            if (!lens.found) throw runtime_error("Unknown AircraftLight LensObject or missed patch "+lens.object);
+        if(!assets.replacedCargo.empty() && !assets.cargoMatched)
+            throw runtime_error("Missing cargo replacement "+assets.replacedCargo);
+        if(!assets.inspect && mounted.size()!=assets.mounts.size())throw runtime_error("Unknown cruiser fixture mount");
+        for(auto &[key,regions]:assets.emitters)
+            for(auto &region:regions)if(!region.found)
+                throw runtime_error("Unbound cruiser emitter "+key.second+" for lamp "+to_string(region.slot));
         auto out = output(r.folder / "geometry.bin");
         UINT first = 0;
         for (auto &[key, vertices] : batches)

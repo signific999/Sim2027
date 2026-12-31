@@ -66,7 +66,9 @@ struct Atlas {
     int side,rows;
     double west,south,eastScale,northScale;
     string folder;
-    vector<unsigned> index;
+    vector<unsigned> ownedIndex;
+    shared_ptr<const planet::MappedAsset> mappedRoads;
+    std::span<const unsigned> index;
     vector<float> records;
     struct Tile {int x,y;vector<XMFLOAT4> triangles;};
     vector<Tile> tiles;
@@ -177,13 +179,22 @@ struct Atlas {
     explicit Atlas(Region id=Region::Utah):island(id!=Region::Utah),
         side(layout(id).width),rows(layout(id).height),west(layout(id).west),south(layout(id).south),
         eastScale(layout(id).eastScale),northScale(layout(id).northScale),folder(layout(id).folder){
-        auto bytes=readFile(folder+"roads.bin");
-        const size_t directory=side*rows*4;
-        if(bytes.size()<=directory || bytes.size()%65536)throw runtime_error("Bad road atlas size");
-        index.resize(side*rows);
-        records.resize((bytes.size()-directory)/4);
-        memcpy(index.data(),bytes.data(),directory);
-        memcpy(records.data(),bytes.data()+directory,records.size()*4);
+        const size_t directory=size_t(side)*rows*4;
+        auto load=[&](const auto& bytes){
+            if(bytes.size()<=directory || bytes.size()%65536)throw runtime_error("Bad road atlas size");
+            records.resize((bytes.size()-directory)/4);
+            memcpy(records.data(),bytes.data()+directory,records.size()*4);
+            if(mappedRoads)index={reinterpret_cast<const unsigned*>(bytes.data()),directory/4};
+            else{
+                ownedIndex.resize(directory/4);
+                memcpy(ownedIndex.data(),bytes.data(),directory);
+                index=ownedIndex;
+            }
+        };
+        if(planet::earth::shared){
+            mappedRoads=make_shared<planet::MappedAsset>(folder+"roads.bin");
+            load(*mappedRoads);
+        }else load(readFile(folder+"roads.bin"));
         for(size_t offset:index)if(offset){
             size_t j=offset*4;
             if(j+20>records.size() || !(records[j]>=0 && records[j]<1024) ||

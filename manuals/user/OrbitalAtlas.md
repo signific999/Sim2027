@@ -143,7 +143,7 @@ Select Mercury and Surface in the launcher. Standard vehicle and on-foot
 controls apply to caloris, prokofiev and discoveryrupes. A rolling terrain grid continues beyond each authored site. Earth-date presets for the two vehicle
 types are scripts/launch/Run-Rover-Caloris.cmd, scripts/launch/Run-Rover-Prokofiev.cmd and
 Run-Rover-Discovery-Rupes.cmd. Substitute Kestrel for Rover as desired.
-Append --vr to any shortcut. Prokofiev starts in shadow even at local noon.
+Append --vr to any shortcut. The modeled Prokofiev hollow starts in shadow even at local noon.
 
 scripts/launch/Run-Mercury-Surface.cmd uses the separate survey camera. Select 1 for
 Caloris, 2 for Prokofiev and 3 for Discovery Rupes. WASD moves, arrows
@@ -153,12 +153,35 @@ Regions use USGS MESSENGER MDIS global DEM v2, 64 samples per degree,
 https://astrogeology.usgs.gov/search/map/mercury_messenger_global_dem_665m
 The central meridian is 180 E, with half-metre values referenced to
 2439400 m. Heights are relative to the simulator radius of 2439700 m.
-Run python tools/planetary/mercury_fields.py to regenerate the terrain from the local
-MercuryDEM.tif. Survey elevations set regional relief. Local craters,
-scarp detail, regolith, the polar hollow, and frost distribution are
-reconstructions. Small rendered rock fragments have no separate collisions.
+The optional [low-incidence MDIS mosaic](https://astrogeology.usgs.gov/search/map/mercury_messenger_mdis_basemap_loi_global_mosaic_166m)
+provides brightness at 256 pixels per degree around Caloris and Discovery
+Rupes. The 8192 by 4096 globe uses a reduced version with compressed
+contrast and subdued color. The optical images retain some shadows.
+The [Goddard Prokofiev survey](https://pgda.gsfc.nasa.gov/products/85)
+provides 125 m polar elevations and modeled maximum sunlight. The surveyed
+entry receives some light. The smaller landing hollow is a reconstruction.
+The light mask cannot establish the presence of ice.
+
+The regional relief includes modeled impact rims, ejecta, ridges and a
+scarp. Each 1 m site grid samples the same 32 m regional reconstruction
+before adding smaller features. These spacings describe the simulation
+grids. Small rendered rock fragments have no separate collisions.
 Mercury rotation and heliocentric distance come from Astronomy Engine.
-The horizon test covers the modeled Prokofiev starting point only.
+
+In WorldEditor select a Mercury surface entry. Cycle **View > Mercury
+terrain layer** through natural lighting, neutral material, MDIS reflectance,
+elevation, normals, coverage, polar shadow and local relief difference.
+Green coverage indicates regional imagery and blue indicates polar flux.
+In the polar shadow view blue indicates zero modeled direct sunlight and
+amber indicates positive flux. Orange in the difference view includes
+both surveyed and generated differences from the reduced globe.
+
+For an elevation comparison, set `SIM2027_MERCURY_SURVEY_ONLY=1` before
+launch. This removes generated relief and the regional polar refinement
+from graphics and contact, retaining the global DEM and surface materials.
+`SIM2027_LEGACY_MERCURY=1` selects the earlier globe and sites instead.
+See [Mercury terrain and residency](../developer/MercuryTerrain.md) for
+rebuild steps, data conventions and travel checks.
 
 ## Shared surface and ascent path
 

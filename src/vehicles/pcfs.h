@@ -15,6 +15,16 @@ struct Rig
     Automobile car;
     size_t rotorMotor=0;
     bool hasJets=false;
+    struct ApproachReceiver {
+        // The airport catalog is immutable for the life of a session.
+        const airfield::Strip *strip=nullptr;
+        bool reverse=false;
+        double mhz=0, rangeNm=0, course=0;
+        double distance=0, bearing=0, deviation=0, glide=0;
+        void sample(const Camera &origin);
+    };
+    optional<ApproachReceiver> approach;
+    double oxygenLitres=0, oxygenLitresPerHour=0;
     optional<Awg9> radar;
     bool combinedAirspeed=false, attitudeScreen=false, headingScreen=false;
     double attitudePeriod=.015,headingPeriod=.1,headingAspect=.9;
@@ -38,6 +48,7 @@ struct Rig
         V shift, uv;
         double stretch[3]{};
         bool stretchAxis[3]{};
+        int coverLevels=0;
         bool scaled = false;
         bool hidden = false;
         Pose pose;
@@ -165,6 +176,11 @@ struct Rig
         UINT first, count;
         double range;
         bool combiner=false;
+        double minRange = -1; // Negative includes the origin. Rebuilt from XML after cache load.
+        bool inRange(double distance, double zoom) const
+        {
+            return distance <= range * zoom && (minRange < 0 || distance > minRange * zoom);
+        }
     };
     struct FlightComputer {
         bool installed=false, active=false;
@@ -234,6 +250,69 @@ struct Rig
     vector<WalkBarrier> walkBarriers;
     struct ShipLamp { V at,rgb; double size,azimuth,halfSector; bool flight=false; };
     vector<ShipLamp> shipLamps;
+    struct CargoMount {
+        int node=-1;
+        double kg=0;
+        bool detached=false,only=false;
+        fs::path carrier;
+        Pose pose{};
+    } mountPod;
+    struct RoverBay {
+        string payload;
+        int mesh=-1;
+        array<int,7> nodes{};
+        double netMass=0;
+    } bay;
+    struct ShipLamps {
+        enum Circuit { Nav, Beacon, Strobe, Formation, Hull, Landing, Taxi, Corner,
+            ForeLeft, ForeRight, AftLeft, AftRight, Ramp, Threshold, Search, Bay,
+            Main, Jet0, Jet1, Jet2, Jet3, Roll, Pitch, Yaw, Count };
+        static constexpr string_view names[]={"Nav","Beacon","Strobe","Formation","Hull","Landing","Taxi","Corner",
+            "ForeLeft","ForeRight","AftLeft","AftRight","Ramp","Threshold","Search","Bay",
+            "Main","Jet0","Jet1","Jet2","Jet3","Roll","Pitch","Yaw"};
+        double gain[Count]{},clock=0,steer=0,tilt=0;
+        V search{1,0,0},status{0,1,0};
+        Q aim(V rest) const {
+            V axis=rest.cross(search);
+            double angle=atan2(axis.length(),rest.dot(search));
+            if(axis.length()<1e-8)axis=rest.cross(abs(rest.z)<.9?Z:X);
+            return Q::rotation(axis.unit()*angle);
+        }
+    } cruiserLamps;
+    struct AircraftLight {
+        enum Role { Position, AntiCollision, Formation, Landing, Taxi, Recognition, Refuel, Flood, Approach };
+        Role role;
+        V at, end, axis, rgb;
+        // Nonzero aperture selects independent glare. Lens axes are local half-extents.
+        double aperture=0;
+        bool lens=false;
+        int coverSlot=-1;
+        int emitter=-1;
+        double diameter=0;
+        V restAxis{};
+        V lensU{}, lensV{}, lensN{};
+        double size, sector, range, beam, power, period, on, phase;
+        double low, high, minSweep, maxSweep;
+        int node=-1, section=-1, gear=0, circuit=-1;
+        bool strip=false, gearOverride=false;
+    };
+    struct AircraftLighting {
+        vector<AircraftLight> lights;
+        bool physical=false;
+        int searchIndex=-1;
+        vector<int> refuelActuators;
+        int gearActuator=-1;
+        bool master=true, position=true, antiCollision=true, formation=true, flood=true, refuel=false;
+        bool hasLanding=false, hasTaxi=false;
+        enum Beam { Automatic, TaxiOnly, LandingOnly, Off } beam=Automatic;
+        void cycleBeam(){
+            do {
+                beam=Beam((int(beam)+1)%4);
+            } while ((beam==TaxiOnly && !hasTaxi) || (beam==LandingOnly && !hasLanding));
+        }
+    } exteriorLights;
+    bool lightEnabled(const AircraftLight &light, double speed, bool running) const;
+    int drawAircraftLights(GPU &gpu, const Pose &body, double speed);
     bool deckDark=false;
     shared_ptr<vector<XMFLOAT4>> hangarGrid;
     XMFLOAT4 hangarTint{};
@@ -349,6 +428,7 @@ struct Rig
     bool ramDrag;
     double lapse, ceiling, minDensity, steering = 0, time = 0, gLoad = 1;
     fs::path folder;
+    std::shared_ptr<void> cachePin;
     bool cockpit = false;
     bool wheelRimsOutward = false;
     float exteriorBump = 0;
@@ -499,6 +579,14 @@ struct Rig
     }
     map<string, double> runwayProfile, flightProfile;
     bool parking = false, hasParking = false;
+    void refreshCluster(){
+        if(auto &c=car.cluster;c.installed && car.active()){
+            auto &motor=engines.at(car.motor);
+            auto lamps=car.panelLamps(motor.pounds/max(.01,motor.capacity),parking);
+            for(size_t j=0;j<lamps.size();++j)
+                nodes.at(c.ids[j]).hidden=c.test<=0 && !lamps[j];
+        }
+    }
     struct Profile{
         map<string,double> groups;
         map<int,string> motors;
@@ -535,6 +623,8 @@ struct Rig
                 }
             }
         }
+        if (!exteriorLights.lights.empty() && !engines.empty())
+            exteriorLights.master = any_of(engines.begin(), engines.end(), [](const auto &e){ return e.enabled; });
         for(auto &e:engines)if(!e.prop.disks.empty())e.rpm=e.enabled?(parked?e.idle:e.maxRPM):0;
         if (profile.empty())
         {

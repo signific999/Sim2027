@@ -59,6 +59,35 @@ struct Session
     double elapsed = 0, lever = 0, heading = 0, orbit = 0, elevation = .28;
     Controls u;
     double flooding=0, immersion=0;
+    struct CargoPanel {
+        bool recoverable=false;
+        string guidance;
+        bool modular=false,detached=false,confirm=false,changing=false;
+        double timer=0,progress=0,range=0,along=0,side=0,angle=0,height=0;
+        string notice;
+        Camera site;
+        Q orientation;
+        V originalTensor{};
+        double originalMass=0;
+        bool pickup=false,exchangeable=false;
+        double duration=0;
+        V startDelta{};
+        Q startRotation{};
+        bool hasPage()const{return installed||modular;}
+        bool installed=false,loaded=false,secured=false,aboard=false,blocked=false,aligned=false;
+        double doors=0,lift=0,locks=1,charge=0,forward=0,port=0,yaw=0,speed=0;
+        string status;
+        int request=0;
+        double ramp=0,travel=0,target=0;
+        bool stopped=false, coupled=false;
+        int remote=0;
+        V anchor{},baseInertia{};
+        Q relative{};
+        double baseMass=0,cg=0,holdTime=0;
+        bool inhibit()const{return changing || (installed && !detached && (travel>0 || target>0 || remote!=0 || blocked));}
+    } cargo;
+    Session *platform=nullptr;
+    double unscaledPeak=0,unscaledPower=0,unscaledSlip=0;
 #include "src/vehicles/raceta/raceta.inl"
 #include "src/world/planetary/expedition_drive.inl"
 #include "src/simulation/marine/buoyancy.inl"
@@ -72,7 +101,7 @@ struct Session
         double r = bodyRadius(origin.planet);
         double g = surfaceGravity(origin.planet);
         auto planet=origin.planet==Body::Venus?Planet::Venus:origin.planet==Body::Io?Planet::Io:origin.planet==Body::Mercury?Planet::Mercury:origin.planet==Body::Europa?Planet::Europa:origin.planet==Body::Enceladus?Planet::Enceladus:
-            origin.planet==Body::Titan?Planet::Titan:localWorld(origin.planet)?Planet::Airless:Planet(origin.planet);
+            origin.planet==Body::Titan?Planet::Titan:outerWorld(origin.planet)?Planet::Airless:Planet(origin.planet);
         Environment env{planet, origin.alt, g * pow(r / (r + origin.alt), 2)};
         if(origin.planet==Body::Venus){
             // Slow near the local ground even on high plateaus. Above it
@@ -94,6 +123,28 @@ struct Session
             env.wind={wind.east,wind.north,0};
         }
         return env;
+    }
+    // Re-evaluate from the authored values after the carrier changes world.
+    void configureDrive(Body planet){
+        auto &motor=rig->car;
+        motor.peak=unscaledPeak;motor.powerKW=unscaledPower;
+        motor.fullThrottleSlipAllowance=unscaledSlip;
+        vehicle.spec.road=model.spec.road;
+        if(auto &opt=model.options; rig->car.electric && (opt.referenceGravity>0 || opt.titanPower!=1 || opt.titanSlip>=0)){
+            if(planet==Body::Titan){
+                auto &car=rig->car;
+                car.peak*=opt.titanPower;
+                car.powerKW*=opt.titanPower;
+                if(opt.titanSlip>=0)car.fullThrottleSlipAllowance=opt.titanSlip;
+            }
+            double stiffness=opt.referenceGravity>0?
+                min(1.,opt.suspensionScale*surfaceGravity(planet)/opt.referenceGravity):1.;
+            double damping=sqrt(stiffness); // Preserve the damping ratio.
+            auto &road=vehicle.spec.road;
+            road.frontSpring*=stiffness; road.rearSpring*=stiffness;
+            road.frontBar*=stiffness; road.rearBar*=stiffness;
+            road.frontDamper*=damping; road.rearDamper*=damping;
+        }
     }
     // Static display model without loading a terrain world or starting physics.
     Session(Model display, bool parked, const string &profile)
@@ -119,6 +170,8 @@ struct Session
         windTime=w.waterTime;
         if(model.raceta){
             rig=model.native;
+            cargo.modular=rig->mountPod.kg>0;
+            cargo.originalMass=b.mass;cargo.originalTensor=b.inertia;
             readScreens();
             pressureMode=PressureMode::Auto;chamberLinked=true;
             cabin.on=rig->cruiserMotion.lightsOn;
@@ -176,21 +229,8 @@ struct Session
             if (rig->car.active())
             {
                 vehicle.manualCar = true;
-                if(auto &opt=model.options; rig->car.electric && (opt.referenceGravity>0 || opt.titanPower!=1 || opt.titanSlip>=0)){
-                    if(origin.planet==Body::Titan){
-                        auto &car=rig->car;
-                        car.peak*=opt.titanPower;
-                        car.powerKW*=opt.titanPower;
-                        if(opt.titanSlip>=0)car.fullThrottleSlipAllowance=opt.titanSlip;
-                    }
-                    double stiffness=opt.referenceGravity>0?
-                        min(1.,opt.suspensionScale*surfaceGravity(origin.planet)/opt.referenceGravity):1.;
-                    double damping=sqrt(stiffness); // Preserve the damping ratio.
-                    auto &road=vehicle.spec.road;
-                    road.frontSpring*=stiffness; road.rearSpring*=stiffness;
-                    road.frontBar*=stiffness; road.rearBar*=stiffness;
-                    road.frontDamper*=damping; road.rearDamper*=damping;
-                }
+                unscaledPeak=rig->car.peak;unscaledPower=rig->car.powerKW;unscaledSlip=rig->car.fullThrottleSlipAllowance;
+                configureDrive(origin.planet);
                 vehicle.gear = rig->car.initial;
                 if(!rig->hasJets)lever=0;
             }
@@ -347,11 +387,13 @@ struct Session
     }
     void advance(double dt, World &w)
     {
+        if (rig) rig->car.turnSignals.advance(dt);
         if (rig)
             rig->radarFeet = max(0., origin.alt - w.ground(origin.lon, origin.lat)) / .3048;
         if(model.raceta){
             avTime+=dt;terrainTimer-=dt;
-            if(transfer)return;
+            updateSurvey(w);
+            if(transfer){updateExterior(dt);return;}
             elapsed+=min(dt,.1);
             while(elapsed>=step){cruiserStep(w,step);elapsed-=step;}
             return;
@@ -386,6 +428,15 @@ struct Session
             }
             vehicle.tick(commands, env, [&](V center) {
                 Ground floor;
+                if(platform && platform->cargo.ramp==1){
+                    auto q=platform->vehicle.body.attitude;
+                    V p=q.inverse().rotate(delta(platform->origin,origin)+center);
+                    if(abs(p.x)<=1.65 && abs(p.y)<4.50){
+                        double slope=abs(p.y)>3.3?copysign(.13/1.2,p.y):0.;
+                        V normal=q.rotate(V{0,slope,1});
+                        return Ground{center.z+(-3.77-p.z-.13/1.2*max(0.,abs(p.y)-3.30))/normal.z,normal.unit(),Surface::Pavement};
+                    }
+                }
                 // A compressed strut or a low wing can pass the walking
                 // step limit while the airframe is still above the deck.
                 double reach=vehicle.spec.wings?clamp(-center.z,.45,1.5):.45;
@@ -482,6 +533,22 @@ struct Session
         if (rig)
         {
             if(rig->flcs.installed)falconKeys(pressed);
+            auto &lighting = rig->exteriorLights;
+            if (!lighting.lights.empty())
+            {
+                if (pressed(AircraftMaster)) lighting.master = !lighting.master;
+                if (pressed(AircraftBeam)) lighting.cycleBeam();
+                if (pressed(AircraftPosition)) lighting.position = !lighting.position;
+                if (pressed(AircraftAntiCollision)) lighting.antiCollision = !lighting.antiCollision;
+                if (pressed(AircraftFormation)) lighting.formation = !lighting.formation;
+                if (pressed(AircraftFlood)) lighting.flood = !lighting.flood;
+                if (pressed(AircraftRefuel))
+                {
+                    lighting.refuel = !lighting.refuel;
+                    for (int id : lighting.refuelActuators)
+                        rig->actuators[id].command("ActuatorToggleTrigger");
+                }
+            }
             if(rig->radar && focused){
                 auto &radar=*rig->radar;
                 int mod=(GetAsyncKeyState(VK_SHIFT)<0)+2*(GetAsyncKeyState(VK_CONTROL)<0);
@@ -493,6 +560,13 @@ struct Session
                 }
             }
             accessoryControls();
+            if (drivetrain && !rig->car.fixtures.empty()) {
+                using D=Automobile::Indicators::Direction;
+                auto &signals=rig->car.turnSignals;
+                if (pressed(CarSignalLeft)) signals.toggle(D::Left);
+                if (pressed(CarSignalRight)) signals.toggle(D::Right);
+                if (pressed(CarHazards)) signals.toggle(D::Off);
+            }
             bool deckParking=host&&(!drivetrain||none_of(rig->car.commands.begin(),rig->car.commands.end(),
                 [](auto &cmd){return cmd.fn=="ToggleControlGroup"&&cmd.target=="ParkBrake";}));
             if (pressed(ParkingBrake) && ((rig->hasParking && !drivetrain)||deckParking))

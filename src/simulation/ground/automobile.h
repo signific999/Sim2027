@@ -197,8 +197,86 @@ struct Automobile : WheelDrive
     std::vector<Command> commands;
     // Switches and emitters belong to this vehicle instance, including non-car rigs.
     std::map<std::string, bool> switches;
+    struct Indicators {
+        enum class Direction { Off, Left, Right };
+        Direction direction=Direction::Off;
+        bool hazards=false;
+        double phase=0;
+        bool active(Direction side) const {return hazards || direction==side;}
+        void toggle(Direction side) {
+            if(side==Direction::Off) hazards=!hazards;
+            else {
+                direction=direction==side?Direction::Off:side;
+                if(hazards) return; // Keep both sides synchronized while the stalk moves.
+            }
+            phase=0;
+        }
+        void advance(double dt) {
+            if(dt>0 && (hazards || direction!=Direction::Off))
+                phase=std::fmod(phase+dt*1.5,1.0);
+        }
+    } turnSignals;
+    struct LightInput {
+        enum Kind { None, Switch, Always, Engine, Brake, Reverse, Running, DRL,
+                    SignalLeft, SignalRight, LeftActive, RightActive } kind=None;
+        std::string name;
+    };
+    bool lightPower(const LightInput &input,bool brake,bool reverse) const {
+        using I=LightInput;
+        using D=Indicators::Direction;
+        auto selected=[&](const char *name){
+            auto it=switches.find(name);
+            return it!=switches.end() && it->second;
+        };
+        switch(input.kind){
+        case I::None: return false;
+        case I::Switch: return switches.at(input.name);
+        case I::Always: return true;
+        case I::Engine: return running;
+        case I::Brake: return brake;
+        case I::Reverse: return reverse;
+        case I::Running: return selected("Headlamps") || selected("ParkingLights");
+        case I::DRL: return running && !selected("Headlamps");
+        case I::SignalLeft: return turnSignals.active(D::Left) && turnSignals.phase<.5;
+        case I::SignalRight: return turnSignals.active(D::Right) && turnSignals.phase<.5;
+        case I::LeftActive: return turnSignals.active(D::Left);
+        case I::RightActive: return turnSignals.active(D::Right);
+        }
+        return false;
+    }
+    struct Cluster {
+        enum Lamp { Low, High, Fog, Left, Right, Hazard, Belt, Park, Fuel, Engine, Count };
+        std::array<std::string,Count> names{};
+        std::array<int,Count> ids{};
+        bool installed=false, initialized=false, previousStart=false, failed=false;
+        double coolant=20, test=0, attempt=0, lowFuel=.15;
+        void advance(double dt,double ambient,bool crank,bool running,double rpmFraction,double load,double speed) {
+            if(!initialized){coolant=ambient;initialized=true;}
+            if(crank && !previousStart){test=1.5;attempt=0;}
+            previousStart=crank;
+            test=std::max(0.,test-dt);
+            if(crank && !running)attempt+=dt;
+            if(running)failed=false;
+            else if(attempt>=4)failed=true;
+            // Lumped thermal mass. Thermostat opens above 87 C, with airflow-dependent cooling.
+            double heat=running ? .19+.13*rpmFraction+.36*load : 0;
+            double cooling=(coolant-ambient)*(.00065+.000012*std::min(speed,60.));
+            double radiator=std::max(0.,coolant-87)*(.035+.001*std::min(speed,60.));
+            coolant+=dt*(heat-cooling-radiator);
+        }
+    } cluster;
+    std::array<bool,Cluster::Count> panelLamps(double fraction,bool parking) const {
+        bool low=switches.at("Headlamps"), high=low && switches.at("HighBeam");
+        bool powered=running || cranking;
+        return {low && !high,high,switches.at("Fog"),
+                lightPower({LightInput::SignalLeft,{}},false,false),
+                lightPower({LightInput::SignalRight,{}},false,false),
+                turnSignals.hazards && turnSignals.phase<.5,
+                powered && !switches.at("Belt"),parking,powered && fraction<cluster.lowFuel,
+                cluster.failed || cluster.coolant>=115};
+    }
     struct Fixture {
-        std::string source, requiresOn, unlessOn;
+        LightInput source, requiresOn, unlessOn;
         int lens = -1, level = 0;
         V at{}, axis{}, rgb{};
         double range = 0, cone = -1;

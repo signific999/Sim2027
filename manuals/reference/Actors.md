@@ -1,5 +1,19 @@
 # Actors and scenarios
 
+## Resume a session
+
+Exit normally with **Esc** or the window close button. Sim2027 saves the live session to `%LOCALAPPDATA%\Sim2027\LastSession.simstate`. On the next Startup Screen, choose **Resume desktop** or **Resume VR**. A desktop confirmation keeps the simulation paused while you check your physical controls. Select **OK** to continue or **Cancel** to exit without replacing the save. Device inputs take effect when you continue.
+
+**Launch desktop** and **Launch VR** still start from your selections. The next normal exit replaces the single checkpoint, including after a direct command-line launch. Closing the launcher, running diagnostics and starting playback from the command line leave it alone. In-session recording review returns to the live scene before saving. Forced termination and crashes do not create checkpoints.
+
+Resume uses the saved actor, original setup, simulation clock and dynamic state with the current installation and display settings. Keep the referenced actor, entry, scenario and vehicle definitions available. Editing them can change results or prevent restoration. A damaged or unsupported file may hide the resume buttons. A failed write leaves the previous checkpoint in place.
+
+See the [scenario and campaign plan](../developer/Scenarios-and-Campaigns.md) for proposed mission and progression features.
+
+## Starting with accessories enabled
+
+An optional `<accessory name="Headlamps"/>` child of a scenario vehicle turns on the named ToggleAccessory switch for that instance. Omit it for the normal off state. Each name must be declared on that vehicle and may appear once. Reload the scenario to apply edits. See CarLights.xml for a two-car walk-around.
+
 ## First transfer
 
 Choose **SaltLake** under **Scenario**. The launcher selects the scenario's entry point and time zone. Launch desktop or VR. You start in the F-15D with a Roadster ahead, a parked trainer nearby and an airborne jet passing the field.

@@ -1,4 +1,7 @@
 #pragma once
+#include "src/planetary/earth.h"
+#include "src/planetary/mapped_asset.h"
+#include "src/planetary/earth_tiles.h"
 #include "src/environment/weather.h"
 #include "src/environment/mars_wind.h"
 #include "src/world/scenery/foliage.h"
@@ -41,6 +44,7 @@ struct Frame
     // Keep the ephemeris out of the root constants. Shared with both eyes.
     XMFLOAT4 solar[18]{},siteSphere{};
     bool backdropOnly=false; // CPU only, outside the root constants
+    bool stereoEye=false; // CPU only, set by XR::eyeFrame
 };
 inline constexpr UINT frameWords=offsetof(Frame,solar)/4;
 static_assert(frameWords + 1 <= 64, "D3D12 root signature budget exceeded");
@@ -94,6 +98,13 @@ struct GPU
         XMFLOAT4 volume{}; // profile texture, pitch row, axial bound / radius, detail
     };
     vector<DrawPart> parts;
+    // Independent of the 64 surface lights. Same optics and depth test as headlights.
+    vector<DrawPart> opticalSources;
+    XMFLOAT4 wingLens[2]{};
+    // A bank is allocated per visible equipped ship. Low six draw bits remain camera enables.
+    static constexpr UINT fixtureBanks=8, fixtureCount=64*fixtureBanks;
+    XMFLOAT4 fixtureRGB[fixtureCount]{};
+    UINT fixtureUsed=0;
     struct MeshDraw
     {
         DrawPart transform;
@@ -237,6 +248,7 @@ struct GPU
     // Pose and a ship-local grid of incident light moments. See hangarLight in world.hlsl.
     static constexpr UINT hangarBase=cabinBase+cabinSize+7, hangarSize=133*27*9+31*32*39;
     static constexpr UINT navBase=hangarBase+5+hangarSize+19,navPixels=640*400;
+    static constexpr UINT hullBase=navBase+5*navPixels/4,hullCells=192*144*36/4;
     XMFLOAT4 shipPlot[19]{};
     bool binoculars=false;
     vector<unsigned> navScreen,operations;
@@ -265,7 +277,7 @@ struct GPU
         surveyScreen.clear();bridgeScreen.clear();cabin[0]={};trackOffset={};
         hangarGrid.reset();hangarPose[0]={};
         shipPlot[0]={};shipPlot[17]={};shipPlot[18]={};binoculars=false;
-        sprites.clear();
+        sprites.clear();opticalSources.clear();fixtureUsed=0;wingLens[0]=wingLens[1]={};
         wakeCount=0;wakes={};
         parts.clear();
         meshes.clear();
@@ -406,13 +418,15 @@ struct GPU
         DX(allocator->Reset());
         DX(list->Reset(allocator.Get(), nullptr));
     }
-    chrono::steady_clock::time_point drawReady{};
+    chrono::steady_clock::time_point drawReady{},earthSubmitted{};
+    bool earthTiming=false;
     void finish()
     {
         DX(list->Close());
         ID3D12CommandList *cmd = list.Get();
         queue->ExecuteCommandLists(1, &cmd);
         DX(queue->Signal(fence.Get(), ++serial));
+        if(earthTiming)earthSubmitted=chrono::steady_clock::now();
         DX(fence->SetEventOnCompletion(serial, nullptr));
         if (fence->GetCompletedValue() == UINT64_MAX)
             DX(dev->GetDeviceRemovedReason());
@@ -486,8 +500,9 @@ struct GPU
                 XMFLOAT4{scatter*f.sun.z,scatter*f.sun.z,scatter*f.sun.z,0}};
     }
 #include "src/rendering/d3d12/roaming_upload.inl"
+    #include "earth_upload.inl"
     void texture(int slot, int w, int h, const void *src, size_t bytes, bool color = false, int mips = 10, bool grayscale = false, bool normal = false, UINT slices = 1,
-                 DXGI_FORMAT storage = DXGI_FORMAT_UNKNOWN, int firstMip=0)
+                 DXGI_FORMAT storage = DXGI_FORMAT_UNKNOWN, int firstMip=0,size_t arrayGap=0)
     {
         if(slot==0||slot==1)terrainQueued=false;
         if(slot==26)ridgeValid=false;
@@ -504,6 +519,10 @@ struct GPU
                                  normal ? (bc5 ? DXGI_FORMAT_BC5_UNORM : DXGI_FORMAT_R8G8_UNORM) :
                                  grayscale ? DXGI_FORMAT_R8_UNORM : color ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R16_SNORM,
                                  {1, 0}};
+        if(earthWorker || arrayGap || fEarthImage){
+            earthStrips(slot,d,static_cast<const char*>(src),bytes,arrayGap,firstMip);
+            return;
+        }
         auto &r = textures[slot];
         r = make(d, D3D12_RESOURCE_STATE_COPY_DEST);
         levels *= slices;
@@ -554,6 +573,7 @@ struct GPU
     }
     // Cooked imagery is slice-major with a complete mip chain per slice.
     // Read only the retained tail of each chain, including for BC7 arrays.
+    bool fEarthImage=false;
     void earthImage(int slot,const char *file,int w,int h,int levels,int skip,bool bc7=false,int slices=1)
     {
         if(skip<0 || skip>=levels)throw runtime_error("Invalid Earth imagery mip");
@@ -562,6 +582,15 @@ struct GPU
             size_t x=max(1,w>>i),y=max(1,h>>i);
             stride+=bc7 ? ((x+3)/4)*((y+3)/4)*16 : x*y*4;
             if(i<skip)prefix=stride;
+        }
+        if(planet::earth::shared){
+            planet::MappedAsset asset(file);
+            if(asset.size()!=stride*slices)throw runtime_error(string("Invalid imagery: ")+file);
+            fEarthImage=true;
+            texture(slot,w>>skip,h>>skip,asset.data()+prefix,asset.size()-prefix,true,levels-skip,false,false,slices,
+                    bc7?DXGI_FORMAT_BC7_UNORM_SRGB:DXGI_FORMAT_UNKNOWN,skip,prefix);
+            fEarthImage=false;
+            return;
         }
         ifstream in(file,ios::binary|ios::ate);
         if(!in || in.tellg()!=streamoff(stride*slices))throw runtime_error(string("Invalid imagery: ")+file);
@@ -644,7 +673,7 @@ struct GPU
         DX(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err));
         DX(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
         auto create = [&](string name, auto &result) {
-            auto v = readFile("build/vs" + (name == "Tone" || name == "Cloud" || name == "CloudBlend" || name == "Occlusion" || name == "FilterAO" ? "Sky" : name) + ".cso"), p = readFile("build/ps" + name + ".cso");
+            auto v = readFile("build/vs" + (name == "Tone" || name == "Cloud" || name == "CloudBlend" || name == "Occlusion" || name == "FilterAO" ? "Sky" : name) + ".cso"), p = readFile("build/ps" + (planet::earth::shared && name=="Terrain" ? string("EarthShared") : name) + ".cso");
             D3D12_GRAPHICS_PIPELINE_STATE_DESC d = {};
             d.pRootSignature = root.Get();
             d.VS = {v.data(), v.size()};
@@ -818,7 +847,7 @@ struct GPU
         fineHandle.ptr += descriptorStride;
         dev->CreateShaderResourceView(cockpitDepth.Get(), &resource, fineHandle);
         static_assert(mirrorBase == 237 + 3*particleLimit + 33);
-        lighting = buffer((navBase+5*navPixels/4)*sizeof(XMFLOAT4));
+        lighting = buffer((hullBase+hullCells+2+fixtureCount)*sizeof(XMFLOAT4));
         {
             static constexpr unsigned baked[]={
 #include "src/vehicles/raceta/raceta_bake.h"
@@ -828,13 +857,30 @@ struct GPU
             auto dst=static_cast<XMFLOAT4*>(ptr)+cabinBase;
             auto unpack=[](unsigned v){float x=float(v&255)/255;return x*x;};
             for(unsigned v:baked)*dst++={unpack(v),unpack(v>>8),unpack(v>>16),unpack(v>>24)};
+            static constexpr unsigned hull[]={
+#include "src/vehicles/raceta/hull_bake.h"
+            };
+            // Decode the fixed light field once. Four consecutive X samples per texel.
+            dst=static_cast<XMFLOAT4*>(ptr)+hullBase;
+            unsigned count=0;
+            float samples[4]{};
+            for(unsigned run:hull){
+                unsigned length=run>>8;
+                if(length>4*hullCells-count)throw runtime_error("Invalid hull bake");
+                float value=unpack(run);
+                for(unsigned i=0;i<length;i++){
+                    samples[count++%4]=value;
+                    if(!(count%4))*dst++={samples[0],samples[1],samples[2],samples[3]};
+                }
+            }
+            if(count!=4*hullCells)throw runtime_error("Incomplete hull bake");
             lighting->Unmap(0,nullptr);
         }
         handle.ptr += descriptorStride;
         resource.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         resource.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
         resource.Buffer = {};
-        resource.Buffer.NumElements = navBase+5*navPixels/4;
+        resource.Buffer.NumElements = hullBase+hullCells+2+fixtureCount;
         dev->CreateShaderResourceView(lighting.Get(), &resource, handle);
         // Initialize t77-78 even on a clear day and t79-84 for inactive cameras.
         auto placeholder = srv->GetCPUDescriptorHandleForHeapStart();
@@ -980,7 +1026,10 @@ struct GPU
             auto area=[](double x,double y){return atan2(x*y,sqrt(1+x*x+y*y));};
             auto f=frame.frustum;
             double omega=area(f.y,f.w)-area(f.x,f.w)-area(f.y,f.z)+area(f.x,f.z);
-            double intervals=sqrt(1.90*cw*ch/max(.000001,omega));
+            // Keep eye-specific depth and the full ray march. Only change
+            // angular sample density for the opt-in Shared Earth stereo path.
+            bool balanced=frame.stereoEye && planet::earth::shared && planet::earth::balancedStereoClouds;
+            double intervals=sqrt((balanced?1.15:1.90)*cw*ch/max(.000001,omega));
             // Very narrow optical zoom would allocate a huge mostly empty atlas.
             if(intervals<=1536){
                 cloudSide=UINT(ceil(intervals))+1;
@@ -1215,6 +1264,8 @@ struct GPU
         if(trackOffset.z>0)memcpy(page+1,trackPage.data(),trackPage.size()*sizeof(unsigned));
         if(bridgeScreen.size()>bridgeCount/4)throw runtime_error("Raceta instrument buffer overflow");
         memcpy(static_cast<XMFLOAT4*>(data)+cabinBase+cabinSize,cabin,sizeof(cabin));
+        memcpy(static_cast<XMFLOAT4*>(data)+hullBase+hullCells,wingLens,sizeof(wingLens));
+        if(fixtureUsed)memcpy(static_cast<XMFLOAT4*>(data)+hullBase+hullCells+2,fixtureRGB,fixtureUsed*64*sizeof(XMFLOAT4));
         auto hangarData=static_cast<XMFLOAT4*>(data)+hangarBase;
         memcpy(hangarData,hangarPose,sizeof(hangarPose));
         memcpy(hangarData+5+hangarSize,shipPlot,sizeof(shipPlot));
@@ -1286,7 +1337,7 @@ struct GPU
             list->SetPipelineState(cascade >= 4 ? vehiclePart.Get() : cascade ? shadowPart.Get() : part.Get());
             for (size_t i = 0; i < parts.size(); ++i)
             {
-                if(parts[i].origin.w==6 && (cascade || auxiliary))continue;
+                if(parts[i].origin.w==6 && (cascade || (auxiliary && parts[i].z.w!=-2)))continue;
                 bool active = i >= focus.beginPart && i < focus.endPart;
                 if (parts[i].color.w >= 1 && (!cascade || active == (cascade >= 4)))
                     drawPart(parts[i]);
@@ -1498,7 +1549,7 @@ struct GPU
                 (!siteView || material<=0 || material>=5) &&
                 ((siteView || systemView) ? frame.sun.w>=0 : view.sun.y>-.02f-horizonDip(view.geo.z,globeRadius)) &&
                 view.sun.x*view.forward.x+view.sun.y*view.forward.y+view.sun.z*view.forward.z>0;
-            bool optical=solarGlare;
+            bool optical=solarGlare || (opticalGlare && !auxiliary && !opticalSources.empty());
             if(opticalGlare && !auxiliary)for(UINT i=0;i<lightCount;i++)optical|=lights[i].radianceSize.w>0;
             const auto opticalDepth=D3D12_RESOURCE_STATE_DEPTH_READ|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             if(optical){
@@ -1512,7 +1563,11 @@ struct GPU
                     disc.color.x=-1;
                     drawPart(disc);
                 }
-            }else if(lightCount)list->SetPipelineState(emitter.Get());
+            }else if(lightCount||!opticalSources.empty())list->SetPipelineState(emitter.Get());
+            if(!auxiliary)for(auto lamp:opticalSources){
+                if(!optical)lamp.y={};
+                drawPart(lamp);
+            }
             for (UINT i = 0; i < lightCount; i++)
                 if (lights[i].radianceSize.w > 0)
                 {

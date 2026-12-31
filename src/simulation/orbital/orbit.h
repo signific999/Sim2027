@@ -86,9 +86,14 @@ struct OrbitAtlas {
     bool surface=false,seekDay=false;
     float east=0,north=0,heading=0,tilt=.13f,lift=0;
     vector<short> heights;
+    unique_ptr<planet::MappedAsset> mappedHeight;
+    const short* localField()const{
+        return mappedHeight?reinterpret_cast<const short*>(mappedHeight->data()):
+               heights.empty()?nullptr:heights.data();
+    }
     bool infrared=false;
     int venusView=0;
-    bool venusSurvey=false;
+    bool venusSurvey=false,mercurySurvey=false;
     planet::d3d12::RegionStream regionalStream;
     int site=0;
     enum Ride {Foot,Rotor,Wing,Probe} ride=Foot;
@@ -190,7 +195,7 @@ struct OrbitAtlas {
             land(g);
             // A survey-backed globe can descend at the selected coordinate.
             // Rebase before computing clearance, even at a remote site.
-            if(id==1 && venusSurvey){
+            if((id==1 && venusSurvey)||(id==0 && mercurySurvey)){
                 double lon=longitude/rad,lat=latitude/rad;
                 stream(g,lon,lat);
                 auto at=chart().xy(lon,lat);
@@ -209,15 +214,20 @@ struct OrbitAtlas {
         tilt=landingAngle(u,descentPitch);
         if(u>=1){descending=false;lift=0;}
     }
-    void stream(GPU& g,double lon,double lat,bool overview=false){
+    void stream(GPU& g,double lon,double lat,bool overview=false,bool prefetchOnly=false,double altitude=0){
         if(!global())return;
-        if(id==1 && venusSurvey)regionalStream.update(g,lon,lat);
+        // Keep the authored site resident during orbital observation. Explicit
+        // prefetches still warm a named landing without blocking the camera.
+        const bool titan=id==13;
+        if(titan && page && altitude>=30000 && !overview && !prefetchOnly)return;
+        const bool airborne=titan && page && altitude>=3000;
+        if((id==1 && venusSurvey)||(id==0 && mercurySurvey))regionalStream.update(g,lon,lat);
         auto origin=homeChart();
         auto [x,z]=chart().xy(lon,lat);
         float distance=max(abs(x),abs(z));
         // Venus jets can travel hundreds of metres during a full chart
         // rebuild. Start ahead of the handoff, without moving contact early.
-        planet::StreamPolicy policy{id==1?320.f:490.f};
+        planet::StreamPolicy policy{id==1||id==0||titan?320.f:490.f};
         if(page&&distance<policy.prefetch)return;
         if(!survey)survey=make_shared<roaming::Source>(Body(id+3));
         auto build=[&](){
@@ -227,13 +237,23 @@ struct OrbitAtlas {
             };
         };
         if(!pending.valid())pending=async(launch::async,build());
-        if(page&&distance<policy.commit)return;
+        if(prefetchOnly || (page&&distance<policy.commit))return;
         // Editors can keep rendering the 64 m grid while a fine page
         // catches up. Keep synchronous coverage for contact and teleports.
-        if(page&&distance<policy.limit(overview)&&pending.wait_for(chrono::seconds(0))!=future_status::ready)return;
+        if(page&&(airborne||distance<policy.limit(overview))&&pending.wait_for(chrono::seconds(0))!=future_status::ready)return;
         auto next=pending.get();
         auto [u,v]=next->chart.xy(lon,lat);
-        auto decision=policy.assess(distance,max(abs(u),abs(v)),overview);
+        // A fast descent can overrun a queued page. Never synchronously
+        // generate a second page aloft. Keep improvements inside the wide
+        // grid; otherwise request a fresh page at the current subpoint.
+        float candidate=max(abs(u),abs(v));
+        if(airborne && candidate>480 && (candidate>=distance || candidate>=policy.overviewLimit)){
+            pending=async(launch::async,build());
+            return;
+        }
+        auto decision=policy.assess(distance,candidate,overview||airborne);
+        if(airborne && decision==planet::StreamPolicy::Decision::Rebuild)
+            decision=planet::StreamPolicy::Decision::Publish;
         if(decision==planet::StreamPolicy::Decision::Discard)return;
         if(decision==planet::StreamPolicy::Decision::Rebuild)next=build()();
         auto [plon,plat]=next->chart.ll(0,0);
@@ -257,7 +277,7 @@ struct OrbitAtlas {
             int size=slot==0?512:1024;
             g.texture(slot,size,size,data.data(),data.size()*sizeof(float),false,1,false,false,1,DXGI_FORMAT_R32_FLOAT);
         };
-        if(id==1)g.stageTerrain(next->nearGrid,next->farGrid,!page);
+        if(id==1||id==0||titan)g.stageTerrain(next->nearGrid,next->farGrid,!page);
         else{upload(0,next->nearGrid);upload(1,next->farGrid);}
         g.ridgeValid=false;
         page=move(next);
@@ -266,11 +286,13 @@ struct OrbitAtlas {
         auto [x,z]=chart().xy(lon,lat);
         if(global()&&max(abs(x),abs(z))>(page?1250:1100)){
             auto [sx,sz]=homeChart().xy(lon,lat);
-            if(!heights.empty()&&max(abs(sx),abs(sz))<1100)return nativeGround(sx,sz);
+            float range=survey&&survey->continuous?float(hypot(sx,sz)):float(max(abs(sx),abs(sz)));
+            if(localField()&&range<1100)return nativeGround(sx,sz);
             if(!survey)survey=make_shared<roaming::Source>(Body(id+3));
             float h=float(survey->height(lon,lat,true));
-            float u=clamp((max(abs(sx),abs(sz))-1100)/700,0.f,1.f);
-            if(heights.empty()||u>=1)return survey->regionalHeight(sx,sz,h);
+            float u=clamp((range-1100)/700,0.f,1.f);
+            h=survey->regionalHeight(sx,sz,h);
+            if(!localField()||u>=1)return h;
             float authored=nativeGround(sx,sz);
             return authored+(h-authored)*u*u*(3-2*u);
         }
@@ -280,9 +302,9 @@ struct OrbitAtlas {
         if(!page)return nativeGround(clamp(x,-2047.f,2046.f),clamp(z,-2047.f,2046.f));
         auto vertex=[&](float a,float b){
             float s=a+page->ox,t=b+page->oz;
-            float w=clamp((max(abs(s),abs(t))-1100)/700,0.f,1.f);
+            float w=clamp(((survey&&survey->continuous?hypotf(s,t):max(abs(s),abs(t)))-1100)/700,0.f,1.f);
             float globalHeight=datum+page->sample(a,b);
-            if(w<1&&!heights.empty()){
+            if(w<1&&localField()){
                 w=w*w*(3-2*w);
                 globalHeight=nativeGround(s,t,true)*(1-w)+globalHeight*w;
             }
@@ -331,6 +353,10 @@ struct OrbitAtlas {
         setup(date);
         f.solar[13]={0,0,0,float(findSite(planet,site)->material)};
         f.solar[14]={east,ground(east,north)-datum+lift+1.7f,north,t};
+        if(id==0 && mercurySurvey){
+            f.solar[10].w=f.backdropOnly?-2.f:-1.f; // Mercury globe only / terrain mesh
+            f.solar[11].z=datum;
+        }
         if(id==1){
             double h=f.backdropOnly?double(f.geo.z):f.solar[14].y+datum;
             f.solar[11]={float(venusView),float(venus::column(h).density),datum,t};
@@ -339,32 +365,58 @@ struct OrbitAtlas {
         return f;
     }
     void land(GPU &g){
-        pending={};page.reset();survey.reset();
+        pending={};page.reset();survey.reset();mappedHeight.reset();
         auto spec=findSite(Body(id+3),site);
         if(!spec)throw runtime_error("No surface data for this site");
         if(id==13)upload(g,"TitanSurface",24);
         string path=string("data/orbit/")+spec->stem;
+        bool continuous=false,surveyOnly=false;
+        if(id==0 && mercurySurvey){
+            char flag[2]{};
+            surveyOnly=GetEnvironmentVariableA("SIM2027_MERCURY_SURVEY_ONLY",flag,2)==1 && flag[0]=='1';
+            string cooked="data/orbit/MercurySurvey"+to_string(site);
+            continuous=filesystem::exists(cooked+".far") && filesystem::exists(cooked+".height") &&
+                       filesystem::exists(cooked+".ice") && filesystem::exists(cooked+".datum");
+            if(continuous)path=cooked;
+        }
         datum=0;
         if(spec->hasDatum&&!(ifstream(path+".datum")>>datum))throw runtime_error(path+" reference height missing");
         if(spec->regionalDEM){
             survey=make_shared<roaming::Source>(Body(id+3));
+            survey->continuous=continuous;
+            survey->surveyOnly=surveyOnly;
             survey->datum=datum;
             survey->origin=homeChart();
         }
-        if(spec->regionalDEM&&filesystem::exists(path+".far")){
+        if(!surveyOnly&&spec->regionalDEM&&filesystem::exists(path+".far")){
             auto farData=readFile(path+".far");
             if(farData.size()!=2048*2048*2)throw runtime_error("Bad regional heights");
             survey->regional.resize(2048*2048);
             memcpy(survey->regional.data(),farData.data(),farData.size());
             g.texture(25,2048,2048,farData.data(),farData.size());
         }
-        if(spec->material==6||!filesystem::exists(path+".height")){
+        if(surveyOnly||spec->material==6||!filesystem::exists(path+".height")){
             // A single neutral texel keeps the descriptor valid. Contact and
             // rendering both sample the rolling grid, including at the entry.
             short zero=0;unsigned char mask=128;
-            heights.clear();
+            vector<short>().swap(heights);
             g.texture(26,1,1,&zero,2);
             g.texture(27,1,1,&mask,1,false,1,true);
+        }else if(id==13){
+            // The authored field stays mapped for CPU contact. The material
+            // mask is needed only while uploading the immutable site texture.
+            vector<short>().swap(heights);
+            mappedHeight=make_unique<planet::MappedAsset>(path+".height");
+            if(mappedHeight->size()!=4096*4096*2)throw runtime_error("Invalid Titan height field");
+            g.texture(26,4096,4096,mappedHeight->data(),mappedHeight->size());
+            if(filesystem::exists(path+".ice")){
+                planet::MappedAsset mask(path+".ice");
+                if(mask.size()!=4096*4096)throw runtime_error("Invalid Titan surface mask");
+                g.texture(27,4096,4096,mask.data(),mask.size(),false,1,true);
+            }else{
+                unsigned char neutral=128;
+                g.texture(27,1,1,&neutral,1,false,1,true);
+            }
         }else{
         auto h=readFile(path+".height");
         auto m=filesystem::exists(path+".ice")?readFile(path+".ice"):decltype(h)(4096*4096, char(128));
@@ -384,7 +436,7 @@ struct OrbitAtlas {
     float nativeGround(float x,float z,bool bed=false) const {
         int i=int(floor(x)),j=int(floor(z));
         float u=x-i,v=z-j;
-        auto p=heights.data()+(2048+j)*4096+2048+i;
+        auto p=localField()+(2048+j)*4096+2048+i;
         // Follow the two triangles in the terrain index buffer.
         float h=u+v<=1?p[0]*(1-u-v)+p[1]*u+p[4096]*v:
             p[4097]*(u+v-1)+p[1]*(1-v)+p[4096]*(1-u);
@@ -509,13 +561,45 @@ struct OrbitAtlas {
         f.sun=pack(source,blocked?-1:0);
     }
     void select(GPU &g,int i){
-        if(id<0||id==0||id==1)upload(g,"Rings",25);
+        // Complete outstanding CPU jobs before dropping the old mapping.
+        pending={};
+        if(page){
+            float zero=0;
+            for(int slot:{0,1})g.texture(slot,1,1,&zero,sizeof zero,false,1,false,false,1,DXGI_FORMAT_R32_FLOAT);
+        }
+        page.reset();survey.reset();mappedHeight.reset();vector<short>().swap(heights);
+        surface=descending=venusSurvey=mercurySurvey=false;
+        // Orbit-only arrivals never call land(). Retire any previous site or
+        // inner-system night maps while keeping valid descriptors for the atlas.
+        if(!g.textures[26] || g.textures[26]->GetDesc().Width!=1){
+            short zero=0;unsigned char neutral=128;
+            g.texture(26,1,1,&zero,2);
+            g.texture(27,1,1,&neutral,1,false,1,true);
+        }
+        if(id<0||id==0||id==1||id==13)upload(g,"Rings",25);
         if(id!=i)site=0;
         id=(i+int(size(targets)))%int(size(targets));
         regionalStream={};
+        if(id==0){
+            char legacy[2]{};
+            mercurySurvey=filesystem::exists("data/orbit/MercuryMDIS.orb") &&
+                !(GetEnvironmentVariableA("SIM2027_LEGACY_MERCURY",legacy,2)==1 && legacy[0]=='1');
+            planet::d3d12::bindMercury(g,regionalStream,bodyRadius(Body::Mercury),mercurySurvey);
+            resident=0;
+        }
         if(id==1){
             venusSurvey=planet::d3d12::bindVenus(g,regionalStream);
-            if(venusSurvey)resident=0;
+            if(!venusSurvey){
+                short zero=0;
+                g.texture(23,1,1,&zero,2);
+            }
+            resident=0;
+        }
+        if(id>=2 && !family(id)){
+            // Standalone outer planets have no satellite array.
+            unsigned blank=0;
+            g.texture(23,1,1,&blank,4,true,1);
+            resident=0;
         }
         if(family(id)){
             if(family(id)==7)loadTracks();
@@ -525,7 +609,7 @@ struct OrbitAtlas {
             }
         }
         from=-1;pan=0;estimated=false;
-        upload(g,targets[id].name,24);
+        upload(g,mercurySurvey?"MercuryMDIS":targets[id].name,24);
         longitude=0;latitude=id==7?.39f:.12f;distance=id==7?4.f:2.55f;phase=family(id)?0:.65f;
         if(family(id)&&id!=family(id)){distance=3.65f;latitude=.08f;pan=.24;}
     }
@@ -583,13 +667,17 @@ struct OrbitAtlas {
     }
     Frame compose(Frame f,double hour,float t){
         fill_n(f.solar,15,XMFLOAT4{});
+        if(!surface && (family(id)||id==14||id==15))f.solar[14].w=t;
         if(surface){
             auto b=Body(id+3);
-            f.aerialOrigin={page?(heights.empty()?45.f:44.f):0.f,float(bodyRadius(b))};
-            if(page){f.cellFraction=survey&&!survey->regional.empty()?1:0;f.patch.x=page->ox;f.patch.y=page->oz;}
+            f.aerialOrigin={page?(localField()?44.f:45.f):0.f,float(bodyRadius(b))};
+            if(page){f.cellFraction=survey&&!survey->regional.empty()?(survey->continuous?2:1):0;f.patch.x=page->ox;f.patch.y=page->oz;}
             auto [lon,lat]=viewChart(f).ll(east,north);
-            float reference=f.backdropOnly?f.geo.z-f.geo.w:ground(east,north);
-            f.siteSphere={float(bodyRadius(b)),float(lat*rad),float(lon*rad),id==1||id==13?reference-datum:0};
+            // A moving editor may outrun the fine page. Use the camera's
+            // surveyed clearance instead of its clamped edge sample.
+            float reference=(f.backdropOnly || (mercurySurvey && f.patch.z==2))?
+                f.geo.z-f.geo.w:ground(east,north);
+            f.siteSphere={float(bodyRadius(b)),float(lat*rad),float(lon*rad),(mercurySurvey||id==1||id==13)?reference-datum:0};
         }
         if((id==0||id==1)&&surface)return innerSurface(f,hour,t);
         if(family(id)){

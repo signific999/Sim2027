@@ -362,7 +362,7 @@ struct Document
             }
         } clean{snapshot};
         doc->save(_variant_t(snapshot.c_str()));
-        auto e = pilot::Element::read(snapshot);
+        auto e = fleet::legacy::cargoDefinition(file,pilot::Element::read(snapshot));
         if (e.tag != "XMLObject")
             throw runtime_error("Expected an XMLObject vehicle");
         bool car = false;

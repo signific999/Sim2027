@@ -12,6 +12,7 @@ struct XRFailure : runtime_error { using runtime_error::runtime_error; };
 struct XR
 {
     XRControls controls;
+    XrQuaternionf lastHead{0,0,0,1};
     XrInstance instance{};
     XrSystemId system{};
     XrSession session{};
@@ -62,6 +63,7 @@ struct XR
     static Frame eyeFrame(Frame base, const XrView &v, XrPosef origin = {{0, 0, 0, 1}, {}})
     {
         Frame f = base;
+        f.stereoEye = true;
         f.frustum = {tan(v.fov.angleLeft), tan(v.fov.angleRight), tan(v.fov.angleDown), tan(v.fov.angleUp)};
         auto q = v.pose.orientation;
         auto rot = XMVectorSet(q.x, q.y, q.z, q.w);
@@ -254,6 +256,7 @@ struct XR
                         recenterPending = false;
                     }
                 }
+                lastHead=views[0].pose.orientation;
                 ms = 0;
                 for (int i = 0; i < 2; i++)
                 {

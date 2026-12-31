@@ -245,6 +245,9 @@ void remember()
 }
 // The optional preview overrides belong to the editor session only.
 bool previewFog=false,previewClouds=false;
+int mercuryLayer=0;
+constexpr const char* mercuryLayers[]={"Natural","Neutral material","MDIS reflectance","Elevation","Normals",
+    "Regional coverage","Prokofiev shadow","Local minus global relief"};
 int venusLayer=0;
 constexpr const char* venusLayers[]={"Natural","Global elevation","Stereo correction","Normals",
                                      "Coordinate grid","Local height difference","GTDR coverage","Terrain pages",
@@ -386,14 +389,14 @@ void go(int id, bool resume = false)
             if (places[j].body == p.body && places[j].id == b.id) id = j;
     // Venus has global terrain. Keep the orbital entry on the same camera
     // as the surface so cursor picking and rendering agree at every altitude.
-    const bool venusOrbit = p.body == Body::Venus && orbitEntry(places[id]);
+    const bool surveyOrbit = (p.body==Body::Venus || p.body==Body::Mercury) && orbitEntry(places[id]);
     if (!world || world->body != p.body || outerWorld(p.body))
     {
         world = make_unique<World>(p.body);
         site = make_unique<fleet::PlanetSite>();
         bool cached=resume&&!outerWorld(p.body);
         world->init(*gpu,cached?b.view.c.lon:places[id].lon,cached?b.view.c.lat:places[id].lat,
-                    venusOrbit || !orbitEntry(places[id]));
+                    surveyOrbit || !orbitEntry(places[id]));
     }
     double hour = world && p.body != v.c.planet && !b.id.empty() ? b.view.c.hour : v.c.hour;
     v = View{};
@@ -414,9 +417,9 @@ void go(int id, bool resume = false)
         v.fly = s.fly && !v.map;
     }
     // The old globe preview ignored pitch and saved zero even when looking down.
-    if (venusOrbit && (!resume || (v.c.pitch == 0 && v.c.alt > 40000)))
+    if (surveyOrbit && (!resume || (v.c.pitch == 0 && v.c.alt > 40000)))
         v.c.pitch = -90 * rad;
-    if(!resume && p.body==Body::Venus && !venusOrbit && world->native)
+    if(!resume && (p.body==Body::Venus || p.body==Body::Mercury) && !surveyOrbit && world->native)
         world->native->seekDay=true;
     v.c.clearance = .12;
     pending = -1;
@@ -492,9 +495,15 @@ void streamViewport(bool allowOverview=true)
             }
         }
     }
+    // The Mercury mesh fades to the resident wide page as the fine page
+    // falls behind. Do not stall an airborne pan waiting for contact detail.
+    double overviewHeight=c.planet==Body::Mercury && world->native && world->native->mercurySurvey?150.:1800.;
     bool overview=allowOverview && world->native && world->native->surface &&
-                  c.alt-world->ground(c.lon,c.lat)>1800;
-    world->stream(*gpu,c.lon,c.lat,c.alt,overview);
+                  c.alt-world->ground(c.lon,c.lat)>overviewHeight;
+    // The editor has its own orbital cutoff above. Within the local
+    // volume, an overview pan can lag by one wide page, but a teleport
+    // or an explicit settle must finish its page before drawing.
+    world->stream(*gpu,c.lon,c.lat,c.alt,overview,c.viewZoom,true);
 }
 Frame viewportFrame(float aspect)
 {
@@ -533,6 +542,7 @@ Frame viewportFrame(float aspect)
     if(!earth || !fog)gpu->weather.presetAir(0);
     gpu->weatherEpoch=v.c.hour;
     if(titan&&f.solar[17].w==43)f.solar[13].w=fog?0.f:-1.f;
+    if(v.c.planet==Body::Mercury && f.solar[10].w<0)f.solar[10].z=float(mercuryLayer);
     if(v.c.planet==Body::Venus){
         int layer=f.solar[10].w>0 ? venusLayer : 0;
         f.solar[10].x=cloud && !layer ? 0.f : 1.f;
@@ -576,6 +586,24 @@ void verifyCopernicusFlight()
     v = saved;
 }
 #include "scenario_editor.inl"
+// Both the Explorer and Entries menu consume the published catalogue.
+using WorldEntries = array<vector<int>,worldCount>;
+WorldEntries entriesByWorld()
+{
+    WorldEntries groups;
+    for(int i=0;i<int(places.size());++i)
+        groups.at(int(places[i].body)).push_back(i);
+    return groups;
+}
+string entryLabel(int index)
+{
+    const auto &p=places[index];
+    if(index>=int(size(defaultPlaces)))return string("My / ")+p.name;
+    string_view name=p.name;
+    string prefix=string(bodyNames[int(p.body)])+" - ";
+    if(name.starts_with(prefix))name.remove_prefix(prefix.size());
+    return string(name);
+}
 HMENU menus()
 {
     HMENU bar = CreateMenu();
@@ -650,6 +678,16 @@ HMENU menus()
     add(time, 10, "Back 30 days");
     add(time, 11, "Forward 30 days");
     HMENU entriesMenu = menu(bar, "&Entries");
+    const auto groups=entriesByWorld();
+    for(int body=0;body<worldCount;++body){
+        if(groups[body].empty())continue;
+        auto destinations=menu(entriesMenu,bodyNames[body]);
+        for(int index:groups[body]){
+            string label=entryLabel(index);
+            for(size_t i=0;(i=label.find('&',i))!=string::npos;i+=2)label.insert(i,"&");
+            add(destinations,100+index,label.c_str());
+        }
+    }
     auto peaks=menu(entriesMenu,"Venus - Maxwell peaks");
     for(auto id:maxwellPeakEntries){
         int index=placeIndex(id);
@@ -837,6 +875,7 @@ void action(HWND h, int id)
         return;
     }
     if(id==98){
+        if(v.c.planet==Body::Mercury)mercuryLayer=(mercuryLayer+1)%size(mercuryLayers);
         if(v.c.planet==Body::Venus)venusLayer=(venusLayer+1)%size(venusLayers);
         return;
     }
@@ -1000,9 +1039,12 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
             CheckMenuRadioItem(detailMenu,78,80,78+int(previewDetail),MF_BYCOMMAND);
         mark(81,previewFog);
         if(GetMenuState(HMENU(key),98,MF_BYCOMMAND)!=UINT(-1)){
-            string label=string("Venus terrain layer / ")+venusLayers[venusLayer]+"  (cycle)";
-            ModifyMenu(HMENU(key),98,MF_BYCOMMAND|MF_STRING|
-                (v.c.planet==Body::Venus && world && world->native && world->native->venusSurvey?MF_ENABLED:MF_GRAYED),
+            bool mercury=v.c.planet==Body::Mercury;
+            string label=(mercury?string("Mercury terrain layer / ")+mercuryLayers[mercuryLayer]:
+                                  string("Venus terrain layer / ")+venusLayers[venusLayer])+"  (cycle)";
+            bool enabled=world && world->native && (mercury?world->native->mercurySurvey:
+                v.c.planet==Body::Venus && world->native->venusSurvey);
+            ModifyMenu(HMENU(key),98,MF_BYCOMMAND|MF_STRING|(enabled?MF_ENABLED:MF_GRAYED),
                 98,label.c_str());
         }
         if(HMENU(key)==orbitMenu){
@@ -1315,10 +1357,11 @@ void verify()
     }
 }
 // Repeatable offscreen reproduction of the eastern Ovda editor view.
-void venusReview()
+void surfaceReview(bool mercury,bool grid=false)
 {
-    go(placeIndex("orbitvenus"));
+    go(placeIndex(grid?"caloris":mercury?"slc":"orbitvenus"));
     auto &camera=v.c;
+    if(!mercury){
     camera.lat=-15.2059172397097;camera.lon=102.799396084772;
     camera.yaw=94.4359900827126*rad;
     camera.pitch=-30.4123893063944*rad;
@@ -1326,14 +1369,16 @@ void venusReview()
     previewFog=previewClouds=false;
     v.map=false;
     streamViewport(false);
+    }
     constexpr UINT width=1280,height=768;
     auto target=gpu->make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,width,height,1,1,gpu->format,{1,0},
         D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
-    ofstream timings("build/venus-review-gpu.csv");
+    string prefix=grid?"build/caloris-grid-":mercury?"build/mercury-review-":"build/venus-review-";
+    ofstream timings(prefix+"gpu.csv");
     timings<<"view,frame,gpu_ms\n";
     auto capture=[&](const char* name){
         auto frame=viewportFrame(float(width)/height);
-        bool benchmark=string_view(name).starts_with("polar-");
+        bool benchmark=mercury || string_view(name).starts_with("polar-");
         for(int i=benchmark?-8:0;i<(benchmark?40:1);++i){
             gpu->beginObjects();
             double ms=gpu->render(target.Get(),frame);
@@ -1350,11 +1395,90 @@ void venusReview()
         gpu->finish();
         char* bytes;
         DX(buf->Map(0,nullptr,(void**)&bytes));
-        ofstream out(string("build/venus-review-")+name+".rgba",ios::binary);
+        ofstream out(prefix+name+".rgba",ios::binary);
         out.write(bytes,width*height*4);
         buf->Unmap(0,nullptr);
-        if(!out)throw runtime_error("Cannot save Venus review");
+        if(!out)throw runtime_error("Cannot save surface review");
     };
+    if(grid){
+        camera.lat=32.6104001282876;camera.lon=162.619324542517;
+        camera.alt=-1421.1024453019*.3048;
+        camera.yaw=-154.86994234753*rad;camera.pitch=-34.6478897565412*rad;
+        camera.hour=camera.startHour=7*24+12.6;
+        world->native->seekDay=false;
+        world->native->offsetDays=0;
+        v.map=false;
+        streamViewport(false);
+        for(int layer:{0,1,3,4}){
+            mercuryLayer=layer;
+            capture(mercuryLayers[layer]);
+        }
+        mercuryLayer=0;
+        camera.lat=31.0844978651808;camera.lon=163.293039184023;
+        camera.alt=1238.94969007218*.3048;
+        camera.yaw=-170.028219396989*rad;camera.pitch=-24.3346494441863*rad;
+        streamViewport(false);
+        capture("horizon");
+        auto pivot=v.pick(*world,0,0);
+        if(!pivot)throw runtime_error("Caloris orbit pivot unavailable");
+        ofstream motion(prefix+"motion.csv");
+        motion<<"frame,stream_ms,total_ms,gpu_ms,page_change,lon,lat\n";
+        using Clock=chrono::steady_clock;
+        auto ms=[](auto start){return chrono::duration<double,milli>(Clock::now()-start).count();};
+        for(int j=0;j<240;++j){
+            auto start=Clock::now();
+            if(j<160)v.orbitDrag(*world,*pivot,.007,0.);
+            else camera.lat-=.00055;
+            auto prior=world->native->page.get();
+            auto streamStart=Clock::now();
+            streamViewport();
+            double streaming=ms(streamStart);
+            gpu->beginObjects();
+            double cost=gpu->render(target.Get(),viewportFrame(float(width)/height));
+            motion<<j<<','<<streaming<<','<<ms(start)<<','<<cost<<','
+                  <<(prior!=world->native->page.get())<<','<<setprecision(12)<<camera.lon<<','<<camera.lat<<'\n';
+        }
+        return;
+    }
+    if(mercury){
+        ComPtr<IDXGIAdapter3> adapter;
+        DX(gpu->factory->EnumAdapterByLuid(gpu->dev->GetAdapterLuid(),IID_PPV_ARGS(&adapter)));
+        ofstream memory(prefix+"memory.csv");
+        memory<<"entry,local_bytes,atlas_bytes\n";
+        auto measure=[&](const char* id){
+            DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+            DX(adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info));
+            UINT64 bytes=0;
+            for(int i=23;i<=27;i++)if(gpu->textures[i]){
+                auto desc=gpu->textures[i]->GetDesc();
+                bytes+=gpu->dev->GetResourceAllocationInfo(0,1,&desc).SizeInBytes;
+            }
+            memory<<id<<','<<info.CurrentUsage<<','<<bytes<<endl;
+        };
+        measure("slc");
+        for(auto id:{"caloris","huygens","caloris","prokofiev","discoveryrupes","slc","caloris"}){
+            go(placeIndex(id));
+            streamViewport(false);
+            measure(id);
+            if(camera.planet!=Body::Mercury)continue;
+            world->native->seekDay=true;
+            double ground=world->ground(camera.lon,camera.lat);
+            for(int height:{2,185,3800,48000}){
+                camera.alt=ground+(height==2?2.1:height);
+                camera.pitch=(height==2?-6:height==185?-18:height==3800?-24:-61)*rad;
+                streamViewport();
+                capture((string(id)+"-"+to_string(height)).c_str());
+                if(height==3800 && world->native->mercurySurvey){
+                    for(int layer=1;layer<int(size(mercuryLayers));++layer){
+                        mercuryLayer=layer;
+                        capture((string(id)+"-layer"+to_string(layer)).c_str());
+                    }
+                    mercuryLayer=0;
+                }
+            }
+        }
+        return;
+    }
     capture("reported");
     venusLayer=3;capture("normals");
     venusLayer=8;capture("radar");
@@ -1391,7 +1515,7 @@ void venusReview()
         venusLayer=0;
     }
 }
-int run(HINSTANCE instance, bool test, bool check, bool profile, bool review, bool recordingTest)
+int run(HINSTANCE instance, bool test, bool check, bool profile, int review, bool recordingTest)
 {
     entries::publish(entries::readText());
     if (test)
@@ -1401,6 +1525,21 @@ int run(HINSTANCE instance, bool test, bool check, bool profile, bool review, bo
         entries::publish(entries::encode({sample}));
         if (places.at(placeIndex(sample.id)).lat != 10)
             throw runtime_error("Entry round trip");
+        auto groups=entriesByWorld();
+        auto bar=menus();
+        int count=0;
+        for(int body=0;body<worldCount;++body){
+            if(groups[body].empty())throw runtime_error("Missing world entries");
+            for(int index:groups[body]){
+                if(int(places[index].body)!=body || entryLabel(index).empty() ||
+                   GetMenuState(bar,100+index,MF_BYCOMMAND)==UINT(-1))
+                    throw runtime_error("World entry catalogue shortcut");
+                ++count;
+            }
+        }
+        DestroyMenu(bar);
+        if(count!=int(places.size()) || groups[sample.body].back()!=placeIndex(sample.id))
+            throw runtime_error("Incomplete world entry catalogue");
         entries::publish(text);
     }
     WNDCLASS wc = {};
@@ -1443,7 +1582,7 @@ int run(HINSTANCE instance, bool test, bool check, bool profile, bool review, bo
     gpu->density = {1, simulatorDensity, 1};
     applyBuildingPreview();
     gpu->pipeline();
-    if(review){venusReview();return 0;}
+    if(review){surfaceReview(review>=2,review==3);return 0;}
     if(recordingTest){
         auto path=filesystem::temp_directory_path()/("SimEditor-"+to_string(GetCurrentProcessId())+".simrec");
         struct Cleanup {
@@ -1731,7 +1870,11 @@ int run(HINSTANCE instance, bool test, bool check, bool profile, bool review, bo
                 previewClouds=savedClouds;
                 previewFog=savedFog;
                 for(auto id:{"caloris","prokofiev","discoveryrupes","huygens","titandunes","titanshore","europaice","enceladusjets","orbitjupiter","tycho"}){
-                    go(placeIndex(id));
+                    int index=placeIndex(id);
+                    ui::run(100+index);
+                    if(pending!=index)throw runtime_error("World entry command");
+                    go(pending);
+                    if(v.c.homeIndex!=index)throw runtime_error("World entry camera");
                     auto f=viewportFrame(1.6f);
                     gpu->beginObjects();
                     auto image=gpu->make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,640,400,1,1,gpu->format,{1,0},
@@ -1900,7 +2043,7 @@ int run(HINSTANCE instance, bool test, bool check, bool profile, bool review, bo
             live::draw(h);
         if (count++ % 8 == 0)
         {
-            auto name = string(v.fly ? "[FLY]  " : "") + scenario::title() + places[c.homeIndex].name + "   |   Sim2027 World Editor";
+            auto name = string(v.fly ? "[FLY]  " : "") + scenario::title() + places[c.homeIndex].name + (planet::earth::shared?"   |   Sim2027 World Editor [Shared Earth]":"   |   Sim2027 World Editor [Classic Earth]");
             static string lastTitle;
             if (lastTitle != name)
             {
@@ -1928,7 +2071,13 @@ try
         if (filesystem::is_directory(root / "data") && filesystem::is_directory(root / "build"))
         {
             filesystem::current_path(root);
-            bool review=string(args)=="--venus-review";
+            string options=args;
+            if(options.starts_with("--earth-renderer ")){
+                auto end=options.find(' ',17);
+                planet::earth::select(options.substr(17,end-17));
+                args+=end==string::npos?options.size():end+1;
+            }
+            int review=string(args)=="--caloris-grid"?3:string(args)=="--mercury-review"?2:string(args)=="--venus-review";
             bool recordingTest=string(args)=="--recording-test";
             return editor::run(instance, recordingTest || review || string(args) == "--smoke" || string(args) == "--truman-profile", string(args) == "--live-check", string(args) == "--truman-profile", review, recordingTest);
         }
@@ -1937,7 +2086,7 @@ try
 }
 catch (const exception &e)
 {
-    if (string(args)=="--recording-test" || string(args) == "--truman-profile" || string(args) == "--smoke" || string(args) == "--live-check" || string(args)=="--venus-review")
+    if (string(args)=="--recording-test" || string(args) == "--truman-profile" || string(args) == "--smoke" || string(args) == "--live-check" || string(args)=="--venus-review" || string(args)=="--mercury-review" || string(args)=="--caloris-grid")
         ofstream("build/world-editor-error.txt") << e.what();
     else
         MessageBox(nullptr, e.what(), "World Editor", MB_ICONERROR);

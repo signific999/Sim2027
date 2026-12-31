@@ -69,7 +69,7 @@ Use Solar system → Venus. New surface visits seek daylight. For a clear inspec
 | Venera 13 plains | venera13 | 7.5° S, 56.5° W | Lava flows |
 | Eastern Ovda survey | eastovda | 15.206° S, 102.799° E | Fold belts |
 
-In World Editor, enable **Layers → Entry locations + headings**. The three summit labels are gold, and the other Venus surface labels are pink. Click a label to travel there. The marker points to the ground under the saved camera. When you arrive and that ground point is below the frame, the label reads “Below camera”. Use the Summit, West and North buttons in Layers to reach peaks outside the view. The Explorer lists these locations in **Venus / Surface**.
+In World Editor, enable **Layers → Entry locations + headings**. The three summit labels are gold, and the other Venus surface labels are pink. Click a label to travel there. The marker points to the ground under the saved camera. When you arrive and that ground point is below the frame, the label reads “Below camera”. Use the Summit, West and North buttons in Layers to reach peaks outside the view. The Explorer lists these locations in **Venus / Entries**.
 
 In World Editor, choose **Entries → Venus - Maxwell peaks** for direct access from any world. The destinations remain available under **Solar system → Venus**. In the simulator launcher select **Venus → Maxwell peaks → Surface** and choose a peak. For direct startup use `Run-Sim2027.cmd --entry maxwellsummit`, substituting `maxwellwest` or `maxwellnorth` as desired.
 

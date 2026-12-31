@@ -1,3 +1,55 @@
+if(mode=="--mercury-transfer-test"){
+    auto target=gpu.make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,1280,768,1,1,gpu.format,{1,0},
+        D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+    flight.select(world,gpu,Body::Earth);
+    camera.enter(placeIndex("runway"),world,7);
+    camera.alt=9000000;
+    flight.preload(world,gpu);
+    double t=0;
+    weak_ptr<roaming::Source> previous;
+    weak_ptr<const void> regions;
+    uint64_t first=0;
+    for(Body dest:{Body::Mercury,Body::Titan,Body::Mercury,Body::Earth}){
+        flight.start(camera,world,dest,t,false);
+        if(!flight.active)throw runtime_error("Transfer start");
+        for(int j=1;j<=72;j++){
+            t+=.5;
+            auto before=world.body;
+            auto start=chrono::steady_clock::now();
+            flight.step(camera,world,gpu,t,.5,false);
+            if(before!=world.body)
+                cout<<"World switch ms "<<chrono::duration<double,milli>(chrono::steady_clock::now()-start).count()<<endl;
+            if(!isfinite(camera.alt))throw runtime_error("Transfer altitude");
+            if(j%18==0)gpu.render(target.Get(),camera.frame(world,1280.f/768,float(t)));
+        }
+        if(flight.active||world.body!=dest||camera.planet!=dest||!previous.expired()||!regions.expired())throw runtime_error("Transfer ownership");
+        for(auto &cached:flight.resident){
+            if(cached.world)throw runtime_error("Retained inner world");
+            for(auto &map:cached.maps)if(map)throw runtime_error("Retained inner texture");
+        }
+        uint64_t bytes=0;
+        for(int i=23;i<=27;i++)if(gpu.textures[i]){
+            auto d=gpu.textures[i]->GetDesc();
+            bytes+=gpu.dev->GetResourceAllocationInfo(0,1,&d).SizeInBytes;
+        }
+        if(planet::earth::shared){
+            for(int slot:{8,9,12,13,14,15,30,49,50,73,74}){
+                if(bool(gpu.textures[slot])!=(dest==Body::Earth))
+                    throw runtime_error("Incorrect Earth residency at transfer");
+            }
+        }
+        if(dest==Body::Mercury){
+            if(!world.native->mercurySurvey||!world.native->survey||!bytes||(first&&first!=bytes))
+                throw runtime_error("Mercury survey residency");
+            if(bytes>256ull*1024*1024)throw runtime_error("Mercury atlas exceeds 256 MiB");
+            regions=world.native->regionalStream.owner;
+            first=bytes;
+            previous=world.native->survey;
+        }
+        cout<<"Arrived at "<<bodyNames[int(dest)]<<" atlas bytes "<<bytes<<endl;
+    }
+    return 0;
+}
 if(mode=="--space-test"){
     auto target=gpu.make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,1440,900,1,1,gpu.format,{1,0},
         D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);

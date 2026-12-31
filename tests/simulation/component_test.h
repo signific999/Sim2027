@@ -167,8 +167,62 @@ inline void inspectVehicle(fs::path file, const Model &model)
         if (!g.units.empty())
             cout << g.name << " <- " << g.source << " (" << g.units << ")\n";
 }
+inline void testApproachInstruments(){
+    for(auto file:{"vehicles/F14B/F14Bv6.veh","vehicles/F15D/f15c_all.veh","vehicles/F16/f-16.veh"}){
+        if(!fs::exists(file))continue;
+        auto model=loadNative(file);
+        auto &rig=*model.native;
+        auto check=[&](bool ok,string where){if(!ok)throw runtime_error(string(file)+" approach "+where);};
+        check(rig.approach.has_value(),"receiver");
+        auto &rx=*rig.approach;
+        if(!fs::exists("airports/KSLC/Airport.xml"))continue;
+        check(rx.strip && rx.reverse && abs(rx.course-355)<.2,"runway");
+        Vehicle v(model.spec);
+        Camera origin{};
+        Environment env{};
+        auto pose=[&](double right,double above){
+            auto &strip=*rx.strip;
+            double threshold=strip.length()-strip.ends.z;
+            tie(origin.lon,origin.lat)=strip.point(-right,threshold+10000);
+            env.altitude=origin.alt=strip.profile(0,threshold)+15+10000*tan(3*rad)+above;
+            rig.evaluate({},v,origin,env,0);
+        };
+        pose(0,0);
+        check(abs(rx.glide)<1e-5 && abs(rx.deviation)<1e-5 && abs(rx.distance-5.407)<.01,"on course");
+        pose(300,100);
+        int bound=0;
+        for(auto &g:rig.groups)if(g.source.starts_with("Approach")||g.source=="OxygenLitres"){
+            ++bound;
+            check(!g.links.empty(),g.name+" links");
+            for(auto &link:g.links){
+                auto &section=rig.sections.at(link.section);
+                check(!section.nodes.empty() && section.active,g.name+" mesh");
+                double value=section.input;
+                if(g.source=="ApproachDeviation")check(value< -1.6 && value> -1.8,"CDI");
+                if(g.source=="ApproachGlide")check(value< -.5 && value> -.6,"glide");
+                if(g.source=="ApproachCourse")check(value==355,"course");
+                if(g.source=="ApproachRange")check(value>5 && value<6,"range");
+                if(g.source=="ApproachFrequency")check(value==108.75 || value==133.5,"frequency");
+                if(g.source=="ApproachBearing")check(value>353 && value<354,"bearing");
+                if(g.source=="OxygenLitres")check(value==10,"oxygen");
+            }
+        }
+        check(bound==4,"bound groups");
+        rig.time=3600;
+        pose(-300,-100);
+        check(rx.deviation>0 && rx.glide>0,"reciprocal deflection");
+        for(auto &s:rig.sections)if(s.name=="LiquidOxygen")check(s.input==9.5,"oxygen depletion");
+        origin.planet=Body::Moon;
+        rig.evaluate({},v,origin,env,0);
+        check(rx.distance==0 && rx.glide==0 && rx.deviation==0,"signal loss");
+        for(auto &s:rig.sections)if(s.name=="HSIRangeOff")
+            check(!rig.nodes.at(s.nodes.at(0)).hidden,"range flag");
+        cout<<file<<" approach instruments passed"<<endl;
+    }
+}
 inline int testComponents()
 {
+    testApproachInstruments();
     auto check = [](bool ok, string msg) {
         if (!ok)
             throw runtime_error("Components: " + msg);

@@ -110,6 +110,33 @@ int verifyTransforms(World &world)
 
 inline int verifySessions()
 {
+    {
+        using Panel=launcher::Panel;
+        auto dir=filesystem::path("build/graphics-check")/to_string(chrono::steady_clock::now().time_since_epoch().count());
+        if(!filesystem::create_directories(dir))throw runtime_error("Graphics test folder");
+        auto seed=dir/"initial-graphics.txt";
+        ofstream(seed)<<"2\nEARTH1 3 1\n";
+        for(bool vr:{false,true}){
+            Launch c;
+            Panel::initialGraphics(c,vr,dir,seed);
+            auto expected=Panel::profilesGfx[vr?1:2];
+            expected[17]=3;
+            if(Panel::graphicsValues(c)!=expected)throw runtime_error("Installer graphics selection");
+        }
+        Launch saved;
+        Panel::applyGraphics(saved,Panel::profilesGfx[0]);
+        saved.saveDensity(dir);
+        Launch restored;
+        Panel::initialGraphics(restored,true,dir,seed);
+        if(Panel::graphicsValues(restored)!=Panel::profilesGfx[0])throw runtime_error("Personal graphics override");
+        ofstream(seed)<<"1\n";
+        if(Panel::recommended(true,seed)!=Panel::profilesGfx[1])throw runtime_error("Legacy graphics seed");
+        ofstream(seed)<<"2\nEARTH1 9 -1\n";
+        if(Panel::recommended(true,seed)!=Panel::profilesGfx[2])throw runtime_error("Malformed graphics extension");
+        filesystem::remove(dir/"scenery.txt");
+        filesystem::remove(seed);
+        filesystem::remove(dir);
+    }
     Launch launch;
     const int winter[] = {19, 19, 11, 3, 19, 19, 19, 12, 12, 12, 12, 12, 12, 19, 19, 20};
     const int summer[] = {18, 18, 10, 3, 18, 18, 18, 12, 12, 12, 12, 12, 12, 18, 18, 19};

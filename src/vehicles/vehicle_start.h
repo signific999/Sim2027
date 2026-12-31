@@ -1,5 +1,5 @@
 #pragma once
-#include "src/core/xml_element.h"
+#include "loading/vehicle_definition.h"
 namespace fleet
 {
 struct StartInfo
@@ -15,18 +15,9 @@ struct StartInfo
         return it == environments.end() || it->second.empty() ? ground : it->second == "Ground";
     }
 };
-inline StartInfo startInfo(const string &id)
+inline StartInfo startInfo(const pilot::Element &root,const string &id)
 {
     StartInfo info;
-    fs::path path = fs::path("vehicles") / id;
-    if (!fs::is_regular_file(path))
-    {
-        auto files = definitions(path);
-        if (files.empty())
-            return info;
-        path = files.front();
-    }
-    auto root = pilot::Element::read(path);
     info.displayName = root.attr("Name", id);
     info.category = root.attr("Category", "Other");
     for (auto &mesh : root.child("MeshList").children)
@@ -50,5 +41,17 @@ inline StartInfo startInfo(const string &id)
         info.environments[name] = env;
     }
     return info;
+}
+inline StartInfo startInfo(const string &id)
+{
+    fs::path path = fs::path("vehicles") / id;
+    if (!fs::is_regular_file(path))
+    {
+        auto files = definitions(path);
+        if (files.empty())
+            return {};
+        path = files.front();
+    }
+    return startInfo(resolvedVehicle(path),id);
 }
 } // namespace fleet

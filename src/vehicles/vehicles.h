@@ -56,6 +56,10 @@ struct VehicleOptions
 {
     string sound="Standard";
     bool mast=false, legacySound=false, legacyRover=false;
+    // Original expedition geometry remains the default for definitions without a mount.
+    V mastForward{-1.28,0,2.92}, mastAft{-2.12,0,2.92};
+    V surveyCenter{2.251,0,1.315}, surveyUp{sin(.23),0,cos(.23)};
+    double surveyWidth=.568;
     bool dynamicAir=false, twinShaft=false;
     int mainSoundBlades=0;
     double referenceGravity=0, suspensionScale=1, titanPower=1, titanSlip=-1;

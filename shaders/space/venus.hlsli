@@ -19,15 +19,17 @@ float3 venusHaze(float3 ray,float h){
 // Beer attenuation along a short slant path. The mean density factor
 // integrates an exponential between the observer and the endpoint.
 float venusTransmission(float d,float dy){
- float q=clamp(-dy/13700,-6,6);
- float mean=abs(q)<.01?1+.5*q:(exp(q)-1)/q;
- return exp(-d*mean*lighting[222].y/345000);
+ // Use the simulation density at the eye. airLocalColumn integrates
+ // density relative to the denser endpoint, including descending rays.
+ float drop=clamp(-dy,0,82200);
+ float column=airLocalColumn(d,drop,max(dy,0),13700.);
+ return airTransmission(column*exp(drop/13700.)*lighting[222].y/345000);
 }
 float3 venusObjectAir(float3 color,float3 p){
  if(!venusAir()&&!venusClouds())return color;
  float d=max(.001,length(p)),h=venusAltitude();
  float deck=smoothstep(46000,49000,h)*(1-smoothstep(66000,71000,h));
- float transmission=(venusAir()?venusTransmission(d,p.y):1)*(venusClouds()?exp(-deck*d*.002):1);
+ float transmission=(venusAir()?venusTransmission(d,p.y):1)*(venusClouds()?airTransmission(deck*d*.002):1);
  return lerp(venusHaze(p/d,h),color,transmission);
 }
 float2 venusUV(float3 n,float2 latLon){
@@ -61,7 +63,7 @@ float3 venusBasalt(float4 m,float height,float slope,float weather){
 }
 float3 venusRegion(float2 uv,float d,inout float radar){
  if(d>=95000)return 0;
- float3 sampleData=regionalMaterial(uv);
+ float3 sampleData=regionalMaterial(uv,2048);
  float weight=sampleData.y*(1-smoothstep(26000,95000,d));
  radar=lerp(radar,sampleData.x,weight*(venusMode()==vRadar?1:.65));
  return float3(weight,sampleData.z,sampleData.x);
@@ -337,10 +339,15 @@ float3 venusSky(float3 ray,float3 lightDir,float2 latLon,float h,float clearance
     // including rays that pass just above the solid planet's horizon.
     if(h<72000)color=venusHaze(ray,46000);
  }
- float3 tangentN=float3(0,r,0)+max(0,-b)*ray;
+ float3 tangentN=airClosest(float3(0,r,0),ray);
  float tangent=length(tangentN)-venusR;
  float mu=dot(tangentN,lightDir)/max(1,length(tangentN));
- float rim=exp(-max(0,tangent-70000)/6600)*smoothstep(-.19,.24,mu)*smoothstep(56000,68000,tangent);
+ // Rays looking out of the cloud tops see just the remaining slant
+ // column. A tangent near the observer covers only half a full chord.
+ float tangentHalf=airHalfColumn(venusR+70000,0,6600);
+ float fraction=b>0 ? .5*airHalfColumn(r,ray.y,6600)/tangentHalf
+                    : .5+.5*smoothstep(0,2*tangentHalf,-b);
+ float rim=airFalloff(tangent-70000,6600)*smoothstep(-.19,.24,mu)*smoothstep(56000,68000,tangent)*fraction;
  float zenith=smoothstep(0,.54,ray.y);
  float3 limb=lerp(float3(.82,.64,.38),float3(.092,.104,.118),zenith)*rim;
  if(outer<=0 || farT<=nearT)return color+limb;
@@ -384,7 +391,7 @@ float3 venusSky(float3 ray,float3 lightDir,float2 latLon,float h,float clearance
     float w=z+2800*(warp-.5)+1400*(noise-.5);
     float layer=smoothstep(46000,49500,w)*(1-smoothstep(65000,71200,w));
     float extinction=layer*(.00052+.0034*noise)*(.55+.55*upper+.42*(1-smoothstep(50500,55000,w)));
-    float opacity=1-exp(-ds*extinction);
+    float opacity=airOpacity(ds*extinction);
     float3 source=lerp(float3(.63,.445,.23),top,.19+.81*upper);
     source*=day*(.39+.51*warp+.58*noise+.11*ray.y+.16*pow(saturate(dot(ray,lightDir)),6));
     scatter+=trans*opacity*source;

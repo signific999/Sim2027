@@ -180,6 +180,8 @@ float4 globe(float3 ray,int id,float pixel,float3 skyColor){
  return float4(c+skyColor,coverage*min(1.,3.14/(aa*aa)));
 }
 
+#include "giants.hlsli"
+
 // Atlas camera coordinates in equatorial radii. Transform the ray to the
 // unit sphere for the intersection, inverse transpose for the normal.
 float3 atlasSky(float3 ray){
@@ -202,6 +204,16 @@ float3 atlasSky(float3 ray){
  float mu=dot(n,lightDir),edge=pow(1-saturate(dot(n,-ray)),3);
  float3 color=hit?albedo*(.009+1.35*pow(saturate(mu),.72))+
     info.y*edge*smoothstep(-.1,.35,mu)*float3(.105,.145,.2):0;
+ float pixel=max(length(ddx(ray)),length(ddy(ray)));
+ if(view.w==14 || view.w==15){
+   int planet=int(view.w);
+   float width=max(.000001,pixel*max(0.,-b/a));
+   float3 miss=o-d*(b/a);
+   float m=length(miss);
+   float cover=b<0?saturate(.5+(1-m)/width):0;
+   if(cover>0)color=cover*giantClouds(planet,albedo,uv,mu,-dot(ray,n),1,max(1e-7,pixel*t),n,pole,ray,lightDir,view.z);
+   if(b<0)color+=giantHalo(planet,miss,m,pole,k,lightDir,width)*(1-cover);
+ }
  if(view.w==7){
    float l=dot(pole,lightDir),v=dot(pole,ray);
    float shadow=-dot(pole,p)/(abs(l)<1e-5?1e-5:l);
@@ -236,6 +248,8 @@ float3 systemSky(float3 ray){
  float3 pole=axis.xyz;
  float pixel=max(length(ddx(ray)),length(ddy(ray)));
  float nearest=1e8,coverage=0;
+ float3 haze=0;
+ float hazeDepth=1e8;
  int hit=-1;
  float3 n=0,local=0;
  [loop]for(int i=0;i<int(meta.x);++i){
@@ -249,6 +263,10 @@ float3 systemSky(float3 ray){
    float3 miss=dir*z-center;
    float m=length(miss);
    float alpha=saturate(.5+(body.w-m)/max(1e-9,pixel*z));
+   if(i==0 && z>0 && alpha<1){
+     hazeDepth=z*inv;
+     haze=giantHalo(int(meta.z),miss,m,pole,k,sun.xyz,pixel*z);
+   }
    if(z<=0||alpha<=0)continue;
    float depth=sqrt(max(0,(body.w-m)*(body.w+m)));
    float t=(z-depth)*inv;
@@ -311,16 +329,21 @@ float3 systemSky(float3 ray){
      bounce=.48*phase*saturate(dot(n,normalize(parent)))/r2;
    }
    color=tex*meridian.w*(.012+bounce+1.35*visibility*pow(saturate(mu),.72));
-   if(hit==0)color+=visibility*pow(1-saturate(-dot(n,ray)),3)*smoothstep(-.1,.35,mu)*float3(.105,.145,.2);
+   if(hit==0)color=giantClouds(int(meta.z),tex*meridian.w,uv,mu,-dot(ray,n),visibility,pixel*nearest,n,pole,ray,sun.xyz,length(center0));
    if(hit==6 && meta.w<0){
      color=pow(max(tex,.0001),.57)*(.75+.45*saturate(mu));
    }else if(hit==6){
-     // The near-infrared ISS mosaic is faintly visible beneath photochemical haze.
-     float limb=pow(1-saturate(-dot(ray,n)),2);
-     float3 ochre=float3(.94,.49,.115)*(.74+.39*tex.r);
-     color=lerp(ochre,float3(.62,.69,.78),limb*.8)*(.022+visibility*1.22*pow(saturate(mu*.88+.12),.58));
+     color*=.04;
    }
    color*=coverage;
+ }
+ if(hit==0 || hazeDepth<nearest)color+=haze*(hit==0?1-coverage:1);
+ // Preserve the dedicated infrared inspection mode. Rays just outside
+ // the solid disc still intersect haze, including across the dark limb.
+ if(meta.z==7 && meta.w>=0 && !(lighting[228].w==44 && meta.y==6)){
+   float metres=titanRadius/lighting[217].w;
+   float3 eye=-lighting[217].xyz*metres;
+   color=titanColumn(eye,ray,color,hit==6?1e20:nearest*metres,1.);
  }
  if(meta.z==7){
    float v=dot(pole,ray);
@@ -328,7 +351,7 @@ float3 systemSky(float3 ray){
    float3 q=t*ray-center0;
    float u=(length(q)-1.11)/1.21;
    float lod=log2(max(.01,8192*fwidth(u)));
-   if(t>0 && t<nearest && u>0 && u<1){
+   if(abs(dot(center0,pole))>1e-5 && t>0 && t<nearest && u>0 && u<1){
      float4 ring=distantMars.SampleLevel(linearS,float2(u,.5),lod);
      float3 closest=q-min(0,dot(q,sun.xyz))*sun.xyz;
      float shade=smoothstep(.98,1.01,length(closest+pole*dot(closest,pole)*(1/axis.w-1)));

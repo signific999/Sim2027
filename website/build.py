@@ -3,7 +3,7 @@ from pathlib import Path
 from html import escape
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
-release=repo+'-Content/releases/tag/rc6-001'
+release=repo+'-Content/releases/tag/rc7-001'
 # Slug, category, title, type, description, second paragraph, field exercise, screenshots
 fleet=[
 ('f14b','Air','F-14B Tomcat','Variable-sweep fighter',
@@ -71,12 +71,18 @@ fleet=[
 'Look through the forward windows past the instruments to the deck. The night view makes the contrast between illuminated controls and the dark sea particularly clear.',
 'Choose MauiCarrier with Hawaii, Truman and the F-14B installed. Compare the heading readout with the line of the deck and the horizon outside.',
 'helm:Helm station|rain:Forward windows|night-watch:Night watch|island:Bridge exterior'),
+('scout','Space','Kestrel Scout 6×6','Expedition rover',
+'Scout rides inside a detachable pod under Raceta. The lift lowers the rover to the ground and a ramp opens to port. You can watch it roll clear before boarding.',
+'Select Raceta + Scout rover and cargo pods under Fictional. Start Run-Scout-Earth.cmd in scripts/launch. Add Surfaces for Run-Scout-Titan.cmd and its view across the dunes.',
+'Open CARGO with Ctrl+Shift+9. Choose DEPLOY and wait for the ramp to extend. Select ROLL OUT, then approach the stopped rover and use Enter or exit to board.',
+'scout-rollout:Leaving the lift|scout-deck:Inside the pod|scout-driver:Driving position|scout-parked:Detached pods'),
 ('raceta','Space','Raceta','Hover and orbital spacecraft',
-'Raceta can lift vertically, translate sideways and transition to forward flight. Try the same short hop on Earth, the Moon and Mars.',
+'Raceta can lift vertically, translate sideways and transition to forward flight. The Scout Expedition configuration carries a six-wheel rover in a detachable pod.',
 'Assisted flight levels the craft when the stick returns to center. Stop and hover first commands braking above 40 m/s. The automatic approach slows the vehicle before beginning its descent.',
-'Start with a gentle vertical climb. Let the vertical speed settle, then translate sideways without changing heading. Use shorter thrust pulses in lower gravity.',
-'raceta:Hover departure|raceta-seat:Flight deck|raceta-ground:Aft view')]
+'Start Run-Cargo-Exchange.cmd. Open CARGO with Ctrl+Shift+9, release the freight pod and confirm within five seconds. Wait for POD RELEASED before lifting clear. Target the Scout pod for pickup.',
+'raceta:Hover departure|raceta-seat:Flight deck|raceta-ground:Aft view|scout-freight:Freight exchange|scout-parked:Scout and freight pods')]
 gallery=[
+('scout-rollout','Space','Scout rolls out','The lift lowers Scout beneath Raceta. The six-wheel rover rolls down the ramp to port.'),
 ('lightning','Flight','Silver over Salt Lake','Sunlight runs along the polished wing and engine nacelles as the P-38 Lightning banks over the valley.'),
 ('oahu-sunbreak','Atmosphere','A break over O\u02bbahu','The sun peeks through a gap in the clouds, lighting their edges above the island.'),
 ('lake-ember','Atmosphere','An orange horizon','A narrow band of orange separates the clouds from their reflection on Great Salt Lake.'),
@@ -113,6 +119,7 @@ gallery=[
 ('catapult','Flight','Sunset on Catapult 1','An F-14B Tomcat holds at full afterburner aboard USS Harry S. Truman as the last sunlight catches the swells off Oahu.'),
 ('sweep','Flight','Wings swept back','The Tomcat’s planform stands out against city blocks.'),
 ('hangar','Water','Below the flight deck','Daylight enters the hangar through the openings along the hull.'),
+('scout-freight','Space','Changing cargo','Raceta lifts clear of its freight pod during the cargo exchange exercise in Utah.'),
 ('venus-ovda','Space','Beneath the clouds of Venus','Amber haze softens the ridges of Ovda Regio. The Venus surveys package combines radar imagery with reconstructed relief.'),
 ('titan','Space','Amber horizon','The haze over Titan softens the outlines of the distant hills.'),
 ('oahu-horizon','Atmosphere','Pacific afterglow','A last sliver of sunlight shines through the clouds beyond the dark coastline of O\u02bbahu.'),
@@ -133,7 +140,7 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/rc6-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
+<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/rc7-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
 <main>{content}</main>
 <footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose vehicles, scenery and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>
@@ -165,7 +172,8 @@ page('index.html','Overview',f"""
 <section id="fleet"><small>Vehicle guide</small><h2>Choose your vehicle</h2>
 <p>Explore the detailed simulator models and variants. Each guide includes simulator features, several camera views and a short exercise.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
-<section id="content"><small>Content and tools</small><h2>What comes with RC6?</h2>
+<section id="content"><small>Content and tools</small><h2>What comes with RC7?</h2>
+<p>Take <a href="scout.html">Scout</a> to the dunes of Titan aboard <a href="raceta.html">Raceta</a>. Select Raceta + Scout rover and cargo pods together with Surfaces. For Mercury, choose Mercury surveys to add regional terrain and orbital imagery.</p>
 <p>Fly the <a href="p38.html">P-38 Lightning</a> or select Venus surveys for regional radar and stereo terrain. Setup adds Surfaces and Orbital Atlas automatically. Select Kestrel too for a drive at Venera 13.</p>\n<p>Select Scenery / Moon and Copernicus (4.47 GiB download, 7.94 GiB installed). Select Kestrel and Armored Car + EV with Moon for Copernicus. Select Explorer with Moon for LunarOrbit.</p>
 <p>Select Scenery / Mars and Jezero (3.78 GiB download, 7.94 GiB installed). Select Kestrel with Mars to explore Meridian House in Jezero. Moon and Orbital Atlas are independent options.</p>
 <p>Select Solar System / Surfaces to include the Orbital Atlas and 826 MiB of additional terrain. Explore Mercury, Venus, Io, Europa, Enceladus, Ganymede, Callisto, Mimas, Tethys, Dione and Rhea. On Titan, visit the Huygens channel, equatorial dunes and northern shore. Select Armored Car + EV with Surfaces to install the three Titan rover launch scripts.</p>

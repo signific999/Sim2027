@@ -95,7 +95,7 @@ struct StreamPolicy {
 // Reuse strips only on the same tangent plane and lattice. Callers with
 // authored overrides must include those overrides in the fill callback.
 template<class Fill>
-void fillGrid(int side,int spacing,const Chart& chart,const Chart* prior,
+void fillGridIndexed(int side,int spacing,const Chart& chart,const Chart* prior,
               std::span<const float> old,std::span<float> out,Fill fill) {
     if(side<2 || spacing<1 || out.size()!=size_t(side)*side)
         throw std::invalid_argument("Invalid terrain page");
@@ -118,11 +118,18 @@ void fillGrid(int side,int spacing,const Chart& chart,const Chart* prior,
         auto strip=[&](int begin,int end){
             for(int x=begin;x<end;++x){
                 auto [lon,lat]=chart.ll((x-side/2)*spacing,(y-side/2)*spacing);
-                dest[x]=fill(lon,lat);
+                dest[x]=fill(lon,lat,(x-side/2)*spacing,(y-side/2)*spacing);
             }
         };
         strip(0,from);strip(to,side);
     }
+}
+
+template<class Fill>
+void fillGrid(int side,int spacing,const Chart& chart,const Chart* prior,
+              std::span<const float> old,std::span<float> out,Fill fill) {
+    fillGridIndexed(side,spacing,chart,prior,old,out,
+        [&](double lon,double lat,int,int){return fill(lon,lat);});
 }
 
 template<class Vertex>

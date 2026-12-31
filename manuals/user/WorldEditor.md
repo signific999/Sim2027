@@ -1,6 +1,12 @@
 # Sim2027 World Editor
 
-Run `Run-WorldEditor.cmd`. Choose an entry from a planet menu, then click **New scenario** (Ctrl+N). Select a vehicle in the Library and click the ground, water or a carrier deck. Set its starting conditions and click **Add vehicle**. Press Tab for an overhead view.
+Run `Run-WorldEditor.cmd`. Choose a destination from **Entries** under its planet or moon, then click **New scenario** (Ctrl+N). Select a vehicle in the Library and click the ground, water or a carrier deck. Set its starting conditions and click **Add vehicle**. Press Tab for an overhead view.
+
+Shared is the default Earth renderer. The window title shows the active
+renderer. For one Classic comparison session run
+`.\Run-WorldEditor.cmd --earth-renderer classic`. Launch normally to return
+to Shared. The simulator has its own **Earth renderer** selector in
+**Graphics & Scenery**.
 
 ## Recorded sessions
 
@@ -107,6 +113,19 @@ Left-drag away from handles to pan. Middle-drag to orbit the terrain under the c
 **Inspector > Scenario** lists the installed XML files and opens a copy in the active viewport. Select a vehicle ID for its Inspector or **Attributes** for its XML fields. Select a child row to inspect its attributes, then use **Parent** to go back. Enter commits a field using the simulator loader. Ctrl+Z undoes it. This includes nested elements such as deck starts, grouped scenery, vehicle damage and water rules. Fields on this page use the XML units. Keep IDs and references consistent. Use Inspect for the normal vehicle, box and light handles. Grouped scenery uses the Scenario page. Free deck starts have handles. A named station has a fixed marker.
 
 Save the copy under a new name. XML formatting and comments are not preserved. Entries are stored separately in `WorldEntries.txt`.
+
+## Finding planetary destinations
+
+Choose a planet or moon under **Explorer → Worlds**. The selected world's
+entries appear above the world list. Click its heading to collapse or expand
+the destinations. For example, **Mercury / Entries** contains Caloris Basin,
+Prokofiev shadow floor, Discovery Rupes and the orbital view. The same
+destinations are available under **Entries → Mercury**.
+
+Search by world name, entry name or ID to find destinations across worlds.
+Saved views appear with **My /** alongside built-in locations. Worlds with
+only an orbital destination show that view. The existing regional shortcuts
+for Earth, the Moon and Mars remain available below the world groups.
 
 The deferred performance work is in manuals/developer/WorldEditor-Performance-Plan.md.
 

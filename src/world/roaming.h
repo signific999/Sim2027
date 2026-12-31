@@ -1,5 +1,6 @@
 #pragma once
 #include <optional>
+#include "src/planetary/mapped_asset.h"
 #include "src/world/venus_survey.h"
 // Rolling tangent pages. All samples use body-fixed coordinates. Mapping the
 // source read-only lets Windows page in only the strips that a route touches.
@@ -17,44 +18,36 @@ struct Source {
  Body body;
  Chart origin{};
  float datum=0;
+    bool continuous=false,surveyOnly=false;
     vector<short> regional;
     // Same texel centres, signed decode and feather as iceHeight in world.hlsl.
     float regionalHeight(float x,float z,float fallback)const{
+        if(continuous)return planet::regionalHeight(regional,2048,32,datum,8192.f/32767,x,z,fallback,-1,31500,1,7000);
         return planet::regionalHeight(regional,2048,32,datum,8192.f/32767,x,z,fallback,1900,31500,1700,7000);
     }
 
- const unsigned char* file=nullptr;
+ std::optional<planet::MappedAsset> globalAsset;
  std::optional<planet::GlobalGrid> grid;
  unique_ptr<VenusSurvey> magellan;
  int width=0,offset=0;
+ vector<geography::Basin> basins;
  Source(const Source&)=delete;
  explicit Source(Body b):body(b){
+    for(auto &p:geography::landmarks())if(p.body==b && p.impact.radius>0)basins.emplace_back(p);
     bool titan=b==Body::Titan;
     if(!titan&&b!=Body::Venus&&b!=Body::Mercury)return;
     bool venus=b==Body::Venus;
     if(venus)magellan=make_unique<VenusSurvey>();
     width=venus?8192:23040; offset=venus?0:92981;
     if(titan){width=4096;offset=0;}
-    auto f=CreateFileA(titan?"data/orbit/Titan.global":venus?"data/orbit/Venus.global":"data/orbit/MercuryDEM.tif",
-        GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
-    if(f==INVALID_HANDLE_VALUE)throw runtime_error("Global elevation file unavailable");
-    LARGE_INTEGER size{};
-    GetFileSizeEx(f,&size);
-    auto mapping=CreateFileMappingW(f,nullptr,PAGE_READONLY,0,0,nullptr);
-    CloseHandle(f);
-    if(mapping){
-        file=(const unsigned char*)MapViewOfFile(mapping,FILE_MAP_READ,0,0,0);
-        CloseHandle(mapping);
-    }
-    if(!file||size.QuadPart!=offset+1LL*width*width||(!titan&&!venus&&(file[0]!='I'||file[1]!='I'))){
-        if(file)UnmapViewOfFile(file);
+    globalAsset.emplace(titan?"data/orbit/Titan.global":venus?"data/orbit/Venus.global":"data/orbit/MercuryDEM.tif");
+    auto file=reinterpret_cast<const unsigned char*>(globalAsset->data());
+    if(globalAsset->size()!=size_t(offset)+size_t(width)*width||(!titan&&!venus&&(file[0]!='I'||file[1]!='I')))
         throw runtime_error("Invalid global elevation raster");
-    }
     grid.emplace(std::span<const unsigned char>(file+offset,size_t(width)*width),width,
         b==Body::Mercury?0.:-180.,1.,venus?-800.:titan?360.:0.,
         magellan?magellan->material.data():std::span<const unsigned char>{});
  }
- ~Source(){if(file)UnmapViewOfFile(file);}
  planet::Sample measurements(double lon,double lat) const{
     auto sample=grid?grid->sample(lon,lat):planet::Sample{};
     if(magellan)magellan->tiles.apply(lon,lat,sample);
@@ -90,6 +83,7 @@ struct Source {
     double x=r*cos(a)*cos(b),y=r*cos(a)*sin(b),z=r*sin(a);
     auto n=[&](double scale){return noise(x/scale,y/scale,z/scale,713u*unsigned(body)+unsigned(scale));};
     double radar=126,h=survey(lon,lat,&radar);
+    if(surveyOnly)return h;
     if(magellan){
         // In the survey path, radar controls shading only. Keep physical
         // height independent of view distance, material packs and detail level.
@@ -143,7 +137,8 @@ struct Source {
         }
         return h+(fine?3.1*n(64)+.65*n(20):0);
     }
-    if(!file){
+    if(!grid){
+        for(auto &basin:basins)h+=basin.height(x,y,z,r);
         // Body-fixed bands cut paired ridges on Europa and wider faults on Enceladus.
         if(body==Body::Europa){
             double seam=abs(.74*n(2400)+.22*n(720)+.04*n(245));
@@ -189,24 +184,30 @@ struct Page {
     Chart start=synthetic?Chart{spec->longitude,spec->latitude,c.r}:c;
     auto [sx,sz]=start.xy(lon0,lat0);
     float pad=synthetic?float(src.height(start.lon,start.lat,true)):0;
-    // Layered bodies apply authored overrides after filling the base. Never
-    // copy an already blended strip back as an unmodified survey.
-    if(src.body!=Body::Venus || synthetic || !src.regional.empty())previous=nullptr;
-    auto build=[&](int side,int spacing,vector<float>& dst,const vector<float>* old){
-        planet::fillGrid(side,spacing,c,previous?&previous->chart:nullptr,
-            old?std::span<const float>(*old):std::span<const float>{},dst,
-            [&](double lon,double lat){return float(src.height(lon,lat,spacing==8)-datum);});
-    };
-    build(N,8,nearGrid,previous?&previous->nearGrid:nullptr);
-    build(2*N,64,farGrid,previous?&previous->farGrid:nullptr);
-    if(synthetic || !src.regional.empty()){
+    // Reuse final samples only when both the tangent lattice and any
+    // regional overlay agree. Apply overlays once, on newly exposed strips.
+    // Titan's authored height field and methane plane are composited at
+    // contact/render time. Both rolling grids contain body-fixed data only.
+    if(src.body!=Body::Mercury && src.body!=Body::Titan &&
+       (src.body!=Body::Venus || synthetic || !src.regional.empty()))previous=nullptr;
+    auto finePrior=previous;
+    if(previous && !src.regional.empty() &&
+       (ox-previous->ox!=c.shiftX-previous->chart.shiftX ||
+        oz-previous->oz!=c.shiftZ-previous->chart.shiftZ))finePrior=nullptr;
+    planet::fillGridIndexed(N,8,c,finePrior?&finePrior->chart:nullptr,
+        finePrior?std::span<const float>(finePrior->nearGrid):std::span<const float>{},nearGrid,
+        [&](double lon,double lat,int x,int z){
+            float h=float(src.height(lon,lat,true)-datum);
+            return src.regional.empty()?h:src.regionalHeight(ox+x,oz+z,h+datum)-datum;
+        });
+    planet::fillGrid(2*N,64,c,previous?&previous->chart:nullptr,
+        previous?std::span<const float>(previous->farGrid):std::span<const float>{},farGrid,
+        [&](double lon,double lat){return float(src.height(lon,lat,false)-datum);});
+    if(synthetic){
         for(int y=0;y<N;++y)for(int x=0;x<N;++x){
             auto &h=nearGrid[y*N+x];
-            if(!src.regional.empty())h=src.regionalHeight(ox+(x-N/2)*8,oz+(y-N/2)*8,h+datum)-datum;
-            if(synthetic){
-                float t=clamp((hypotf(sx+(x-N/2)*8,sz+(y-N/2)*8)-16)/48,0.f,1.f);
-                h=pad+(h-pad)*t*t*(3-2*t);
-            }
+            float t=clamp((hypotf(sx+(x-N/2)*8,sz+(y-N/2)*8)-16)/48,0.f,1.f);
+            h=pad+(h-pad)*t*t*(3-2*t);
         }
     }
  }

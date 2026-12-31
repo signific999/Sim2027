@@ -5,6 +5,7 @@
 #include "launcher.h"
 #include "tests/integration/scene_test.h"
 #include "tests/vehicles/tomcat_test.h"
+#include "tests/vehicles/fighter_interiors.h"
 #include "tests/simulation/rotor_test.h"
 #include "tests/vehicles/bavaria_test.h"
 #include "tests/simulation/component_test.h"
@@ -22,7 +23,51 @@
 #include "tests/simulation/coast_test.h"
 #include "tests/simulation/tire_test.h"
 #include "src/recording.h"
+#include "SessionSnapshot.h"
+#include "tests/integration/resume_test.h"
 #include "tests/integration/recording_test.h"
+
+// Keep the existing human-readable cache line for the offline geometry cooker.
+static fleet::Model checkedVehicle(const filesystem::path &file,const string &livery)
+try {
+    string base;
+    auto root=fleet::resolvedVehicle(file,&base);
+    auto model=fleet::legacy::assembleResolved(file,root,livery);
+    auto info=fleet::startInfo(root,file.stem().string());
+    auto quote=[](const string &value){
+        string result="\"";
+        constexpr char hex[]="0123456789abcdef";
+        for(unsigned char c:value){
+            if(c<32){
+                result+="\\u00";
+                result+=hex[c>>4];
+                result+=hex[c&15];
+            }else{
+                if(c=='"'||c=='\\')result+='\\';
+                result+=char(c);
+            }
+        }
+        return result+'"';
+    };
+    auto list=[&](const vector<string> &values){
+        string result="[";
+        for(auto &value:values){
+            if(result.size()>1)result+=',';
+            result+=quote(value);
+        }
+        return result+']';
+    };
+    vector<string> motors;
+    for(auto &motor:root.child("Motors").child("Motors").children)
+        motors.push_back(motor.attr("Type"));
+    cout<<"Metadata: {\"name\":"<<quote(info.displayName)<<",\"category\":"<<quote(info.category)
+        <<",\"carrierBase\":"<<quote(base)<<",\"motors\":"<<list(motors)
+        <<",\"startupProfiles\":"<<list(info.names)<<"}"<<endl;
+    return model;
+}catch(const exception &e){
+    throw runtime_error(file.string()+": "+e.what());
+}
+
 static int tapeRequest=0;
 Camera camera;
 bool running = true;
@@ -63,6 +108,31 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM w, LPARAM l)
     }
     return DefWindowProc(h, msg, w, l);
 }
+// Render a stationary loading view before advancing the simulation. No
+// headset image is acquired and the scratch target dies before live frames.
+static void warmEarthView(GPU &gpu, Camera view, World &world, UINT width, UINT height, bool stereo)
+{
+    if(!planet::earth::shared || !planet::earth::prewarm || world.body!=Body::Earth)return;
+    auto start=simperf::Clock::now();
+    world.prepareTileQueue(gpu);
+    auto scratch=gpu.make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,width,height,1,1,gpu.format,{1,0},
+        D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
+    Frame frame=view.frame(world,float(width)/height,0,stereo);
+    if(stereo){
+        XrView nominal{XR_TYPE_VIEW};
+        nominal.pose.orientation.w=1;
+        nominal.fov={-.86f,.74f,.8f,-.8f};
+        frame=XR::eyeFrame(frame,nominal);
+        frame.patch.w=gpu.format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    }
+    int ready=0,draws=0;
+    do {
+        double cost=gpu.render(scratch.Get(),frame);
+        ready=cost<(stereo?7.:12.)?ready+1:0;
+        ++draws;
+    } while(ready<2 && draws<32 && simperf::ms(start,simperf::Clock::now())<350);
+    cout<<"Earth prewarm "<<draws<<" draws, "<<simperf::ms(start,simperf::Clock::now())<<" ms"<<endl;
+}
 int runSimulator(int argc, char **argv)
 {
     if (!filesystem::exists("data/slc.bin"))
@@ -71,7 +141,9 @@ int runSimulator(int argc, char **argv)
         GetModuleFileNameA(nullptr, path, MAX_PATH);
         filesystem::current_path(filesystem::path(path).parent_path().parent_path().parent_path());
     }
+    planet::earth::arguments(argc,argv);
     string mode = argc > 1 ? argv[1] : "";
+    const bool earthFlight=mode=="--earth-flight";
     const bool profileBenchmark=mode=="--profile-bench";
     const bool imageryTest=mode=="--imagery-test";
     if(profileBenchmark)mode="--bench";
@@ -96,6 +168,32 @@ int runSimulator(int argc, char **argv)
     if(mode=="--raceta-audio" && argc==3)return simsound::rocketPreview(argv[2]);
     if(mode=="--r44-cycle" && argc==3)return simsound::shaftPreview(argv[2],true);
     if(mode=="--sound-preview" && argc==3)return simsound::preview(argv[2]);
+    if(mode=="--landmark-test"){
+        const auto &points=geography::landmarks();
+        for(auto &p:points){
+            if(p.impact.radius){
+                roaming::Source source(p.body);
+                double h=source.height(p.lon,p.lat,true);
+                if(!isfinite(h)||abs(h-source.height(p.lon+360,p.lat,true))>.01)
+                    throw runtime_error("Landmark seam "+p.name);
+                double r=bodyRadius(p.body);
+                geography::Basin basin(p);
+                double u=clamp(1-p.impact.peakOffset/p.impact.peakWidth,0.,1.);
+                double expected=p.impact.peak*u*u*(3-2*u)-p.impact.depth;
+                double center=basin.height(r*basin.x,r*basin.y,r*basin.z,r);
+                double angle=p.impact.radius/r;
+                double east=p.lon*planet::radians;
+                double rim=basin.height(r*(basin.x*cos(angle)-sin(east)*sin(angle)),
+                    r*(basin.y*cos(angle)+cos(east)*sin(angle)),r*basin.z*cos(angle),r);
+                double w=clamp(1-(1-p.impact.peakOffset)/p.impact.peakWidth,0.,1.);
+                double expectedRim=p.impact.rim+p.impact.peak*w*w*(3-2*w);
+                if(abs(center-expected)>.02 || abs(rim-expectedRim)>.02 || source.basins.empty())
+                    throw runtime_error("Landmark profile "+p.name);
+            }
+            cout<<bodyNames[int(p.body)]<<" "<<p.name<<" "<<p.lat<<" "<<p.lon<<endl;
+        }
+        return 0;
+    }
     if(mode=="--sound-test"||mode=="--sound-device-test")return simsound::test(mode=="--sound-device-test");
     if(mode!="--session-test")entries::publish(entries::readText());
     SetProcessDPIAware();
@@ -105,6 +203,9 @@ int runSimulator(int argc, char **argv)
                 "--scenario FILE] "
                 "[--date YYYY-MM-DD] [--time HH:MM] [--zone "
                 "local|UTC|Windows-zone-name] [--window WIDTHxHEIGHT | --fullscreen]\n";
+        cout << "--journey-test [balanced]   Three interplanetary round trips\n";
+        cout << "--earth-vr-clouds full|balanced --earth-prewarm (Shared Earth)\n";
+        cout << "--earth-renderer classic|shared (default shared) --earth-budget MiB  --earth-route FILE [normal|low|balanced|ultra]\n--earth-flight slc|oahu|downtown|wasatch|coast|deck|kslc34r desktop|stereo|xr SECONDS [low|no-ao|no-clouds|no-clutter|--install-profile DIR]\n";
         cout << "Earth imagery: --imagery 0..3 (1/8, 1/4, 1/2, full). Also supported by --profile-bench and --imagery-test." << endl;
         cout << "Sim2027 --check-vehicle path/to/definition.veh" << endl;
         cout<<"Sim2027 --inspect-vehicle path/to/definition.veh"<<endl;
@@ -117,11 +218,13 @@ int runSimulator(int argc, char **argv)
             cout << p.id << "   " << bodyNames[int(p.body)] << " / " << p.name << endl;
         return 0;
     }
+#include "tests/vehicles/raceta_fixtures.inl"
+#include "tests/vehicles/scout_test.inl"
     if (mode == "--check-vehicle"||mode=="--inspect-vehicle")
     {
         if (argc != 3 && !(argc==5 && string(argv[3])=="--livery"))
             throw runtime_error("Expected --check-vehicle path/to/definition.veh [--livery name]");
-        auto m = fleet::loadNative(argv[2],argc==5 ? argv[4] : "");
+        auto m = checkedVehicle(argv[2],argc==5 ? argv[4] : "");
         auto &r = *m.native;
         if(mode=="--inspect-vehicle")fleet::inspectVehicle(argv[2],m);
         auto &o=m.options;
@@ -137,7 +240,8 @@ int runSimulator(int argc, char **argv)
             <<" openSeats="<<count_if(r.views.begin(),r.views.end(),[](auto &view){return view.openSide!=0;})
             <<" rotors="<<r.heli.hubs.size()<<" jets="<<r.hasJets<<" props="<<r.hasProps
             <<" electric="<<r.car.electric<<" deck="<<!r.deckFaces.empty()
-            <<" f16="<<r.flcs.installed<<" raceta="<<m.raceta<<endl;
+            <<" f16="<<r.flcs.installed<<" raceta="<<m.raceta
+            <<" aircraftLights="<<r.exteriorLights.lights.size()<<endl;
         if(o.legacySound)cerr<<"Legacy folder fallback for SoundProfile"<<endl;
         if(o.legacyRover)cerr<<"Legacy Kestrel fallback for expedition settings"<<endl;
         cout << r.nodes.size() << " pivots, " << r.sections.size() << " sections, " << r.groups.size()
@@ -147,6 +251,7 @@ int runSimulator(int argc, char **argv)
     }
     if(mode=="--prop-test"&&argc==3)return fleet::testProp(argv[2]);
     if(mode=="--components-test")return fleet::testComponents();
+    if (mode == "--bavaria-panel-test") return fleet::testBavaria(true);
     if (mode == "--bavaria-test")
         return fleet::testBavaria();
     if(mode=="--ah64-test")return fleet::testApache();
@@ -154,29 +259,42 @@ int runSimulator(int argc, char **argv)
     if (mode == "--f14-test")return pilot::testTomcat();
     if (mode == "--scene-test")
         return pilot::testScene();
-    bool utility = imageryTest || mode=="--p38-view";
+    bool utility = earthFlight || imageryTest || mode=="--p38-view" || mode=="--fighter-views" || mode=="--fighter-paint" || mode=="--fighter-lights";
     for (auto option : {"--test", "--math", "--probe", "--vr-test", "--runway-sweep", "--terrain-sweep", "--mirror-test", "--stereo", "--cloud-test", "--weather-test", "--cloud-pan", "--cloud-flight", "--cloud-shape", "--cloud-entry",
-                        "--tour", "--tour-preview", "--bench", "--effects-test", "--carrier-test", "--titan-test", "--callisto-test", "--outer-test", "--ice-test", "--orbit-test", "--star-test", "--space-test", "--glare-test", "--airport-test", "--hawaii-test", "--water-test", "--lighting-test", "--route", "--smoke", "--recording-test", "--session-test", "--planet-test", "--dynamics-test",
-                        "--cabin-test", "--svs-test", "--raceta-test", "--canopy-test", "--clutter-test", "--spin-test", "--cockpit-glass-test", "--glass-test", "--ah64-view", "--f16-view", "--vehicle-test", "--scene-render", "--f15-test"})
+                        "--tour", "--tour-preview", "--bench", "--effects-test", "--carrier-test", "--titan-test", "--callisto-test", "--outer-test", "--ice-test", "--orbit-test", "--star-test", "--space-test", "--earth-route", "--journey-test", "--mercury-transfer-test", "--glare-test", "--airport-test", "--hawaii-test", "--water-test", "--lighting-test", "--route", "--smoke", "--recording-test", "--session-test", "--planet-test", "--dynamics-test",
+                        "--exterior-test", "--cabin-test", "--svs-test", "--navigation-test", "--surface-test", "--landing-survey-test", "--strata-test", "--planet-audit", "--climb-test", "--arrival-test", "--titan-air-test", "--raceta-test", "--canopy-test", "--clutter-test", "--spin-test", "--cockpit-glass-test", "--glass-test", "--ah64-view", "--f14-view", "--f16-view", "--vehicle-test", "--scene-render", "--f15-test"})
         if (mode == option)
             utility = true;
+    if(mode=="--car-lights") utility=true;
     bool cloudStress=mode=="--cloud-test" && argc==3 && string(argv[2])=="--supersample";
     bool recoveryTest=mode=="--carrier-test" && argc==3 && string(argv[2])=="--recovery";
     bool placementTest=mode=="--carrier-test" && argc==3 && string(argv[2])=="--placement";
     bool motionTest = mode=="--carrier-test" && argc==3 && string(argv[2])=="--seakeeping";
     bool bridgeTest = motionTest || (mode=="--carrier-test" && argc==3 && string(argv[2])=="--bridge");
     const bool imageryOverride=(profileBenchmark||imageryTest||mode=="--hawaii-test") && argc==4 && string(argv[2])=="--imagery";
-    if (utility && argc > 2 && !imageryOverride && !cloudStress && !placementTest && !recoveryTest && !bridgeTest && !(mode=="--cloud-test" && argc==3 && (string(argv[2])=="--ridge" || string(argv[2])=="--iris")))
+    const bool balancedJourney=mode=="--journey-test" && argc==3 && string(argv[2])=="balanced";
+    const bool renderScout=mode=="--scene-render"&&argc==3&&string(argv[2])=="scout";
+    if (utility && !renderScout && !earthFlight && !balancedJourney && mode!="--earth-route" && argc > 2 && !imageryOverride && !cloudStress && !placementTest && !recoveryTest && !bridgeTest && !(mode=="--cloud-test" && argc==3 && (string(argv[2])=="--ridge" || string(argv[2])=="--iris")))
         throw runtime_error("Use a single diagnostic switch.");
     if (mode == "--f15-test")
         return fleet::testF15();
     if (mode == "--dynamics-test")
         return fleet::test();
+    if(mode=="--resume-test")return resume::test();
     if(mode=="--recording-test")return recording::test();
     if (mode == "--session-test")
         return verifySessions();
+#include "tests/vehicles/raceta_exterior_test.inl"
 #include "tests/vehicles/raceta_cabin_test.inl"
 #include "tests/vehicles/raceta_svs_test.inl"
+#include "tests/vehicles/raceta_navigation_test.inl"
+#include "tests/vehicles/raceta_surface_test.inl"
+#include "tests/vehicles/raceta_arrival_test.inl"
+#include "tests/vehicles/landing_survey_test.inl"
+#include "tests/rendering/strata_test.inl"
+#include "tests/rendering/planet_audit.inl"
+#include "tests/vehicles/raceta_climb_test.inl"
+#include "tests/vehicles/titan_air_test.inl"
 #include "tests/rendering/venus_test.inl"
     if(mode=="--outer-test"||mode=="--callisto-test"){
         GPU g;g.init();g.pipeline();
@@ -423,6 +541,7 @@ int runSimulator(int argc, char **argv)
         {
             World w(b);
             w.init(g, w.siteLon(), w.siteLat());
+#include "tests/rendering/survey_test.inl"
             for(string start:b==Body::Moon?vector<string>{"cophangar","cophabs","copnorth","copsouth","coprim","tranquilityground","coprille"}:vector<string>{"jezero","jezdrive","jezdelta","jezmesa","jezbed"})
             {
                 Camera landing;
@@ -810,21 +929,62 @@ int runSimulator(int argc, char **argv)
     }
     Launch config;
     if(mode=="--cloud-test")config.selectScenario("CloudFlight.xml");
-    if(profileBenchmark)config.loadDensity();
+    const bool hardwareFlight=earthFlight && argc==7 && string(argv[5])=="--install-profile";
+    const bool qualificationRoute=mode=="--earth-route" && argc==4 &&
+        (string(argv[3])=="balanced" || string(argv[3])=="ultra");
+    if(profileBenchmark || (mode=="--earth-route" && !qualificationRoute) || (earthFlight && !hardwareFlight))config.loadDensity();
+    if(qualificationRoute)launcher::Panel::applyGraphics(config,launcher::Panel::profilesGfx[string(argv[3])=="balanced"?1:3]);
+    if(mode=="--journey-test"){
+        config.location=placeIndex("slc");
+        launcher::Panel::applyGraphics(config,launcher::Panel::profilesGfx[balancedJourney?1:planet::earth::limitMiB && planet::earth::limitMiB<=4096?0:3]);
+    }
+    bool phaseRoute=mode=="--earth-route" && argc==4 && (string(argv[3])=="normal" || string(argv[3])=="low");
+    if(phaseRoute && string(argv[3])=="low")launcher::Panel::applyGraphics(config,launcher::Panel::profilesGfx[0]);
+    int flightSeconds=0;
+    string exercise=earthFlight && argc>2?argv[2]:"";
+    if(earthFlight){
+        string variant=argc==6?argv[5]:"";
+        if((!hardwareFlight && argc!=5 && argc!=6) || (argc==6 && variant!="low" && variant!="no-clouds" && variant!="no-ao" && variant!="no-clutter") ||
+           (exercise!="slc" && exercise!="oahu" && exercise!="downtown" && exercise!="wasatch" &&
+            exercise!="coast" && exercise!="deck" && exercise!="kslc34r") ||
+           (string(argv[3])!="desktop" && string(argv[3])!="stereo" && string(argv[3])!="xr"))
+            throw runtime_error("--earth-flight slc|oahu|downtown|wasatch|coast|deck|kslc34r desktop|stereo|xr SECONDS [low|no-ao|no-clouds|no-clutter|--install-profile DIR]");
+        size_t used=0;
+        flightSeconds=stoi(argv[4],&used);
+        if(used!=strlen(argv[4]) || flightSeconds<1 || flightSeconds>600)
+            throw runtime_error("Flight duration must be 1 to 600 seconds");
+        if(hardwareFlight){
+            filesystem::path dir=argv[6];
+            auto seed=dir/"initial-graphics.txt";
+            if(!filesystem::is_regular_file(seed))throw runtime_error("Missing installer recommendation");
+            launcher::Panel::initialGraphics(config,string(argv[3])!="desktop",dir,seed);
+            cout<<"Earth graphics";
+            for(int value:launcher::Panel::graphicsValues(config))cout<<" "<<value;
+            cout<<endl;
+        }
+        config.location=placeIndex(exercise=="coast"?"oahu":exercise=="deck"?"slc":exercise);
+        if(exercise=="deck"){
+            config.cloudOverride=true;
+            config.setCloudLayer({"3000","4800","1","2","8","2"});
+        }
+        config.vr=string(argv[3])=="xr";
+        if(variant=="low")launcher::Panel::applyGraphics(config,launcher::Panel::profilesGfx[0]);
+        if(variant=="no-clouds")config.clouds=0;
+        if(variant=="no-ao")config.ao=0;
+        if(variant=="no-clutter")config.density={0,0,0};
+    }
     if(imageryOverride)config.arguments(argc-1,argv+1);
     bool tour = mode=="--tour" || mode=="--tour-preview";
     if(recoveryTest)config.selectScenario("TrumanRecovery.xml");
     else if(placementTest)config.selectScenario("MauiAirWing.xml");
     else if(tour || mode=="--carrier-test")config.selectScenario("Truman.xml");
+    recording::Archive previous;
+    bool resuming=false;
+    double sessionSeconds=0;
     if (!utility)
     {
-        if (!filesystem::exists(input::profile().parent_path() / "scenery.txt"))
-        {
-            int preset;
-            if (ifstream("initial-graphics.txt") >> preset && preset >= 0 && preset < 4)
-                launcher::Panel::applyGraphics(config, launcher::Panel::profilesGfx[preset]);
-        }
-        config.loadDensity();
+        bool headset=any_of(argv+1,argv+argc,[](const char* s){return string_view(s)=="--vr";});
+        launcher::Panel::initialGraphics(config,headset,input::profile().parent_path());
         if (!mode.empty())
             config.arguments(argc, argv);
         input::selectActor(config.actor);
@@ -832,11 +992,19 @@ int runSimulator(int argc, char **argv)
         input::enumerate();
         if (mode.empty() || (argc == 3 && mode == "--actor"))
         {
-            if (!launcher::show(config))
-                return 0;
+            try{
+                auto file=resume::path();
+                if(filesystem::exists(file))previous=resume::read(file);
+            }catch(const exception &e){cerr<<"Resume unavailable: "<<e.what()<<endl;}
+            if (!launcher::show(config,previous.reading,resuming))return 0;
+            if(resuming){
+                resume::launch(previous,config);
+                input::selectActor(config.actor);
+                input::load();
+            }else previous={};
         }
     }
-    config.scenarioClouds();
+    if(!resuming)config.scenarioClouds();
     if(orbitEntry(places[config.location])){
         if(!config.vehicle.empty()||!config.scenario.empty())
             throw runtime_error("Orbital views require the free camera. Choose a surface entry for vehicles.");
@@ -847,7 +1015,7 @@ int runSimulator(int argc, char **argv)
         throw runtime_error("Select the orbital entry for this world to explore from space.");
     char profileFlag[2]={};
     unique_ptr<simperf::Trace> trace;
-    if(profileBenchmark || ((!utility || mode=="--vr-test" || mode=="--smoke" || mode=="--route") &&
+    if(profileBenchmark || ((earthFlight || !utility || mode=="--vr-test" || mode=="--smoke" || mode=="--route") &&
        GetEnvironmentVariableA("SIM2027_PROFILE",profileFlag,2)==1 && profileFlag[0]=='1'))
         trace=make_unique<simperf::Trace>(profileBenchmark);
     World world(places[config.location].body);
@@ -904,7 +1072,7 @@ int runSimulator(int argc, char **argv)
     else
         gpu.init();
     if ((world.body == Body::Earth || config.space || (!utility && config.vehicle.empty() && config.scenario.empty())) &&
-        (profileBenchmark || tour || !utility || mode == "--airport-test" || mode == "--lighting-test" || mode=="--cloud-test" || mode=="--hawaii-test" || mode == "--route" || mode == "--clutter-test" || mode == "--canopy-test" || mode == "--glass-test" || mode=="--cockpit-glass-test" || vrTest))
+        (earthFlight || profileBenchmark || mode=="--earth-route" || tour || !utility || mode == "--airport-test" || mode == "--lighting-test" || mode=="--cloud-test" || mode=="--hawaii-test" || mode == "--route" || mode == "--clutter-test" || mode == "--canopy-test" || mode == "--glass-test" || mode=="--cockpit-glass-test" || vrTest))
         gpu.density = config.density;
     gpu.seaState = world.seaState = config.seaState;
     sea::Controls waterControls;
@@ -914,8 +1082,8 @@ int runSimulator(int argc, char **argv)
     gpu.roadDetail = config.roadDetail;
     gpu.whitecaps = config.whitecaps;
     gpu.ao = config.ao;
-    gpu.clouds=utility && !vrTest && !tour && !profileBenchmark ? 0 : config.clouds;
-    gpu.planetaryWeather=profileBenchmark || mode=="--raceta-test" || !utility || tour || vrTest || mode=="--weather-test" || mode=="--cloud-test" ||
+    gpu.clouds=utility && !earthFlight && !vrTest && !tour && !profileBenchmark && mode!="--earth-route" ? 0 : config.clouds;
+    gpu.planetaryWeather=earthFlight || profileBenchmark || mode=="--earth-route" || mode=="--raceta-test" || !utility || tour || vrTest || mode=="--weather-test" || mode=="--cloud-test" ||
         mode=="--cloud-pan" || mode=="--cloud-flight" || mode=="--cloud-shape" || mode=="--cloud-entry";
     gpu.weather=config.weather;
     gpu.weatherLon=places[config.location].lon;gpu.weatherLat=places[config.location].lat;
@@ -928,7 +1096,7 @@ int runSimulator(int argc, char **argv)
     gpu.directional = config.directional;
     gpu.environmentReflections=config.environmentReflections;
     gpu.normalStrength = .5f * config.normals;
-    gpu.autoExposure=profileBenchmark || !utility || tour || vrTest;
+    gpu.autoExposure=earthFlight || profileBenchmark || !utility || tour || vrTest;
     if(trace){
         trace->system<<"vr="<<vr<<"\nclouds="<<gpu.clouds<<"\nao="<<gpu.ao<<"\nvolumetrics="<<gpu.weather.lightingQuality
             <<"\ndensity="<<gpu.density[0]<<','<<gpu.density[1]<<','<<gpu.density[2]
@@ -946,14 +1114,19 @@ int runSimulator(int argc, char **argv)
         if(config.venusDay)world.native->seekDay=true;
     }
     if(trace)trace->sample("world_gpu");
+#include "tests/world/earth_route.inl"
+#include "tests/world/earth_flight.inl"
     if(imageryTest){
         auto check=[&](int slot,UINT width,int levels){
             auto d=gpu.textures[slot]->GetDesc();
             if(d.Width!=width || d.MipLevels!=levels)
                 throw runtime_error("Unexpected imagery dimensions in slot "+to_string(slot));
         };
-        int skip=3-gpu.imageryQuality;
-        check(6,16384>>skip,10-skip);
+        int skip=planet::earth::shared?planet::earth::mip(gpu.imageryQuality,0,gpu.earthBudget):3-gpu.imageryQuality;
+        int overview=planet::earth::shared?planet::earth::overviewMip(gpu.earthBudget):0;
+        check(2,10800>>overview,10-overview);
+        int airportSkip=planet::earth::shared && planet::earth::tiles().airport?max(2,skip):skip;
+        check(6,16384>>airportSkip,10-airportSkip);
         check(30,16384>>skip,9-skip);
         check(13,1,1);
         world.streamImagery(gpu,-157.92,21.32);
@@ -971,7 +1144,7 @@ int runSimulator(int argc, char **argv)
         world.streamImagery(gpu,-111.977,40.788);
         check(13,1,1);
         check(3,12288>>skip,10-skip);
-        check(6,16384>>skip,10-skip);
+        check(6,16384>>airportSkip,10-airportSkip);
         check(30,16384>>skip,9-skip);
         if(gpu.localTint.width!=96)throw runtime_error("Unexpected lighting mip");
         cout<<"Regional imagery round trip passed at quality "<<gpu.imageryQuality<<endl;
@@ -1001,6 +1174,12 @@ int runSimulator(int argc, char **argv)
     if (playing)
     {
         scene.init(config, world, actor);
+    }
+    if(resuming){
+        resume::snapshot(previous,world,gpu,camera,scene,flight,atlas,waterControls,sessionSeconds,actor);
+        previous={};
+    }
+    if(playing){
         // Upload visible vehicle meshes before starting the simulation clock.
         scene.draw(camera, gpu, world, config.vr);
     }
@@ -1264,6 +1443,7 @@ if(mode=="--titan-test"){
         return 0;
     }
 #include "tests/world/space_test.inl"
+#include "tests/world/journey_test.inl"
     if(mode=="--raceta-test"){
         config.vehicle="Raceta";
         {
@@ -1466,7 +1646,7 @@ if(mode=="--titan-test"){
         }
         for(int i=0;i<2;i++){
             for(int p=0;p<8;p++){
-                double x=s.screenX(i,75.+150*p);
+                double x=s.screenX(i,s.tabWidth()*(p+.5));
                 auto eye=s.rig->views[i].eye;
                 auto tip=dyn::V{16.592,1.2-i*1.2-x*.001,-.325};
                 auto hit=s.screenHit(eye,(tip-eye).unit(),2);
@@ -1479,7 +1659,7 @@ if(mode=="--titan-test"){
             s.pages[i]=i;
         }
         for(int p=0;p<8;p++){
-            s.panelAction({0,s.screenX(0,75.+150*p),318});
+            s.panelAction({0,s.screenX(0,s.tabWidth()*(p+.5)),318});
             if(s.pages[0]!=p || s.pages[1]!=1)throw runtime_error("Raceta page isolation");
             scene.azimuth=0;scene.elevation=-.065;
             scene.draw(camera,gpu,world,false);camera.hour=18;
@@ -1550,7 +1730,8 @@ if(mode=="--titan-test"){
             keys[VK_CONTROL]=keys['N']=true;readKeys();
             keys[VK_CONTROL]=false;readKeys();keys={};readKeys();
             if(!s.circularize||s.targetBody!=2)throw runtime_error("Raceta target shortcut cancelled orbit");
-            tap('N',VK_CONTROL);
+            for(int i=2;i<worldCount;i++)tap('N',VK_CONTROL);
+            if(s.targetBody!=int(Body::Moon)||!s.circularize)throw runtime_error("Raceta destination wrap");
             s.setAssist();body.velocity={};
             s.origin.alt=150000;
             tap('9',VK_CONTROL);
@@ -2093,6 +2274,10 @@ if(mode=="--titan-test"){
         }
         return 0;
     }
+    if (mode == "--car-lights")
+    {
+#include "tests/vehicles/car_lights.inl"
+    }
     if (mode == "--scene-render")
     {
         auto target = gpu.make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -2106,6 +2291,7 @@ if(mode=="--titan-test"){
                                 D3D12_TEXTURE_LAYOUT_UNKNOWN,
                                 D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},
                                D3D12_RESOURCE_STATE_COMMON);
+#include "tests/vehicles/scout_render.inl"
         for (string name : {"Walk", "SaltLake", "Apron"})
         {
             config.selectScenario(name + ".xml");
@@ -2390,7 +2576,15 @@ if(mode=="--titan-test"){
         series("tail","vehicles/R44/r44.veh",{-6,0,.5},{.6,2.2,.35},{0,80,180,1630},2);
         return 0;
     }
-    if (mode == "--vehicle-test" || mode=="--ah64-view" || mode=="--f16-view" || mode=="--p38-view")
+    if (mode == "--fighter-lights")
+    {
+#include "tests/vehicles/fighter_lights.inl"
+    }
+    if (mode == "--fighter-paint")
+    {
+#include "tests/vehicles/fighter_paint.inl"
+    }
+    if (mode == "--fighter-views" || mode == "--vehicle-test" || mode=="--ah64-view" || mode=="--f14-view" || mode=="--f16-view" || mode=="--p38-view")
     {
         auto target = gpu.make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                                 0,
@@ -2405,6 +2599,82 @@ if(mode=="--titan-test"){
                                D3D12_RESOURCE_STATE_COMMON);
         if(mode=="--p38-view"){
 #include "tests/vehicles/p38_view.inl"
+        }
+        if (mode == "--f14-view" || mode == "--fighter-views")
+        {
+            auto captureStations = [&](const string &aircraft, const string &prefix, initializer_list<int> stations,
+                                       double mainFeet = 0, double detailFeet = 0, double middleFeet = 0, double outerFeet = 0) {
+                Camera entry;
+                entry.enter(placeIndex("slc"), world, 0);
+                fleet::Session jet(aircraft, entry, world);
+                if (detailFeet > 0)
+                    pilot::checkCockpitLayers(*jet.rig, aircraft, mainFeet, detailFeet, middleFeet, outerFeet);
+                jet.rig->cockpit = true;
+                jet.elevation = .28;
+                jet.orbit = 0;
+                jet.u.throttle = jet.lever;
+                for (int i = 0; i < 60; ++i)
+                    jet.advance(1. / 60, world);
+                for (int station : stations)
+                {
+                    jet.rig->selectView(station);
+                    jet.draw(camera, gpu, world, true);
+                    for (int side : {-1, 1})
+                    {
+                        XrView eye{XR_TYPE_VIEW};
+                        eye.pose.position.x = .032f * side;
+                        eye.pose.orientation.x = -.24f;
+                        eye.pose.orientation.w = sqrtf(1 - .24f * .24f);
+                        float width = .84f, height = width * 9 / 16;
+                        eye.fov = {-atanf(width), atanf(width), atanf(height), -atanf(height)};
+                        gpu.render(target.Get(), XR::eyeFrame(camera.frame(world, 16.f / 9, 2, true), eye));
+                        dump(gpu, target, "build/" + prefix + "-" + to_string(station) + "-" + to_string(side) + ".rgba");
+                    }
+                    if (mode == "--f14-view")
+                    {
+                        if (station == 0)
+                        {
+                            // Fixed inspection poses for the left flight instrument cluster.
+                            const double originalHour = jet.origin.hour;
+                            for (string view : {"close", "oblique", "night"})
+                            {
+                                jet.origin.hour = view == "night" ? 7. : originalHour;
+                                jet.draw(camera, gpu, world, true);
+                                XrView inspection{XR_TYPE_VIEW};
+                                const bool oblique = view == "oblique";
+                                inspection.pose.position = {oblique ? -.065f : -.224f, -.082f, -.24f};
+                                const float yaw = oblique ? .204f : 0.f, pitch = -.297f;
+                                inspection.pose.orientation = {cosf(yaw)*sinf(pitch), sinf(yaw)*cosf(pitch),
+                                    -sinf(yaw)*sinf(pitch), cosf(yaw)*cosf(pitch)};
+                                const float h = atanf(.48f), v = atanf(.27f);
+                                inspection.fov = {-h,h,v,-v};
+                                gpu.render(target.Get(), XR::eyeFrame(camera.frame(world,16.f/9,2,true),inspection));
+                                dump(gpu, target, "build/F14-panel-" + view + ".rgba");
+                            }
+                            jet.origin.hour = originalHour;
+                            jet.draw(camera, gpu, world, true);
+                        }
+                        // Inspect the actual seat mesh from just under the canopy, facing aft.
+                        XrView eye{XR_TYPE_VIEW};
+                        eye.pose.position = {.22f, .08f, station == 0 ? -.53f : -.43f};
+                        const float yaw = 2.87f / 2, pitch = -.49f / 2;
+                        eye.pose.orientation = {cosf(yaw)*sinf(pitch), sinf(yaw)*cosf(pitch),
+                                                -sinf(yaw)*sinf(pitch), cosf(yaw)*cosf(pitch)};
+                        const float vertical = atanf(.81f), horizontal = atanf(1.44f);
+                        eye.fov = {-horizontal, horizontal, vertical, -vertical};
+                        gpu.render(target.Get(), XR::eyeFrame(camera.frame(world, 16.f / 9, 2, true), eye));
+                        dump(gpu, target, "build/F14-seat-" + to_string(station) + ".rgba");
+                    }
+                }
+            };
+            if (mode == "--f14-view")
+                captureStations("F14B", "F14", {0, 3});
+            else
+            {
+                captureStations("F15D", "Eagle", {0}, 45, 32, 45, 60);
+                captureStations("F16", "Falcon", {0}, 15000, 30, 30, 90);
+            }
+            return 0;
         }
         if(mode=="--f16-view"){
             Camera entry;entry.enter(placeIndex("slc"),world,0);
@@ -2814,8 +3084,17 @@ if(mode=="--titan-test"){
     simsound::System audio(!utility && playing);
     if (!vr && !utility && playing && world.body == Body::Venus)
         audio.preload(scene);
+    if(!utility && playing && planet::earth::prewarm && planet::earth::shared && world.body==Body::Earth){
+        RECT rect{};
+        GetClientRect(h,&rect);
+        if(vr)warmEarthView(gpu,camera,world,xr->sizes[0].recommendedImageRectWidth,xr->sizes[0].recommendedImageRectHeight,true);
+        else if(rect.right>0 && rect.bottom>0)warmEarthView(gpu,camera,world,rect.right,rect.bottom,false);
+    }
     using Clock = chrono::steady_clock;
-    auto start = Clock::now(), prev = start, report = start;
+    if(resuming && MessageBoxA(h,"Session restored and paused. Check your physical controls before continuing.\n\nOK to continue, Cancel to leave the save unchanged.",
+                               "Sim2027 - Resume",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return 0;
+    auto prev=Clock::now(),report=prev;
+    auto start=prev-chrono::duration_cast<Clock::duration>(chrono::duration<double>(sessionSeconds));
     unsigned stereoFrames = 0;
     double stereoMS = 0;
     auto desktop = [&] {
@@ -2859,6 +3138,7 @@ if(mode=="--titan-test"){
             TranslateMessage(&msg);
             DispatchMessage(&msg);
         }
+        if(!running)break;
         if (std::exchange(toggleVR, false) && !utility && running)
         {
             wantVR = !wantVR;
@@ -3034,8 +3314,15 @@ if(mode=="--titan-test"){
                         if(tape.saving())closeTape();
                         scene.init(config, world, actor);
                     }
-                    if(!tape.active() && vr && scene.driver() && (scene.driver()->model.raceta || scene.driver()->atHelm())){
-                        auto &ship=*scene.driver();
+                    auto aimTarget=scene.driver();
+                    if(!aimTarget&&scene.carrierIndex>=0)aimTarget=scene.units[scene.carrierIndex].sim.get();
+                    if(!tape.active() && vr && aimTarget && (aimTarget->model.raceta || aimTarget->atHelm())){
+                        auto &ship=*aimTarget;
+                        if(ship.model.raceta){
+                            auto q=[](XrQuaternionf a){return dyn::Q{a.w,{a.x,a.y,a.z}};};
+                            auto h=q(xr->center.orientation).inverse().rotate(q(xr->lastHead).rotate({0,0,-1}));
+                            ship.ext.xrHead={-h.z,-h.x,h.y};
+                        }
                         ship.aimValid=xr->controls.rayValid;
                         if(ship.aimValid){
                             auto pose=xr->controls.rayPose;
@@ -3057,8 +3344,8 @@ if(mode=="--titan-test"){
                         tape.append();
                     }catch(const exception &e){tapeError(e);}
                     if (traceFlight) { physicsEnd = Clock::now(); advanced = true; }
-                    if(vr && scene.driver() && scene.driver()->panelPulse){
-                        xr->controls.pulse(xr->session);scene.driver()->panelPulse=false;
+                    if(vr && aimTarget && aimTarget->panelPulse){
+                        xr->controls.pulse(xr->session);aimTarget->panelPulse=false;
                     }
                 }
                 else
@@ -3092,7 +3379,8 @@ if(mode=="--titan-test"){
             input::wheel = 0;
         }
 
-        float t = chrono::duration<float>(now - start).count();
+        sessionSeconds=chrono::duration<double>(now-start).count();
+        float t = float(sessionSeconds);
         if (mode == "--smoke")
         {
             if (t > 12)
@@ -3116,19 +3404,29 @@ if(mode=="--titan-test"){
             camera.yaw = 1.52 + .65 * sin(u * .45) + 1.2 * sin(u * .18);
             camera.hour = 19.5 + 7.5 * sin(u * .029);
         }
-        if(!tape.active() && playing && drive && drive->model.raceta && scene.units.size()!=1 && drive->requestedBody>=0){
+        if(!tape.active() && playing && drive && drive->model.raceta && !scene.transferReady() && drive->requestedBody>=0){
             drive->requestedBody=-1;
-            drive->announce("TRANSFER NEEDS SINGLE SHIP");
+            drive->announce(drive->cargo.installed&&!drive->cargo.secured?"SECURE CARGO BAY":"TRANSFER NEEDS SINGLE SHIP");
         }
-        if(!tape.active() && playing && drive && drive->model.raceta && scene.units.size()==1){
+        if(!tape.active() && playing && drive && drive->model.raceta && scene.transferReady()){
             auto &ship=*drive;
             if(!flight.active && ship.origin.alt>=100000 && !ship.walking && ship.rig->view<4){
                 int dest=ship.requestedBody;
-                if(dest>=0&&dest<3){
-                    flight.start(ship.origin,world,Body(dest),t,vr);
+                if(dest>=0&&dest<worldCount){
+                    flight.start(ship.origin,world,Body(dest),t,vr,
+                        ship.siteBody==dest?ship.model.spec.rating/ship.vehicle.body.mass:0,ship.siteLon,ship.siteLat);
                     ship.transfer=flight.active;
+                    if(!ship.transfer)ship.announce("TRANSFER / CHECK ROUTE CLEARANCE");
                     if(ship.transfer){
+                        scene.transferBearing=ship.heading;
                         ship.targetBody=int(flight.destination);
+                        ship.departureBody=int(flight.source);
+                        ship.routeBends=int(flight.planned.bends.size());
+                        auto at=flight.systemAt(ship.origin,t+flight.duration);
+                        auto ray=(at.center[dest]-at.center[ship.departureBody]).unit();
+                        auto normal=flight.departure.cross(ray).unit();
+                        ship.arrivalInclination=acos(clamp(normal.dot(at.axes[dest].z),-1.,1.))/rad;
+                        ship.dayCapture=ray.dot(at.center[dest])>=0;
                         ship.disarm();
                     }
                 }
@@ -3142,11 +3440,12 @@ if(mode=="--titan-test"){
                 ship.transfer=flight.active;
                 if(!ship.transfer)ship.pages[ship.focusPanel]=3;
                 ship.clearanceM=ship.origin.alt-world.ground(ship.origin.lon,ship.origin.lat)-3.9;
-                ship.vehicle.body.velocity={};
+                ship.vehicle.body.velocity=ship.transfer?dyn::V{}:flight.shipTangent*(flight.targeted?nav::entrySpeed(world.body):nav::circular(int(world.body)));
                 ship.lever=0;
                 ship.clearAxes();ship.setAssist();ship.vehicle.body.L={};
                 ship.circularize=true;
                 ship.hover=false;
+                if(!ship.transfer&&flight.targeted)ship.arriveSite();
                 ship.vehicle.spool=ship.transfer && flight.elapsed>=5 && flight.elapsed<20.5?1.:0.;
                 ship.vehicle.thrust=ship.vehicle.spool*ship.model.spec.rating;
                 ship.liftOutput=ship.wash=ship.rcsLoad=0;ship.recovering=false;
@@ -3154,11 +3453,14 @@ if(mode=="--titan-test"){
                 scene.draw(camera,gpu,world,vr);
             }
         }else if(flight.active)flight.step(camera,world,gpu,t,min(dt,.05),vr);
+        if(!tape.active())scene.followCargo();
         if(!utility)gpu.weatherEpoch=camera.hour;
         audio.update(scene,camera,dt,playing && (!tape.active() || tape.rate>0) && (vr || GetForegroundWindow()==h));
         if (!utility) broadcast.publish(scene, camera.hour + t / 3600.);
         if(trace)trace->updateEnd=Clock::now();
-        if(atlas.id>=0)camera.alt=1e9;else world.stream(gpu, camera.lon, camera.lat, camera.alt);
+        if(atlas.id>=0)camera.alt=1e9;
+        else if(!(playing&&drive&&drive->model.raceta&&world.body==Body::Titan&&drive->transfer))
+            flight.stream(camera,world,gpu);
         if(trace)trace->streamEnd=Clock::now();
         if(world.body!=Body::Earth&&!outerWorld(world.body))
         {
@@ -3258,7 +3560,7 @@ if(mode=="--titan-test"){
                       "Sim2027   |   %s   |   %04d-%02d-%02d %02d:%02d UTC   |   %.5f, %.5f   |   %.0f m   |   %.1fx   "
                       "|   %.0f fps%s   |   GPU %.2f ms",
                       bodyNames[int(world.body)], utc.year, utc.month, utc.day, utc.hour, utc.minute, camera.lat,
-                      camera.lon, camera.alt, camera.speed, frames / elapsed, load, gpuMS);
+                      camera.lon, camera.alt, playing&&drive&&drive->model.raceta&&drive->flyingSite?double(drive->entryRate()):camera.speed, frames / elapsed, load, gpuMS);
             if (vr)
             {
                 double average = stereoFrames ? stereoMS / stereoFrames : 0;
@@ -3346,7 +3648,17 @@ if(mode=="--titan-test"){
             report = now;
         }
     }
-    if(tape.window)closeTape();
+    if(tape.window || liveScene)closeTape();
+    if(!utility && config.playback.empty()){
+        try{
+            recording::Archive save;
+            resume::launch(save,config);
+            resume::snapshot(save,world,gpu,camera,scene,flight,atlas,waterControls,sessionSeconds,actor);
+            resume::commit(resume::path(),save);
+        }catch(const exception &e){
+            MessageBoxA(nullptr,e.what(),"Sim2027 - Could not save session",MB_ICONWARNING);
+        }
+    }
     if (vrTest)
     {
         cout << xr->submitted << " stereo submissions, predicted period " << xr->period << " ms" << endl;

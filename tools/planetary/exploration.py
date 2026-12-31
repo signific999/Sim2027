@@ -60,11 +60,28 @@ def geology(e,n,moon):
         d=abs(v-890-175*np.sin(u/420)-65*np.cos(u/187))
         blocks=fade(.58+.38*np.sin(u/37)+.23*np.cos(v/22))
         h=-(1-fade((d-15)/52))*6 + 2.8*blocks*np.exp(-((d-82)/26)**2)
-        # Asymmetric rays around the impact field, fading into the survey.
-        a=np.arctan2(n-1520,e+2140)
-        r=np.hypot(n-1520,e+2140)
-        rays=fade(.42+.27*np.cos(13*a)+.32*np.sin(21*a)+.18*np.sin(44*a))
-        return h+2.4*rays*fade((r-75)/55)*(1-fade((r-130)/370))
+        # A thin asymmetric ejecta apron around the authored impact.
+        # Separate discontinuous hummocks replace a periodic radial wave
+        # whose steep flanks produced dark spokes under grazing sunlight.
+        # Keep the original rim and bowl and taper back to survey relief.
+        dx,dy=e+2140,n-1520
+        r=np.hypot(dx,dy)
+        zone=(r>75)&(r<500)
+        x,z=np.broadcast_arrays(dx,dy)
+        x,z,d=x[zone],z[zone],r[zone]
+        apron=.52+.19*x/d-.08*z/d
+        rng=np.random.default_rng(202712)
+        for _ in range(140):
+            az,dist=rng.uniform(-np.pi,np.pi),rng.uniform(94,465)
+            along=rng.uniform(12,39)
+            across=rng.uniform(8,18)
+            # Each deposit has its own radial throw and cross-range skew.
+            ca,sa=np.cos(az),np.sin(az)
+            u=(x*ca+z*sa-dist)/along
+            v=(z*ca-x*sa)/across+u*rng.uniform(-.6,.6)
+            apron+=rng.uniform(.07,.37)*np.maximum(0,1-(u*u+v*v)*.32)**3
+        h[zone]+=apron*fade((d-75)/55)*(1-fade((d-130)/370))
+        return h
     # Scalloped mesa benches and a branching dry channel.
     edge=abs(u-1210+170*np.cos(v/355)+66*np.sin(v/125))
     h=sum(4*fade((w-edge)/34) for w in (340,270,203,161))

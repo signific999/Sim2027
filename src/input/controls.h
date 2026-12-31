@@ -87,6 +87,9 @@ enum Action
     FalconLeft, FalconSwap, FalconRight, FalconLeftDim, FalconRange, FalconRightDim,
     FalconLeftBright, FalconMark, FalconRightBright, FalconNext, FalconClear, ShipLights, ShipPreset,
     PropLeftPower, PropRightPower, PropLeftRPM, PropRightRPM, PropLeftMix, PropRightMix, PropPanel,
+    AircraftMaster, AircraftBeam, AircraftPosition, AircraftAntiCollision, AircraftFormation, AircraftFlood, AircraftRefuel,
+    ShipExterior, ShipScene, ShipSearch, ShipAim, ShipSystem, ShipTarget, ShipExecute, ShipSite, ShipLocal, ShipEntry,
+    CarSignalLeft, CarSignalRight, CarHazards,
     Count
 };
 struct Definition
@@ -195,6 +198,21 @@ constexpr Definition actions[] = {
     {"Twin piston / Left mixture", 0},
     {"Twin piston / Right mixture", 0},
     {"Piston / Instrument light rheostat", 0},
+    {"Aircraft / Exterior lights master", 'L'},
+    {"Aircraft / Cycle landing and taxi lights", 'K'},
+    {"Aircraft / Position lights", 0},
+    {"Aircraft / Anti-collision lights", 0},
+    {"Aircraft / Formation lights", 0},
+    {"Aircraft / Exterior floodlights", 0},
+    {"Aircraft / Refueling lights and probe", 'R'},
+    {"Raceta / Exterior master",0},{"Raceta / Exterior preset",0},
+    {"Raceta / Searchlight",0},{"Raceta / Search aim",0},
+    {"Raceta / Next planetary system",0},{"Raceta / Next destination",0},
+    {"Raceta / Arm or confirm transfer",0},
+    {"Raceta / Destination site",0},{"Raceta / Local site",0},{"Raceta / Entry mode",0},
+    {"Car / Left turn signal", VK_OEM_1},
+    {"Car / Right turn signal", VK_OEM_7},
+    {"Car / Hazard lights", VK_OEM_5},
 };
 static_assert(size(actions) == Count);
 struct AxisPair

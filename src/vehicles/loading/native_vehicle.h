@@ -1,9 +1,8 @@
 #pragma once
 #include "vehicle_cache.h"
-#include "src/core/xml_element.h"
+#include "vehicle_definition.h"
 namespace fleet::legacy
 {
-using E = pilot::Element;
 inline double number(string value, string key)
 {
     char *end = nullptr;
@@ -83,10 +82,52 @@ inline void applyFlightDynamics(Aero &a,const map<string,string> &parameters){
        min({a.zeroLift,a.maxLift,a.liftSlope,a.authority.x,a.authority.y,a.authority.z})<=0))
         throw runtime_error("Invalid FlightDynamics coefficients");
 }
+inline void readExterior(const E &root,Rig &r,Assets &assets,const map<string,int>&acts,
+                         const map<string,int>&sections,bool cruiser){
+    auto lookup=[](const map<string,int>&ids,string name){
+        if(!ids.count(name))throw runtime_error("Unknown light binding "+name);
+        return ids.at(name);
+    };
+#include "aircraft_lights.inl"
+}
 inline void controls(const E &root, Rig &r, Assets &assets)
 {
     auto &av = root.child("Avionics");
     auto &control = root.child("Controls");
+    for(auto &config:av.children){
+        if(config.tag=="OxygenSupply"){
+            if(r.oxygenLitres>0)throw runtime_error("Duplicate OxygenSupply");
+            r.oxygenLitres=attr(config,"Litres");
+            r.oxygenLitresPerHour=attr(config,"LitresPerHour");
+            if(r.oxygenLitres<=0 || r.oxygenLitresPerHour<0)throw runtime_error("Invalid OxygenSupply");
+        }
+        if(config.tag!="Approach")continue;
+        if(r.approach)throw runtime_error("Duplicate Approach");
+        auto &a=r.approach.emplace();
+        string airport=config.attr("Airport"), runway=config.attr("Runway"), radio=config.attr("Radio");
+        a.rangeNm=attr(config,"RangeNm");
+        if(airport.empty() || runway.empty() || radio.empty() || a.rangeNm<=0 || a.rangeNm>200)
+            throw runtime_error("Invalid Approach");
+        for(auto &rx:av.child("Radios").children)if(rx.child("Name").text==radio){
+            if(a.mhz>0)throw runtime_error("Duplicate Approach radio "+radio);
+            a.mhz=num(rx,"FrequencyStart");
+            if(a.mhz<=0 || a.mhz<num(rx,"FrequencyMin") || a.mhz>num(rx,"FrequencyMax"))
+                throw runtime_error("Invalid Approach frequency");
+        }
+        if(!a.mhz)throw runtime_error("Unknown Approach radio "+radio);
+        for(auto &site:airfield::catalog().sites)if(site.id==airport){
+            for(auto &strip:site.strips){
+                auto sep=strip.name.find('/');
+                if(strip.name.substr(0,sep)!=runway && strip.name.substr(sep+1)!=runway)continue;
+                if(a.strip || strip.options.y)throw runtime_error("Ambiguous or closed Approach runway "+runway);
+                a.strip=&strip;
+                a.reverse=strip.name.substr(sep+1)==runway;
+                a.course=fmod(atan2(double(strip.axis.z),double(strip.axis.w))/rad+(a.reverse?540.:360.),360.);
+            }
+            if(!a.strip)throw runtime_error("Unknown Approach runway "+runway);
+        }
+        if(!a.strip)cerr<<"Approach unavailable, missing airport "<<airport<<endl;
+    }
     map<string, int> acts, sections;
     auto add = [](map<string, int> &ids, string name) {
         if (name.empty() || !ids.emplace(name, int(ids.size())).second)
@@ -341,6 +382,8 @@ inline void controls(const E &root, Rig &r, Assets &assets)
         }))g.source="Steering";
         for(auto &alias:root.child("InputAliases").children)if(alias.attr("Source")==g.source)g.source=alias.attr("Input");
         static const set<string> supported{"WheelRPM","Accelerator","Brake",
+                                           "ApproachFrequency","ApproachCourse","ApproachBearing","ApproachRange",
+                                           "ApproachDeviation","ApproachGlide","OxygenLitres",
                                            "Steering",
                                            "TaxiSteering",
                                            "ManifoldPressure","EngineRPMController","ManifoldPressureIndicatorController",
@@ -381,6 +424,9 @@ inline void controls(const E &root, Rig &r, Assets &assets)
                                            "FuelFlow",
                                            "WingAOA",
                                            "Time"};
+        if(g.source.starts_with("Approach") && supported.count(g.source) && !r.approach)
+            throw runtime_error("Missing Approach for "+g.name);
+        if(g.source=="OxygenLitres" && !r.oxygenLitres)throw runtime_error("Missing OxygenSupply for "+g.name);
         if (!supported.count(g.source))
             unsupported.insert(g.source+" (group "+g.name+")");
         if((g.source=="PropThrottle" || g.source=="PropGovernorLever" || g.source=="PropMixture" ||
@@ -419,6 +465,7 @@ inline void controls(const E &root, Rig &r, Assets &assets)
                 r.flapSection = links.front().section;
         }
     }
+    readExterior(root,r,assets,acts,sections,assets.cruiser);
     for (auto &source : unsupported)
         cerr << "Inactive PCFS source: " << source << endl;
 }
@@ -426,7 +473,7 @@ inline void controls(const E &root, Rig &r, Assets &assets)
 #include "rotor_loader.inl"
 // Shared bind-pose geometry for the simulator and the editor. No flight model is required for preview.
 Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool car, bool collectContacts, bool inspect = false,const string &livery = {},bool physicsOnly=false);
-inline Model assemble(const fs::path &file,const E &root,const string &livery = {},bool physicsOnly=false)
+inline Model assembleResolved(const fs::path &file,const E &root,const string &livery = {},bool physicsOnly=false)
 {
     auto &motors = root.child("Motors").child("Motors").children;
     auto &wheels = root.child("Chassis").child("Wheels").children;
@@ -457,7 +504,8 @@ inline Model assemble(const fs::path &file,const E &root,const string &livery = 
         s.inertia=V{num(tensor,"Z"),num(tensor,"X"),num(tensor,"Y")}*1.35581795;
         if(min({s.inertia.x,s.inertia.y,s.inertia.z})<=0)throw runtime_error("Invalid cruiser inertia");
         if(s.dry<=0 || s.rating<=0 || seats.empty())throw runtime_error("Invalid cruiser");
-        prepareVehicle(file,root,ship,false,false,false,livery,physicsOnly);
+        auto shipAssets=prepareVehicle(file,root,ship,false,false,false,livery,physicsOnly);
+        readExterior(root,*ship.native,shipAssets,{},{},true);
         auto &motion=ship.native->cruiserMotion;
         for(auto &a:root.child("Lights").child("LightArrays").children)if(a.attr("Name")=="CabinCeiling"){
             motion.lightScale=clamp(number(a.attr("Intensity","1.5"),"Cabin intensity"),0.,8.);
@@ -762,6 +810,13 @@ inline Model assemble(const fs::path &file,const E &root,const string &livery = 
     }
     return model;
 }
+// Editor and lab callers can supply an unsaved definition.
+inline Model assemble(const fs::path &file,const E &definition,const string &livery = {},bool physicsOnly=false)
+{
+    if(!definition.attr("CarrierBase").empty() || cargoStore(definition,"DetachableCargo"))
+        return assembleResolved(file,cargoDefinition(file,definition),livery,physicsOnly);
+    return assembleResolved(file,definition,livery,physicsOnly);
+}
 } // namespace fleet::legacy
 namespace fleet
 {
@@ -769,7 +824,7 @@ inline Model loadNative(const fs::path &file,const string &livery)
 {
     try
     {
-        return legacy::assemble(file,pilot::Element::read(file),livery);
+        return legacy::assembleResolved(file,resolvedVehicle(file),livery);
     }
     catch (const exception &e)
     {

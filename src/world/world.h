@@ -20,6 +20,10 @@ struct Patch
     // Align cells to the global survey grid so moving the patch does not
     // move the cold pools. Values are basin floor, shelter and local ground.
     vector<XMFLOAT4> basins;
+    // A retired patch keeps its storage until a fenced replacement is ready.
+    // Place its sample footprint beyond the pole for both CPU and shaders.
+    bool active=true;
+    int sampleY() const {return active?y:-4096;}
     void mapBasins(){
         constexpr int N=512;
         const int dx=(4-x%4)%4,dy=(4-y%4)%4;
@@ -92,12 +96,16 @@ struct Patch
             {
                 int col = (x + i - 1024 + 86400) % 86400;
                 int cols = min(2048 - i, 3600 - col % 3600);
-                auto file = readFile(string(body == Body::Earth ? "data/earth/" : body == Body::Moon ? "data/moon/" : "data/mars/") + to_string(row / 3600 * 24 + col / 3600) + ".bin");
-                if (file.size() != 25920000)
-                    throw runtime_error("Invalid planetary DEM block");
-                for (int k = 0; k < rows; k++)
-                    memcpy(&p.pixels[(j + k) * 2048 + i], file.data() + 2 * ((row % 3600 + k) * 3600 + col % 3600),
-                           cols * 2);
+                auto path = string(body == Body::Earth ? "data/earth/" : body == Body::Moon ? "data/moon/" : "data/mars/") + to_string(row / 3600 * 24 + col / 3600) + ".bin";
+                auto copyRows=[&](const auto &file){
+                    if (file.size() != 25920000)
+                        throw runtime_error("Invalid planetary DEM block");
+                    for (int k = 0; k < rows; k++)
+                        memcpy(&p.pixels[(j + k) * 2048 + i], file.data() + 2 * ((row % 3600 + k) * 3600 + col % 3600),
+                               cols * 2);
+                };
+                if(planet::earth::shared)copyRows(planet::MappedAsset(path));
+                else copyRows(readFile(path));
                 i += cols;
             }
             j += rows;
@@ -155,12 +163,29 @@ struct Contact
 };
 #include "src/environment/solar.h"
 #include "src/simulation/orbital/orbit.h"
+#include "src/world/planetary/navigation.h"
+// Immutable elevation samples can be shared with worker snapshots without
+// copying hundreds of MiB. Classic and bootstrap grids retain their vectors.
+struct SurfaceSamples {
+    vector<char> owned;
+    shared_ptr<const planet::MappedAsset> file;
+    void open(const char* path){
+        if(planet::earth::shared)file=make_shared<planet::MappedAsset>(path);
+        else owned=readFile(path);
+    }
+    SurfaceSamples& operator=(vector<char>&& v){owned=move(v);file.reset();return *this;}
+    void resize(size_t n){owned.resize(n);}
+    size_t size()const{return file?file->size():owned.size();}
+    bool empty()const{return !size();}
+    const char* data()const{return file?file->data():owned.data();}
+};
 struct World
 {
     Body body;
     double waterTime=0;
     int seaState=1;
-    vector<char> base, local, relief, deltaSurvey;
+    SurfaceSamples base,local;
+    vector<char> relief,deltaSurvey;
     Patch patch;
     future<Patch> job;
     unique_ptr<OrbitAtlas> native;
@@ -190,7 +215,7 @@ struct World
                 if (raw.size() != 5760 * 2880 * 2)
                     throw runtime_error("Invalid planetary elevation grid");
                 base.resize(raw.size());
-                auto dst = reinterpret_cast<short *>(base.data());
+                auto dst = reinterpret_cast<short *>(base.owned.data());
                 for (int y = 0; y < 2880; ++y)
                     for (int x = 0; x < 5760; ++x)
                     {
@@ -200,8 +225,8 @@ struct World
                     }
                 return;
             }
-            base = readFile(dir + "overview.bin");
-            local = readFile(dir + "site.bin");
+            base.open((dir+"overview.bin").c_str());
+            local.open((dir+"site.bin").c_str());
             auto layer=[&](string name,vector<char>& data){
                 if(!filesystem::exists(dir+name))return;
                 data=readFile(dir+name);
@@ -213,8 +238,8 @@ struct World
                 throw runtime_error("Invalid planetary elevation grid");
             return;
         }
-        base = readFile("data/base.bin");
-        local = readFile("data/slc.bin");
+        base.open("data/base.bin");
+        local.open("data/slc.bin");
         if (base.size() != 116640000 || local.size() != 251658240)
             throw runtime_error("Invalid elevation data");
     }
@@ -230,6 +255,12 @@ struct World
     }
     void init(GPU &gpu, double lon = -111.977, double lat = 40.788, bool surfaceEntry=false)
     {
+        if(body==Body::Earth && planet::earth::shared){
+            gpu.measureEarth();
+            visibleTiles=planet::earth::tiles().select(lon,lat,0,gpu.earthBudget,gpu.imageryQuality);
+            gpu.uploadEarthTiles(visibleTiles);
+        }
+        if(outerWorld(body) && planet::earth::shared)gpu.releaseEarthLayers();
         if(body!=Body::Earth && gpu.islandSkip>=0){
             HawaiianIslands::get().upload(gpu,-1);
             gpu.islandSkip=-1;
@@ -238,7 +269,10 @@ struct World
             gpu.textures[26].Reset();
             gpu.atlasMaps=false;
         }
-        solar::maps(gpu);
+        // The atlas fills all five shared slots. Avoid loading Earth's
+        // night maps and the inner globes just to discard them at startup.
+        if(outerWorld(body))gpu.loadStars();
+        else solar::maps(gpu);
         if(outerWorld(body)){
             short zero=0;
             for(int i=0;i<8;i++)gpu.texture(i,1,1,&zero,sizeof zero);
@@ -272,7 +306,14 @@ struct World
             if (filesystem::exists(dir + "globe.rgba"))
             {
                 auto uploadMap = [&](int slot, const char *file, bool gray) {
-                    auto pixels = readFile(dir + file);
+                    if(planet::earth::shared && !gray){
+                        // Full-resolution globe, streamed through the shared bounded
+                        // staging buffers instead of two additional 683 MiB copies.
+                        gpu.earthImage(slot,(dir+file).c_str(),16384,8192,10,0);
+                        return;
+                    }
+                    SurfaceSamples pixels;
+                    pixels.open((dir+file).c_str());
                     gpu.texture(slot, gray ? 4096 : 16384, gray ? 4096 : 8192,
                                 pixels.data(), pixels.size(), !gray, 10, gray);
                 };
@@ -300,7 +341,8 @@ struct World
         gpu.texture(10,256,256,ripples.data(),ripples.size(),false,9,false,false,64);
         gpu.texture(0, 10800, 5400, base.data(), base.size());
         gpu.texture(1, 12288, 10240, local.data(), local.size());
-        gpu.earthImage(2,"data/earth.rgba",10800,5400,10,0);
+        gpu.earthImage(2,"data/earth.rgba",10800,5400,10,
+                       planet::earth::shared?planet::earth::overviewMip(gpu.earthBudget):0);
         gpu.earthImage(7,"data/west.rgba",4800,4800,10,3-gpu.imageryQuality);
         patch = Patch::load(int((lon + 180) * 240), clamp(int((90 - lat) * 240), 1024, 42176));
         upload(gpu);
@@ -310,7 +352,7 @@ struct World
     void streamImagery(GPU &gpu,double lon,double lat,bool force=false){
         const auto region = scenery::residency(lon, lat, !force && gpu.utahSkip >= 0 && gpu.utahSkip < 5,
                                                !force && gpu.islandSkip >= 0);
-        const int skip = 3 - gpu.imageryQuality;
+        const int skip = planet::earth::shared?planet::earth::mip(gpu.imageryQuality,0,gpu.earthBudget):3-gpu.imageryQuality;
         const int hi = region.hawaii && HawaiianIslands::get().count ? skip : -1;
         const int ut = region.utah ? skip : 5;
         auto hawaii=[&]{
@@ -325,7 +367,7 @@ struct World
         if(force || ut!=gpu.utahSkip){
             gpu.earthImage(3,"data/slc.rgba",12288,10240,10,ut);
             gpu.earthImage(5,"data/basin.rgba",4096,4096,10,ut);
-            gpu.earthImage(6,"data/aerial.rgba",16384,11264,10,ut);
+            gpu.earthImage(6,"data/aerial.rgba",16384,11264,10,planet::earth::shared && planet::earth::tiles().airport?max(2,ut):ut);
             gpu.earthImage(30,"data/provo.bc7",16384,11264,9,ut,true);
             gpu.utahSkip=ut;
             if(gpu.trace)gpu.trace->sample(ut==5?"utah_overview":"utah_loaded");
@@ -341,6 +383,9 @@ struct World
             next=residentRoads;
         if(!force&&next==residentRoads)return;
         residentRoads=next;
+        uploadRoads(gpu,next);
+    }
+    void uploadRoads(GPU& gpu,roads::Region next){
         auto &region=roads::atlas(next);
         region.upload(gpu);
         // Keep only the resident region. Empty directories support older packs.
@@ -459,10 +504,15 @@ struct World
                 gpu.texture(GPU::basinSlot,512,512,patch.basins.data(),patch.basins.size()*16,false,1,false,false,1,DXGI_FORMAT_R32G32B32A32_FLOAT);
         }
     }
-    void stream(GPU &gpu, double lon, double lat, double alt, bool editorOverview=false)
+    #include "streaming/earth_shared.inl"
+    void stream(GPU &gpu, double lon, double lat, double alt, bool editorOverview=false,double zoom=1,bool requireContact=false)
     {
-        if(native&&native->global()){native->stream(gpu,lon,lat,editorOverview);return;}
+        if(native&&native->global()){native->stream(gpu,lon,lat,editorOverview,false,requireContact?0.:alt);return;}
         if (local.empty()) return;
+        if(planet::earth::shared){
+            streamShared(gpu,lon,lat,requireContact && body!=Body::Earth?0.:alt,zoom);
+            return;
+        }
         if(body==Body::Earth)streamRoads(gpu,lon,lat);
         if (job.valid())
         {
@@ -545,7 +595,7 @@ struct World
         if (local.empty()) return sample((short *)base.data(), 5760, 2880, u, v, true);
         bool planet = body != Body::Earth;
         double h = sample((short *)base.data(), planet ? 14400 : 10800, planet ? 7200 : 5400, u, v, true);
-        double s = wrap(360 * u - patch.x / 240.) * 240 / 2048 + .5, t = (43200 * v - patch.y) / 2048 + .5;
+        double s = wrap(360 * u - patch.x / 240.) * 240 / 2048 + .5, t = (43200 * v - patch.sampleY()) / 2048 + .5;
         if (planet)
         {
             // BE240 heights are grid posts, unlike the cell-centered Earth data.
@@ -592,7 +642,7 @@ struct World
     LakeCell lakeAt(double lon,double lat) const
     {
         int x=int((wrap(lon)+180)*240)%86400,y=clamp(int((90-lat)*240),0,43199);
-        int i=(x-patch.x+43200+86400)%86400-43200+1024,j=y-patch.y+1024;
+        int i=(x-patch.x+43200+86400)%86400-43200+1024,j=y-patch.sampleY()+1024;
         return !patch.lakes.empty() && i>=0 && i<2048 && j>=0 && j<2048 ?
             patch.lakes[j*2048+i] : WaterAtlas::get().at(x,y);
     }
@@ -603,7 +653,7 @@ struct World
         return WaterAtlas::get().regional[int((41-lat)*5120/.95)*6144+int((lon+112.5)*6144/1.25)];
     }
     float oceanExposure(double lon,double lat,float east,float north) const {
-        double u=wrap(lon+180-patch.x/240.)*240+1023.5,v=(90-lat)*240-patch.y+1023.5;
+        double u=wrap(lon+180-patch.x/240.)*240+1023.5,v=(90-lat)*240-patch.sampleY()+1023.5;
         double edge=min({u,v,2047-u,2047-v});
         if(edge<=2 || patch.lakes.empty())return 1;
         int i=int(u),j=int(v);
@@ -722,7 +772,7 @@ struct World
         const double angle = lat * rad;
         double u = (lon + 112.5) / 1.25, v = (41 - lat) / .95;
         double s = wrap(lon + 180 - patch.x / 240.) * 240 / 2048 + .5;
-        double t = ((90 - lat) * 240 - patch.y) / 2048 + .5;
+        double t = ((90 - lat) * 240 - patch.sampleY()) / 2048 + .5;
         bool full = body == Body::Earth && edge(u, v) == 1;
         bool detail = !patch.pixels.empty() && edge(s, t) == 1;
         double dx = full ? 1.25 / 12288 : (detail ? 1. / 240 : 1. / 30);
@@ -919,7 +969,7 @@ struct Camera
                    {-aspect * .62f, aspect * .62f, -.62f, .62f},
                    {float(lon), float(lat), float(alt), float(alt - ground)},
                    {},
-                   {tile.x / 240.f - 180, 90 - tile.y / 240.f, 1.f + int(planet), 0}};
+                   {tile.x / 240.f - 180, 90 - tile.sampleY() / 240.f, 1.f + int(planet), 0}};
         if (!vr)
         {
             f.frustum.x /= float(viewZoom);
@@ -958,6 +1008,13 @@ struct Camera
             auto &a=*w.native;
             f.patch.z=2;
             if(a.surface){
+                // In Shared orbital transit the previous tangent chart can
+                // be on the far side of the planet. Use the observer basis.
+                backdropOnly=backdropOnly || (planet::earth::shared && alt>=90000);
+                if(planet==Body::Titan && alt>=3000){
+                    auto [dx,dz]=w.siteXY(lon,lat);
+                    backdropOnly|=alt>=30000||max(abs(dx),abs(dz))>16000;
+                }
                 f.backdropOnly=backdropOnly;
                 auto [x,z]=backdropOnly?pair<float,float>{0.f,0.f}:w.siteXY(lon,lat);
                 a.east=x;a.north=z;

@@ -4,6 +4,12 @@ The AH-64 is by request only, pending license confirmation. It is excluded from 
 
 Use [FlightLab](../user/FlightLab.md) for fixed-wing trim, performance maps, control response, and tuning.
 
+## Fighter approach instruments
+
+The F-14B, F-15D and F-16 have a simulated preset for KSLC runway 34R. Within 80 nautical miles, the HSI range drums show slant distance to the threshold. The F-14B bearing pointer indicates true direction to the threshold. The F-15D and F-16 show the runway course and a correction to the centreline. The F-16 glide index follows the airport's slope with a 15 m threshold crossing height. Corrections centre behind the threshold. Outside coverage or without the airport, range reads zero and the range flag appears where fitted.
+
+The frequency drums show the XML radio preset. This exercise uses geometric guidance, with no live tuning, radio propagation or connection to the separate waypoint displays. The F-14B oxygen indicator starts at an assumed 10 litres and declines at 0.5 litres per simulated hour. See [native instrument settings](../reference/NativeVehicle.md#approach-instruments-and-oxygen) for configuration.
+
 ## Native PCFS vehicles
 
 Run `Run-Sim2027.cmd --vehicle Corvette` and hold **S** until the engine catches. Expect about 900 RPM in neutral. Press **1** and use **A** or a mapped accelerator. Run `build\Release\Sim2027.exe --inspect-vehicle vehicles\Corvette\CorvetteC6.veh` for model dimensions, motor connections, fuel mode, instruments and profiles. See the [legacy XML inventory](../reference/VehicleSchema.md) for the original field names.
@@ -32,7 +38,19 @@ For aircraft with verified exterior FBX control-point indices, set `MeshContacts
 
 ### Vehicle accessory switches and lighting
 
-The Corvette uses **J** for headlamps and tail lamps, **K** for high-beam selection and **I** for the cabin light. All start off. High beams require the master switch and retain their selection when it is off. Braking brightens the rear lenses even with the master off. Shift with Minus or Equals adjusts instrument brightness.
+Use [Run-Car-Lights.cmd](../../scripts/launch/Run-Car-Lights.cmd) to start on foot facing the Corvette and Bavaria at Salt Lake at dusk. Both have their low beams on. Walk to a door and press **Tab** to enter. Stop and press **Tab** again to inspect the lamps from outside.
+
+| Control (US keyboard) | Function |
+|---|---|
+| J | Headlamps and running lights |
+| Shift+J | Parking lights, independent of headlamps |
+| K | High-beam selection, effective with headlamps on |
+| Shift+K | Bavaria fog lamps |
+| I | Corvette cabin lamp |
+| Semicolon / apostrophe | Left / right turn signal. Press again to cancel. |
+| Backslash | Hazards. Switching off restores the selected turn signal. |
+
+The last two rows can be remapped under Car in Controls. Signal timing continues when the car is parked. Outside the test scenario the switches start off. The primary engine powers the daytime lamps when the headlamps are off. Brakes and reverse work with the master off. The Corvette flashes its outer red ring on the selected side while its inner and center brake lamps continue to show braking. Shift with Minus or Equals adjusts instrument brightness on both cars.
 
 Add a command under the existing `Commands/Cmds` and a fixture under the existing root `Lights` element. This example adds a work light without requiring a lens mesh.
 
@@ -91,6 +109,8 @@ Start with `Run-Sim2027.cmd --vehicle Bavaria`. The default runway start is cold
 
 | Control | Default |
 | --- | --- |
+| Seat belt | Shift+B |
+| Parking brake | P |
 | Gas / brake | A / Space |
 | Steer left / right | Comma / period |
 | Gear | 1 through 5, 0 for neutral, R for reverse |
@@ -104,7 +124,7 @@ Choose **Vehicle / Steering** and turn the wheel right during detection. Check f
 
 The native loader reads the piston engine, five forward gears, reverse, final drive and driven wheels. The empty torque table uses the legacy PCFS 20-point profile scaled to the defined peak torque. Fluid coupling and limited-slip torque transfer are approximations. The 2WD model does not engage the generic 4WD commands.
 
-Cockpit mirrors use adjustable rear cameras with one shared image per mirror for both VR eyes. They omit the host vehicle and use reduced terrain grids. Reverse enables BackupCam on NavCenter. The instrument textures use alpha for emission. Run `build/Release/Sim2027.exe --bavaria-test` for the automated drivetrain and input checks.
+Cockpit mirrors use adjustable rear cameras with one shared image per mirror for both VR eyes. They omit the host vehicle and use reduced terrain grids. Reverse enables BackupCam on NavCenter. The [instrument cluster](../developer/Bavaria-Panel.md) lights all ten symbols for 1.5 seconds when you engage the starter. The fuel warning comes on below 15 percent. Run `build/Release/Sim2027.exe --bavaria-panel-test` to check the gauges and warnings. Run `build/Release/Sim2027.exe --bavaria-test` for the automated drivetrain and input checks.
 
 ## F-16 startup
 
@@ -142,7 +162,7 @@ The runway uses the Ready for Takeoff profile with the canopy closed, flaps down
 
 Press **F1** from outside for the pilot view. Repeated presses cycle pilot look-down, rear operator, rear look-down and pilot. These are camera positions for one user. The views use the separate VR eye locations when a headset is active. G operates the gear, C the canopy and B the speed brake. F and Shift+F step through the declared flap positions. Automatic wing sweep follows the legacy Mach schedule from 20 to 68 degrees, with rate and flap limits from the aircraft file.
 
-The flight model combines the named surfaces into the existing wing solver. Sweep animates the wings. Individual foil forces, sweep-dependent aerodynamic coefficients, full instrument calibration, additional HUD modes and mission avionics remain pending. Radio and Function sources are inactive. The supplied interior lacks the CanopyHandle_Cylinder node, so its animation is skipped. The loader uses pilot and nozzle locations to identify auxiliary windshield or nozzle exports that use +Y forward.
+The flight model combines the named surfaces into the existing wing solver. Sweep animates the wings. Individual foil forces, sweep-dependent aerodynamic coefficients, full instrument calibration, additional HUD modes and mission avionics remain pending. The canopy actuator also slides the striped grip above the starboard hook panel. The loader uses pilot and nozzle locations to identify auxiliary windshield or nozzle exports that use +Y forward.
 
 Run `build\Release\Sim2027.exe --f14-test` to test both startup profiles, seats, paired steering, parking brake, takeoff, gear and sweep. The offscreen `--vehicle-test` saves F14B-prefixed captures in build.
 

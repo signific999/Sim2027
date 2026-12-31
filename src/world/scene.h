@@ -179,6 +179,8 @@ struct Scene
         return occupied < 0 ? nullptr : units.at(occupied).sim.get();
     }
     Session *walkingOn=nullptr;
+#include "scout_expedition.inl"
+#include "cargo_modules.inl"
     Session *nearby(const Camera &c) const {
         Session *best=nullptr;
         double range=600;
@@ -205,6 +207,13 @@ struct Scene
             }
         }
         walker.alt = w.surfaceAt(walker.lon,walker.lat,walker.alt-eyeHeight) + eyeHeight;
+        if(carrierIndex>=0){
+            auto &s=*units[carrierIndex].sim;
+            auto q=s.vehicle.body.attitude;
+            V p=q.inverse().rotate(delta(s.origin,walker)-Z*eyeHeight);
+            if(s.cargo.ramp==1&&abs(p.x)<1.65&&abs(p.y)<4.50)
+                walker.alt+=(-3.77-.13/1.2*max(0.,abs(p.y)-3.30)-p.z)/q.rotate(Z).z;
+        }
     }
     static Camera location(const Element &e, Camera base)
     {
@@ -251,6 +260,7 @@ struct Scene
             units.push_back({config.vehicle, sim, false});
             occupied = viewed = 0;
             mode = "Follow";
+            initCargo(w);
             return;
         }
         auto root = Element::read(resolve("scenarios", config.scenario));
@@ -263,6 +273,7 @@ struct Scene
         for (auto &e : root.children)
         {
             if(e.tag=="Water" || e.tag=="cloudLayer" || e.tag=="airRegion" || e.tag=="volumetrics")continue;
+            if(e.tag=="parkedCargo")continue;
             if (e.tag == "pilot")
             {
                 if (pilotFound)
@@ -310,6 +321,13 @@ struct Scene
             if (sim->rig)
                 sim->rig->exteriorBump = float(a.num("bump", "0"));
             auto &body = sim->vehicle.body;
+            set<string> accessories;
+            for (auto &item:e.children) if (item.tag=="accessory") {
+                auto name=item.attr("name");
+                if (!sim->rig || !sim->rig->car.switches.count(name) || !accessories.insert(name).second)
+                    throw runtime_error("Unknown or duplicate accessory on "+id+": "+name);
+                sim->rig->car.switches.at(name)=true;
+            }
             set<string> initialized;
             for(auto &item:e.children)if(item.tag=="platform"){
                 auto level=sim->rig?sim->rig->level(item.attr("level")):nullptr;
@@ -422,6 +440,7 @@ struct Scene
             units[occupied].parked = false;
             mode = "Follow";
         }
+        initExchange(root,anchor,w,config);
     }
     bool stopped(const Session &s, World &w) const
     {
@@ -453,9 +472,11 @@ struct Scene
         for (int i = 0; i < int(units.size()); ++i)
         {
             auto &s = *units[i].sim;
+            if(i==roverIndex && (s.platform->cargo.coupled||s.platform->cargo.remote))continue;
             if (s.isDeck())continue; // Stations are selected with U, never vehicle boarding.
             if (!units[i].parked && !stopped(s, w))
                 continue;
+            if(s.platform && scoutBoarding(s,best)){candidate=i;continue;}
             for (double side : {-1., 1.})
             {
                 auto entry = door(s, side);
@@ -506,10 +527,30 @@ struct Scene
     // leaving space to approach the cockpit or walk under a high wing.
     bool clearOfHulls(const Camera &point) const
     {
+        if(standby&&standby->cargo.site.planet==point.planet){
+            auto &pod=standby->cargo;
+            V p=pod.orientation.inverse().rotate(delta(pod.site,point));
+            if(abs(p.x-.44)<7.6&&abs(p.y)<4.45&&p.z<0&&p.z>-5)return false;
+        }
         for (auto &u : units)
         {
             auto &s = *u.sim;
             V d = delta(s.origin, point);
+            if(s.platform){
+                V p=s.vehicle.body.attitude.inverse().rotate(d);
+                if(abs(p.x)<2.46&&abs(p.y)<1.37&&abs(p.z)<1.8)return false;
+                continue;
+            }
+            if(s.cargo.detached){
+                V p=s.cargo.orientation.inverse().rotate(delta(s.cargo.site,point));
+                if(abs(p.x-.44)<7.6&&abs(p.y)<4.45&&p.z<0&&p.z>-5)return false;
+            }else if(s.cargo.installed){
+                V p=s.vehicle.body.attitude.inverse().rotate(d);
+                if(abs(p.x)<4.2 && abs(p.y)<4.5 && p.z<0){
+                    if(s.cargo.ramp==1&&abs(p.x)<1.4)continue;
+                    return false;
+                }
+            }
             if (abs(d.z) > 3 || d.length() > s.model.spec.bodyRadius + 2)
                 continue;
             V forward = s.vehicle.body.attitude.rotate(X);
@@ -597,6 +638,8 @@ struct Scene
                     found=tryAisle(offset);
                 }
                 if(!found){message="No clear standing space at this station";return;}
+            }else if(s->platform){
+                if(!scoutExit(*s,w,outside,clearExit)){message="Exit blocked - drive clear of bay";return;}
             }else if (!clearExit(outside))
                 outside = door(*s, -1);
             if (!clearExit(outside))
@@ -859,8 +902,15 @@ struct Scene
                 ground(w);
             }
         }
+        if(!review){
+            if(carrierIndex<0||!units[carrierIndex].sim->cargo.detached)scoutButtons(input::focused,vr);
+            else scoutHint.clear();
+            for(auto &unit:units)if(unit.sim->cargo.modular)moduleStep(*unit.sim,dt,w);
+            prepareCargo(min(dt,.1),w);
+        }
         for(auto &unit:units)if(!unit.sim->isDeck()){
             auto &s=*unit.sim;
+            if(s.platform&&s.platform->cargo.coupled)continue;
             s.origin.hour=hours;
             s.attach(nearby(s.origin));
             s.weatherClock=expedition.elapsed;
@@ -868,9 +918,27 @@ struct Scene
                 Camera loc=s.origin;loc.hour+=s.weatherClock/3600;
                 s.solarHeight=loc.frame(w,1,0).sun.y;
             }
-            if(!unit.parked)s.advance(dt,w);
+            if(s.model.raceta&&s.flyingSite&&s.activeEntry==3){
+                Camera pad=s.origin;pad.lon=s.siteLon;pad.lat=s.siteLat;
+                pad.alt=w.ground(pad.lon,pad.lat);
+                s.siteTraffic=false;
+                for(auto &other:units)if(other.sim.get()!=&s&&other.sim->platform!=&s&&other.sim->origin.planet==pad.planet){
+                    V v=delta(pad,other.sim->origin);
+                    if(hypot(v.x,v.y)<30+other.sim->model.spec.bodyRadius&&abs(v.z)<250)s.siteTraffic=true;
+                }
+            }
+            if(!unit.parked){
+                s.advance(dt,w);
+                if(!review&&transferReady()&&s.model.raceta&&s.flyingSite&&dt>0){
+                    double extra=s.advanceEntry(w,dt);
+                    hours+=extra/3600;
+                    s.origin.hour=hours;
+                }
+            }
             else if(s.model.raceta)s.mechanisms(dt);
+            else if(s.rig)s.rig->car.turnSignals.advance(dt);
         }
+        if(!review)followCargo();
         // Sample after all vehicles have advanced, independent of the viewed seat.
         for(auto &unit:units){
             auto &s=*unit.sim;
@@ -917,12 +985,40 @@ struct Scene
         auto &s=*units.at(viewed).sim;
         return max(8.,s.model.spec.bodyRadius*(s.rig?2.:2.65));
     }
+    double transferBearing=0;
     void positionOrbit(Camera &camera,World &w){
         const auto &target=viewOrigin();
         double heading=viewed<0 ? walker.yaw : units[viewed].sim->heading;
         double distance=orbitRange()*distanceScale;
         double bearing=azimuth+(mode=="Follow"?heading:0);
         double radius=bodyRadius(target.planet),r=radius+target.alt;
+        // Keep the vehicle in a stable frame as the local vertical flips at
+        // the anchor change. Use flight axes so this stays an exterior view.
+        if(viewed>=0){
+            auto &s=*units[viewed].sim;
+            if(s.model.raceta&&s.transfer){
+                double fade=clamp((s.transferFraction-.90)*10,0.,1.);
+                fade=fade*fade*(3-2*fade);
+                double relative=azimuth-(mode=="Follow"?0:transferBearing);
+                Q bodyView=s.vehicle.body.attitude*Q::rotation(Z*(-relative))*Q::rotation(Y*elevation);
+                Q horizon=Q::rotation(Z*(pi*.5-bearing))*Q::rotation(Y*elevation);
+                auto diff=bodyView.inverse()*horizon;
+                auto turn=2*atan2(diff.v.length(),abs(diff.w))*(diff.w<0?-fade:fade);
+                Q look=bodyView*Q::rotation(diff.v.unit()*turn);
+                V displacement=look.rotate(X)*(-distance);
+                camera=target;camera.mounted=false;camera.orbitPitch=true;
+                camera.translate(displacement.x,displacement.y);
+                camera.alt+=displacement.z;
+                auto axis=[&](V v){
+                    V a=look.rotate(v);
+                    return XMFLOAT4(float(a.x),float(a.z),float(a.y),0);
+                };
+                camera.flightAxes={axis(Y*-1),axis(Z),axis(X)};
+                camera.yaw=bearing;camera.pitch=-elevation;
+                return;
+            }
+            transferBearing=heading;
+        }
         // Reproject the constrained angle so no below-ground travel is banked.
         for(int pass=0;pass<3;pass++){
             camera=target;
@@ -966,8 +1062,8 @@ struct Scene
             if (mode == "Normal")
             {
                 V seat = s.rig ? (vr ? s.rig->vrSeat : s.rig->seat) : V{0, 0, seatHeight + 1.};
-                int mast=viewed==occupied?expedition.mast:0;
-                if(mast)seat=mast==1?V{-1.28,0,2.92}:V{-2.12,0,2.92};
+                int mast=viewed==occupied && s.model.options.mast?expedition.mast:0;
+                if(mast)seat=mast==1?s.model.options.mastForward:s.model.options.mastAft;
                 double stationYaw=0;
                 if(s.isDeck() && s.rig->view<s.rig->views.size() && s.rig->views[s.rig->view].name=="Weather Lookout")
                     stationYaw=pi*.5;
@@ -993,13 +1089,21 @@ struct Scene
         camera.viewZoom = gpu.binoculars ? 3. : zoom;
         double magnification = gpu.binoculars ? 3. : vr ? 1. : max(1., zoom);
         gpu.lights.clear();
+        if(standby && standby->cargo.site.planet==camera.planet){
+            modulePose(*standby,camera,gpu,w);
+            auto &pod=standby->rig->mountPod;
+            if(pod.pose.offset.length()<1600*magnification)
+                standby->rig->draw(gpu,standby->vehicle,pod.pose.offset*(-1),vr,magnification,false);
+        }
         for (auto &area : areas)
             area.append(camera, gpu, magnification);
         for (auto &unit : units)
         {
             auto &s = *unit.sim;
             V offset = delta(camera, s.origin) * -1.;
-            if (offset.length() > (s.rig ? 15000. : 5000.) * magnification)
+            if(s.cargo.modular)modulePose(s,camera,gpu,w);
+            if (offset.length() > (s.rig ? 15000. : 5000.) * magnification &&
+                !(s.cargo.detached&&s.rig->mountPod.pose.offset.length()<1600*magnification))
                 continue;
             size_t firstPart = gpu.parts.size(), firstMesh = gpu.meshes.size();
             // The port hatch is fully clear before the walker reaches its swing.
@@ -1082,12 +1186,15 @@ struct Scene
                 s.rotorDisplays(gpu);
                 if (s.rig && camera.mounted)
                     s.rig->cockpitViews(gpu, s.vehicle, offset, firstMesh, vr, s.origin.alt, s.environment().wind);
+                if(viewed==roverIndex&&occupied==viewed&&camera.mounted)
+                    for(size_t j=firstMesh;j<gpu.meshes.size();++j)gpu.meshes[j].transform.x.w=1;
                 gpu.focusVehicle(SceneryArea::pack(offset * (-1), s.model.spec.bodyRadius * 1.05), firstPart, firstMesh,
                                  camera.mounted);
             }
         }
         effects.draw(gpu,camera);
         if(viewed==occupied)expedition.draw(gpu,w,camera,driver(),vr);
+        if(carrierIndex>=0&&!units[carrierIndex].sim->cargo.detached)scoutGuidance(gpu,camera,vr);
         // Blend distant panes first. Preserve author order for coincident layers.
         if (units.size() > 1)
         {
@@ -1101,6 +1208,7 @@ struct Scene
     }
     string status(World &w) const
     {
+        if(occupied<0&&!scoutHint.empty())return scoutHint;
         string text = message;
         if (viewed != occupied)
             text = "Viewing " + units[viewed].id + "  F1 return";

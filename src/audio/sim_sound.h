@@ -197,7 +197,7 @@ struct Bank {
                 if(files.empty())return;
                 p=files.front();
             }
-            auto xml=pilot::Element::read(p);
+            auto xml=fleet::resolvedVehicle(p);
             auto profile=fleet::legacy::soundProfile(p,xml);
             rocket=xml.attr("FlightSystem")=="Raceta";
             if(rocket && !exhaust.read("sounds/Raceta/exhaust.wav"))
@@ -484,6 +484,7 @@ struct Target {
         filter=lerp(cabin?.92:filter,cabin?closedFilter:min(closedFilter,filter),seal);
     }
     unsigned boom=0;
+    double dockingInterval=0;
 };
 struct Track {
     deque<Emission> history;
@@ -533,7 +534,26 @@ inline double v8Blend(double rpm,double start,double end){
 #include "piston_rotor_voice.inl"
 #include "rocket_voice.inl"
 #include "jet_accessories.inl"
+// Cab-only proximity cue. Distance sets the pulse spacing in seconds.
+// Complete each short envelope before stopping to avoid switch clicks.
+inline double dockingPeriod(const fleet::Session::CargoPanel &bay,int gear,bool driver){
+    bool inward=(gear<0&&abs(bay.yaw)<60)||(gear>0&&abs(bay.yaw)>120);
+    if(!driver||!inward||bay.detached||bay.changing||bay.coupled||bay.ramp!=1||
+       bay.port<=-.25||bay.port>=9||abs(bay.forward)>=2.8)return 0;
+    return .125+.085*abs(bay.port);
+}
+struct DockingPulse {
+    int remaining=0,age=rate;
+    double sample(double interval){
+        if(interval<=0)remaining=0;
+        else if(remaining--<=0){remaining=int(rate*interval);age=0;}
+        if(age>=rate*7/100)return 0;
+        double t=double(age++)/rate;
+        return .094*min(sat(t/.005),sat((.07-t)/.015))*sin(2*pi*880*t);
+    }
+};
 struct Voice {
+    DockingPulse parking;
     RocketVoice rocket;
     JetAccessories accessories;
     shared_ptr<Bank> bank;
@@ -968,7 +988,8 @@ struct Voice {
             side+=.001*(direction-side);
             filteredSide+=cutoff*(difference[i]-filteredSide);
             double bias=side*rush*(noise*.35+(t.openSide?eddy*2.:0.))-filteredSide;
-            dst[2*i]+=float((low+bias)*left);dst[2*i+1]+=float((low-bias)*right);
+            double proximity=parking.sample(t.dockingInterval);
+            dst[2*i]+=float((low+bias+proximity)*left);dst[2*i+1]+=float((low-bias+proximity)*right);
         }
     }
 };
@@ -1091,6 +1112,7 @@ struct System {
                 double c=a.density>0?sqrt(1.4*a.pressure/a.density):340;
                 Emission e{now,c,fleet::delta(anchor,s.origin),body.velocity,body.attitude.rotate(X),capture(s)};
                 auto t=tracks[i].hear(e,listener,velocity,right,camera.mounted&&scene.viewed==int(i));
+                if(s.platform)t.dockingInterval=dockingPeriod(s.platform->cargo,s.vehicle.gear,t.cabin&&scene.occupied==int(i));
                 if(bank->electric&&!t.cabin){
                     if(vacuumSurface(s.origin.planet))t.gain=0;
                     if(s.origin.planet==Body::Mars)t.gain*=.15;
@@ -1427,7 +1449,44 @@ int drivetrainPreview(fs::path file,bool helicopter){
 
 int test(bool device){
     auto check=[](bool ok,const char *msg){if(!ok)throw runtime_error(msg);};
+    {
+        DockingPulse pulse;
+        fleet::Session::CargoPanel bay;
+        bay.ramp=1;bay.port=8;
+        check(dockingPeriod(bay,-1,true)>.7&&!dockingPeriod(bay,1,true)&&!dockingPeriod(bay,-1,false),"Docking cue cabin and approach gating");
+        bay.yaw=180;bay.port=.25;
+        check(dockingPeriod(bay,1,true)>.12&&dockingPeriod(bay,1,true)<.15,"Nose-first proximity cue");
+        bay.coupled=true;
+        check(!dockingPeriod(bay,1,true),"Secured rover quiet");
+        double nearLevel=0,farLevel=0;
+        for(int i=0;i<rate;i++)nearLevel+=abs(pulse.sample(.125));
+        pulse={};
+        for(int i=0;i<rate;i++)farLevel+=abs(pulse.sample(.8));
+        check(farLevel>0&&nearLevel>3*farLevel&&pulse.sample(0)==0,"Docking proximity pulse");
+    }
     testRocketSound();
+    if(fs::is_regular_file("vehicles/Raceta/ScoutCarrier.veh")){
+        auto base=make_shared<Bank>(),carrier=make_shared<Bank>();
+        base->load("Raceta/Raceta.veh");
+        carrier->load("Raceta/ScoutCarrier.veh");
+        check(base->rocket && carrier->rocket && !carrier->motor &&
+              carrier->nextMotor==base->nextMotor && carrier->nextMotor>0 &&
+              carrier->wind==base->wind && carrier->insulation==base->insulation &&
+              carrier->exhaust.data==base->exhaust.data,"Carrier audio inheritance");
+        // Identical thrust on fresh voices should produce the same audible ignition.
+        auto ignition=[](const shared_ptr<Bank> &bank){
+            Mixer mixer;
+            Target t;t.bank=bank;t.gain=1;
+            array<float,block*2> samples{};
+            mixer.mix({t},samples.data(),.65);
+            t.x.rocket.main=.75f;
+            mixer.mix({t},samples.data(),.65);
+            return samples;
+        };
+        auto samples=ignition(carrier);
+        check(samples==ignition(base) && any_of(samples.begin(),samples.end(),[](float y){return abs(y)>1e-6f;}),
+              "Carrier rocket ignition mismatch");
+    }
     testPistonSound();
     testTurboshaftSound();
     {

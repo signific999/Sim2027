@@ -360,6 +360,7 @@ inline void textAt(HDC dc, RECT area, string str, int height, int weight, COLORR
 struct Panel
 {
     Launch &config;
+    bool canResume=false;
     bool explicitEntry = false;
     fleet::StartInfo info;
     void profiles(HWND w, string id)
@@ -388,6 +389,18 @@ struct Panel
                                                {2, 2, 2, 1, 2, 1, 1, 2, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1},
                                                {2, 2, 2, 2, 2, 2, 2, 3, 2, 3, 3, 1, 1, 1, 1, 1, 1, 2},
                                                {3, 3, 3, 2, 2, 2, 2, 3, 2, 3, 3, 1, 1, 1, 1, 1, 1, 3}};
+    static Graphics recommended(bool vr,const filesystem::path& seed="initial-graphics.txt"){
+        ifstream file(seed);
+        int tier,image,stereo;
+        string tag;
+        if(!(file>>tier)||tier<0||tier>3)return graphicsValues(Launch{});
+        if(file>>tag>>image>>stereo && tag=="EARTH1" && image>=0 && image<=3 && stereo>=0 && stereo<=3){
+            auto v=profilesGfx[vr?stereo:tier];
+            v[17]=image;
+            return v;
+        }
+        return profilesGfx[tier];
+    }
     static int qualityIndex(const Graphics &v)
     {
         for (int i = 0; i < 4; ++i)
@@ -414,6 +427,11 @@ struct Panel
         a.beams = v[15];
         a.cityGlow = v[16];
         c.imageryQuality = v[17];
+    }
+    static void initialGraphics(Launch& c,bool headset,const filesystem::path& personal,
+                                const filesystem::path& seed="initial-graphics.txt"){
+        if(filesystem::exists(personal/"scenery.txt"))c.loadDensity(personal);
+        else if(filesystem::exists(seed))applyGraphics(c,recommended(headset,seed));
     }
     static INT_PTR CALLBACK scenery(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     {
@@ -487,6 +505,9 @@ struct Panel
             for (auto n : {"Off", "Low", "Balanced", "High + heat shimmer"})
                 append(w, 1210, n);
             for(auto n : {"1/8", "1/4", "1/2", "Full"})append(w,1217,n);
+            append(w,1218,"Classic");append(w,1218,"Shared (default)");
+            choose(w,1218,planet::earth::shared?1:0);
+            EnableWindow(GetDlgItem(w,1218),planet::earth::forced<0);
             showValues(graphicsValues(*cfg));
             return TRUE;
         }
@@ -498,6 +519,7 @@ struct Panel
             EndDialog(w, 0);
             return TRUE;
         }
+        if (id == 1219){showValues(recommended(cfg->vr));return TRUE;}
         if (id == 1216)
         {
             showValues(graphicsValues(Launch{}));
@@ -530,6 +552,7 @@ struct Panel
             return FALSE;
         auto &c = *cfg;
         applyGraphics(c, v);
+        if(planet::earth::forced<0)planet::earth::shared=sel(w,1218)==1;
         EndDialog(w, 1);
         return TRUE;
     }
@@ -1561,6 +1584,9 @@ struct Panel
             throw runtime_error("Choose free camera for an orbital view, or select a surface entry for the vehicle.");
         config.fullscreen = sel(w, 1009) == 1;
         config.vr = vr;
+        // The interactive launcher learns the display mode only at launch.
+        if(vr && !filesystem::exists(input::profile().parent_path()/"scenery.txt") &&
+           filesystem::exists("initial-graphics.txt"))applyGraphics(config,recommended(true));
         config.width = GetDlgItemInt(w, 1010, nullptr, FALSE);
         config.height = GetDlgItemInt(w, 1011, nullptr, FALSE);
         config.validate();
@@ -1676,6 +1702,7 @@ struct Panel
             self = (Panel *)lp;
             SetWindowLongPtr(w, DWLP_USER, lp);
             self->init(w);
+            for(int id:{1032,1033})ShowWindow(GetDlgItem(w,id),self->canResume?SW_SHOW:SW_HIDE);
             return TRUE;
         }
         if (!self)
@@ -1791,6 +1818,16 @@ struct Panel
         }
         if(id==1030){
             openFlightLab(w,self->config.vehicle);
+            return TRUE;
+        }
+        if ((id==1032 || id==1033) && self->canResume)
+        {
+            auto &c=self->config;
+            c.vr=id==1033;
+            c.fullscreen=sel(w,1009)==1;
+            c.width=GetDlgItemInt(w,1010,nullptr,FALSE);
+            c.height=GetDlgItemInt(w,1011,nullptr,FALSE);
+            EndDialog(w,2);
             return TRUE;
         }
         if (id == IDOK || id == 1013)
@@ -1912,11 +1949,12 @@ inline LRESULT CALLBACK shortcuts(int code, WPARAM wp, LPARAM lp)
     }
     return CallNextHookEx(nullptr, code, wp, lp);
 }
-inline bool show(Launch &c)
+inline bool show(Launch &c,bool canResume,bool &resuming)
 {
     INITCOMMONCONTROLSEX common{sizeof(common), ICC_TAB_CLASSES | ICC_DATE_CLASSES | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&common);
     Panel panel{c};
+    panel.canResume=canResume;
     auto hook = SetWindowsHookEx(WH_MSGFILTER, shortcuts, nullptr, GetCurrentThreadId());
     auto result =
         DialogBoxParamA(GetModuleHandle(nullptr), MAKEINTRESOURCEA(101), nullptr, Panel::proc, (LPARAM)&panel);
@@ -1924,6 +1962,7 @@ inline bool show(Launch &c)
         UnhookWindowsHookEx(hook);
     if (result < 0)
         throw runtime_error("Cannot create launcher. Error " + to_string(GetLastError()));
-    return result == 1;
+    resuming=result==2;
+    return result == 1 || resuming;
 }
 } // namespace launcher

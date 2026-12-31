@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -9,6 +9,7 @@ using System.Drawing;
 using System.Windows.Forms;
 using System.Security.Cryptography;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
 class Setup : Form {
@@ -29,36 +30,72 @@ class Setup : Form {
         public ulong total,available,page,pageFree,virtualSize,virtualFree,extended;
     }
     static readonly string[] tiers={"Low","Balanced","High","Ultra"};
-    static int Hardware(out string summary){
-        var memory=new Memory{length=64};
+    // Match GPU::init's desktop high-performance preference, even on
+    // hybrid laptops. The XR runtime can still select another adapter.
+    [DllImport("dxgi.dll")]
+    static extern int CreateDXGIFactory2(uint flags,ref Guid iid,out IntPtr factory);
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct AdapterInfo {
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string name;
+        public uint vendor,device,subsys,revision;
+        public UIntPtr local,system,shared;
+        public long luid;
+        public uint flags;
+    }
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int Enumerate(IntPtr self,uint index,uint preference,ref Guid iid,out IntPtr adapter);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    delegate int Describe(IntPtr self,out AdapterInfo info);
+    static Delegate Method(IntPtr self,int slot,Type type){
+        return Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(self),slot*IntPtr.Size),type);
+    }
+    static ulong Graphics(out string name){
+        name="unknown GPU";
+        IntPtr f=IntPtr.Zero,a=IntPtr.Zero;
+        try{
+            Guid factory=new Guid("c1b6694f-ff09-44a9-b03c-77900a0a1d17");
+            Guid adapter=new Guid("29038f61-3839-4626-91fd-086879011a05");
+            if(CreateDXGIFactory2(0,ref factory,out f)<0)return 0;
+            if(((Enumerate)Method(f,29,typeof(Enumerate)))(f,0,2,ref adapter,out a)<0)return 0;
+            AdapterInfo info;
+            if(((Describe)Method(a,10,typeof(Describe)))(a,out info)<0 || (info.flags&2)!=0)return 0;
+            name=info.name;
+            return info.local.ToUInt64()>>20;
+        }catch(DllNotFoundException){}catch(EntryPointNotFoundException){}catch(COMException){}
+        finally{if(a!=IntPtr.Zero)Marshal.Release(a);if(f!=IntPtr.Zero)Marshal.Release(f);}
+        return 0;
+    }
+    static int Tier(ulong video,ulong ram,int cpu,out int imagery){
+        imagery=video>=12000 && ram>=15000?3:video>=8000 && ram>=15000?2:video>=4000 && ram>=7600?1:0;
+        return Math.Min(imagery,ram>=31000 && cpu>=12?3:ram>=15000 && cpu>=8?2:cpu>=4?1:0);
+    }
+    static int Hardware(out string summary,out int imagery){
+        var memory=new Memory{length=(uint)Marshal.SizeOf(typeof(Memory))};
         ulong ram=GlobalMemoryStatusEx(ref memory)?memory.total>>20:0;
-        long video=0;
-        try {
-            using(var adapters=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
-                @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")){
-                if(adapters!=null)foreach(string key in adapters.GetSubKeyNames()){
-                    if(key.Length!=4 || !key.All(char.IsDigit))continue;
-                    using(var gpu=adapters.OpenSubKey(key)){
-                        object size=gpu.GetValue("HardwareInformation.qwMemorySize");
-                        if(size is long)video=Math.Max(video,(long)size>>20);
-                    }
-                }
-            }
-        }catch(UnauthorizedAccessException){}catch(System.Security.SecurityException){}catch(IOException){}
+        string name;
+        ulong video=Graphics(out name);
         int cpu=Environment.ProcessorCount;
-        int tier=video>=12000 && ram>=31000 && cpu>=12?3:
-                 video>=8000 && ram>=15000 && cpu>=8?2:
-                 video>=4000 && ram>=7600 && cpu>=4?1:0;
-        summary=cpu+" threads, "+ram+" MiB RAM, "+(video==0?"unknown":video+" MiB")+" VRAM";
+        int tier=Tier(video,ram,cpu,out imagery);
+        summary=name+", "+cpu+" threads, "+ram+" MiB RAM, "+video+" MiB VRAM, imagery "+tiers[imagery];
         return tier;
     }
-    static void Seed(string root){
+    static int Hardware(out string summary){
+        int imagery;
+        return Hardware(out summary,out imagery);
+    }
+    static void Seed(string root,bool reassess=false){
         string file=Safe(root,"initial-graphics.txt");
-        if(File.Exists(file))return;
+        if(File.Exists(file)&&!reassess)return;
         string summary;
-        int level=Hardware(out summary);
-        using(var output=new StreamWriter(new FileStream(file,FileMode.CreateNew,FileAccess.Write)))
-            output.WriteLine(level);
+        int imagery;
+        int level=Hardware(out summary,out imagery);
+        using(var output=new StreamWriter(new FileStream(file,reassess?FileMode.Create:FileMode.CreateNew,FileAccess.Write))){
+            WriteProfile(output,level,imagery);
+        }
+    }
+    static void WriteProfile(TextWriter output,int level,int imagery){
+        output.WriteLine(level);
+        output.WriteLine("EARTH1 "+imagery+" "+Math.Max(0,level-1));
     }
     static string Group(XElement x) {return (string)x.Attribute("group");}
     static string Hash(string file) {
@@ -77,8 +114,7 @@ class Setup : Form {
     static XElement[] SelectParts(IEnumerable<string> ids) {
         var wanted=new HashSet<string>(ids);
         wanted.Add("core");wanted.Add("runtime");
-        // The same resolver is used by both installers and the size estimate.
-        if(wanted.Contains("venus"))wanted.Add("solar-terrain");
+        if(wanted.Contains("venus") || wanted.Contains("mercury"))wanted.Add("solar-terrain");
         if(wanted.Contains("solar-terrain"))wanted.Add("orbit");
         if(wanted.Any(id=>!options.Any(o=>Id(o)==id)))throw new Exception("Unknown selection");
         return parts.Where(p=>wanted.Contains(Group(p)) ||
@@ -254,6 +290,23 @@ class Setup : Form {
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
         if(args.Length>0){
             try{
+                if(args[0]=="--reassess" && args.Length==2){Seed(args[1],true);return 0;}
+                if(args[0]=="--profile-for" && args.Length==4){
+                    int image,threads=int.Parse(args[3]);
+                    if(threads<1)return 1;
+                    int tier=Tier(ulong.Parse(args[1]),ulong.Parse(args[2]),threads,out image);
+                    WriteProfile(Console.Out,tier,image);
+                    return 0;
+                }
+                if(args[0]=="--profile-test"){
+                    int image;
+                    if(Tier(24576,65536,32,out image)!=3 || image!=3 ||
+                       Tier(16384,16384,4,out image)!=1 || image!=3 ||
+                       Tier(8192,16384,8,out image)!=2 || image!=2 ||
+                       Tier(4096,16384,8,out image)!=1 || image!=1 ||
+                       Tier(0,65536,32,out image)!=0 || image!=0)return 1;
+                    return 0;
+                }
                 if(args[0]=="--hardware"){string info;int tier=Hardware(out info);Console.WriteLine(tiers[tier]+" / "+info);return 0;}
                 if(args[0]=="--verify-packs"){foreach(var p in parts)if(!Valid(Path.Combine(Local,NameOf(p)),p))throw new IOException(NameOf(p));return 0;}
                 if(args[0]=="--install" && args.Length>=3){

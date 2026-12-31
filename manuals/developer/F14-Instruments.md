@@ -8,7 +8,7 @@ The native XMLObject example is `vehicles/F14B/F14Bv6.veh`. Reload the vehicle a
 * Advanced turbofan `EgtLagSec` is a time constant in seconds for the temperature indicator only. Negative values fail loading. Missing or zero retains the instantaneous mapping. Positive values use a minimum of 0.2 s. Shutdown cools toward ambient with a 0 °C display floor. The simplified engine model has no separate ignition transient.
 * Active `F14VDI_ATTD` and `F14HSD` actions select the two square vector screens. Each requires a nonempty Materials list with distinct material names. The first argument is a positive update period in milliseconds (defaults 15 and 100 respectively). The third HSD argument supplies width/height (default 0.9, greater than zero through 2). The example uses zero quarter turns. Only the upright layout is implemented.
 
-The VDI shows attitude. Its 15 ms interval is inherited from the example, with no claim of historical accuracy. The HSD shows true heading, ground track, groundspeed and manually selected course and heading references. It can repeat the tactical display. Radio navigation and automatic steering are still absent. The four screens use the existing Raceta tile buffer, shared font and mesh shader. Each samples independently on simulation time, with a shared list for both eyes.
+The VDI shows attitude. Its 15 ms interval is inherited from the example, with no claim of historical accuracy. The HSD shows true heading, ground track, groundspeed and manually selected course and heading references. It can repeat the tactical display. The separate analogue HSI uses a [fixed geometric approach](../vehicles/Vehicles.md#fighter-approach-instruments). Radio tuning and automatic steering are absent. The four screens use the existing Raceta tile buffer, shared font and mesh shader. Each samples independently on simulation time, with a shared list for both eyes.
 
 ## Landing gear and speed brake
 
@@ -57,7 +57,7 @@ Load `RadarFlight.xml`. Press F1 to enter the cockpit from Follow, then Shift+F1
 | Numpad decimal | Pilot NAV or TID repeater |
 | Numpad 6 / 4, 3 / 1 | Heading bug and course in 5° steps |
 
-Windows key polling combines the two Enter keys. The loader reports a fallback to numpad 5 for the legacy NumPadEnter binding so Enter remains available for VR recentering.
+The radar lock command explicitly selects NumPad5. Windows key polling combines the two Enter keys. Older NumPadEnter declarations still report a fallback to numpad 5, leaving Enter available for VR recentering.
 
 ## Focused regression
 

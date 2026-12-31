@@ -5,10 +5,12 @@ namespace planet::d3d12 {
 // Atlas scenes already reserve t23 for the active system and t25 for
 // secondary imagery. The base and residuals stay separate from material LOD.
 struct RegionStream {
-    std::shared_ptr<roaming::VenusSurvey> owner;
+    // Keep only the active backing store alive for the borrowed raster views.
+    std::shared_ptr<const void> owner;
+    double radius=venus::radius;
     RegionCache cache;
     void update(GPU& gpu,double lon,double lat){
-        cache.stream(lon,lat,venus::radius,[&](int row,auto values){
+        cache.stream(lon,lat,radius,[&](int row,auto values){
             constexpr UINT width=venus::atlasWidth;
             UINT rows=UINT((values.size()+width-1)/width);
             auto staging=gpu.buffer(size_t(rows)*width*2);
@@ -29,8 +31,9 @@ struct RegionStream {
     }
 };
 inline bool bindVenus(GPU& gpu,RegionStream& stream){
-    stream.owner=std::make_shared<roaming::VenusSurvey>();
-    auto& maps=*stream.owner;
+    auto storage=std::make_shared<roaming::VenusSurvey>();
+    stream.owner=storage;
+    auto& maps=*storage;
     bool survey=!roaming::legacyVenus() && std::filesystem::exists("data/orbit/Venus.global");
     if(survey){
         auto base=readFile("data/orbit/Venus.global");
@@ -76,5 +79,22 @@ inline bool bindVenus(GPU& gpu,RegionStream& stream){
     gpu.texture(25,8192,4096,chain.data(),start+size_t(w)*h*4,true,levels,false,false,1,
                 DXGI_FORMAT_R8G8B8A8_UNORM);
     return true;
+}
+// A single header row followed by the same REG1 directory and bounded
+// slots used on Venus. No atlas belonging to the departing planet survives.
+inline void bindMercury(GPU& gpu,RegionStream& stream,double radius,bool enabled){
+    stream.radius=radius;
+    std::vector<std::int16_t> packed(venus::atlasWidth);
+    if(enabled && std::filesystem::exists("data/orbit/Mercury.regions")){
+        auto bytes=std::make_shared<std::vector<char>>(readFile("data/orbit/Mercury.regions"));
+        stream.owner=bytes;
+        auto layers=regions({reinterpret_cast<const unsigned char*>(bytes->data()),bytes->size()});
+        for(auto& layer:layers)if(layer.pixels.size()>4*1024*1024)
+            throw std::invalid_argument("Mercury regional slot exceeds 4 Mi pixels");
+        int first=appendRegions(packed,layers,stream.cache);
+        packed[venus::atlasWidth-1]=std::int16_t(first);
+    }
+    gpu.texture(23,venus::atlasWidth,int(packed.size()/venus::atlasWidth),packed.data(),
+                packed.size()*2,false,1,false,false,1,DXGI_FORMAT_R16_SNORM);
 }
 } // namespace planet::d3d12

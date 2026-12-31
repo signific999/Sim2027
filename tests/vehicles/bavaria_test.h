@@ -2,7 +2,7 @@
 #include "src/vehicles/drive.h"
 namespace fleet
 {
-inline int testBavaria()
+inline int testBavaria(bool panelOnly=false)
 {
     auto check = [](bool ok, string what) {
         if (!ok)
@@ -22,6 +22,9 @@ inline int testBavaria()
     input::bindings = {};
     input::value = {};
     array<bool, 256> keys{};
+    if(panelOnly){
+#include "bavaria_panel.inl"
+    }
     if (std::filesystem::exists("vehicles/ArmoredCar/ArmoredCar.veh"))
     {
         Session truck("ArmoredCar", entry, world);

@@ -21,7 +21,8 @@ int inspectorPage=0,weatherPage=0,regionSlot=0;
 
 int width, height, top, bottom, left, right, drag, hotX = -1, hotY = -1;
 int extent[2] = {266, 276}, tab[2] = {0, 2}, side[4] = {0, 0, 1, 1}, scroll[4] = {}, limit[4] = {};
-bool collapsed[2] = {}, full = false, expanded[32] = {true, false, true, false, true, true, true, true, true};
+constexpr int worldGroup=21; // 9 fixed groups and 12 regional shortcuts
+bool collapsed[2] = {}, full = false, expanded[worldGroup+worldCount] = {true, false, true, false, true, true, true, true, true};
 bool timeline = true;
 int rulerStart, rulerEnd;
 double midnight = 0, rate = 0;
@@ -673,6 +674,35 @@ struct Painter
                         add(string(u.id) + "   /   " + u.type, [i] { live::select(int(i)); }, live::follow == int(i));
                     }
                 });
+            const auto destinations=entriesByWorld();
+            const int active=int(v.c.planet);
+            auto worldSites = [&](int body) {
+                group(worldGroup+body, string(bodyNames[body])+" / Entries", [&](auto add) {
+                    for(int i:destinations[body]){
+                        const auto &p=places[i];
+                        add(entryLabel(i),[i]{run(100+i);},i==v.c.homeIndex,
+                            string(p.id)+" "+bodyNames[body]+" "+p.name);
+                    }
+                    for(auto &p:geography::landmarks())if(int(p.body)==body){
+                        add("Landmark / "+p.name,[p]{
+                            live::follow=-1;
+                            if(v.c.planet!=p.body)switchWorld(int(p.body));
+                            v.focus.reset();v.zoom=0;v.fly=false;v.map=true;
+                            v.c.lon=p.lon;v.c.lat=p.lat;v.c.pitch=-90*rad;v.c.yaw=0;
+                            v.span=max(12000.,p.impact.radius*1.6);
+                        });
+                    }
+                });
+            };
+            // Put the selected world's destinations above the long world list.
+            static int lastWorld=-1;
+            if(active!=lastWorld){
+                if(lastWorld!=-1)expanded[worldGroup+lastWorld]=false;
+                expanded[worldGroup+active]=lastWorld!=-1 || v.c.planet!=Body::Earth;
+                lastWorld=active;
+                scroll[0]=0;
+            }
+            worldSites(active);
             group(0, "WORLDS", [&](auto add) {
                 for (int i = 0; i < worldCount; i++)
                     add(
@@ -682,9 +712,13 @@ struct Painter
                             live::clockSync = false;
                             rate = 0;
                             switchWorld(i);
+                            expanded[worldGroup+i]=true;
+                            scroll[0]=0;
                         },
                         int(v.c.planet) == i);
             });
+            for(int body=0;body<worldCount;++body)
+                if(body!=active)worldSites(body);
             group(1, "Earth / Airports", [&](auto add) {
                 auto &sites = airfield::catalog().sites;
                 for (auto &site : sites)
@@ -719,10 +753,10 @@ struct Painter
             const char *regions[] = {"Earth / Salt Lake", "Earth / Utah Valley", "Earth / Hawaii",
                                      "Earth / NW Hawaii", "Earth / Europe", "Earth / Japan", "Earth / Other",
                                      "Moon / Copernicus", "Moon / Tranquility", "Moon / Other",
-                                     "Mars / Jezero", "Mars / Other","Outer moon surfaces","Orbital views","Venus / Surface"};
+                                     "Mars / Jezero", "Mars / Other"};
+            static_assert(9+size(regions)==worldGroup);
             auto region = [](const Destination &p) {
-                if(p.body==Body::Venus && !orbitEntry(p))return 14;
-                if(outerWorld(p.body))return orbitEntry(p)?13:12;
+                if(outerWorld(p.body))return -1;
                 if (p.body == Body::Moon)
                     return abs(p.lon+20)<3 && abs(p.lat-10)<3 ? 7 : abs(p.lon-23)<3 && abs(p.lat)<3 ? 8 : 9;
                 if (p.body == Body::Mars)
@@ -733,7 +767,7 @@ struct Painter
                 if (p.lon>129 && p.lon<146 && p.lat>30 && p.lat<46) return 5;
                 return 6;
             };
-            for (int k=0; k<int(size(regions)); ++k)
+            for (int k=0; q.empty() && k<int(size(regions)); ++k)
                 group(9+k, regions[k], [&](auto add) {
                     for (int i=0; i<int(places.size()); ++i)
                     {

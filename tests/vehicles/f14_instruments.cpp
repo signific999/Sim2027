@@ -157,7 +157,7 @@ int main(int argc,char **argv)
     r.power(v,env,.1);
     assert(hot>400 && engine.indicatedEgt<hot && engine.indicatedEgt>400);
     cout<<r.folder<<endl;
-    ifstream mesh(r.folder/"geometry.bin",ios::binary);
+    auto mesh=resource::stream(r.folder/"geometry.bin");
     legacy::Vertex vertex;
     int faces[4]={};
     while(mesh.read(reinterpret_cast<char*>(&vertex),sizeof vertex)){
@@ -189,6 +189,19 @@ int main(int argc,char **argv)
     auto duration=chrono::duration<double,micro>(chrono::steady_clock::now()-start);
     cout<<"Four screens: "<<duration.count()/720<<" us mean, "<<peak*16<<" peak bytes"<<endl;
     auto definition=pilot::Element::read(file);
+    for (auto limit : {"-1", "150", "200"})
+    {
+        auto malformed = definition;
+        for (auto &list : malformed.children)
+            if (list.tag == "MeshList")
+                list.children.back().attrs["MinViewRange"] = limit;
+        try {
+            legacy::assemble(file, malformed);
+            throw runtime_error("Accepted invalid interior LOD interval");
+        } catch (const runtime_error &error) {
+            if (string(error.what()).find("MinViewRange") == string::npos) throw;
+        }
+    }
     {
         auto malformed=definition;
         for(auto &controls:malformed.children)if(controls.tag=="Controls")

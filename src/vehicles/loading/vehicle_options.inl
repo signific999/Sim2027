@@ -125,5 +125,28 @@ inline VehicleOptions vehicleOptions(const fs::path &file,const E &root){
             if(o.titanSlip<0||o.titanSlip>1)throw runtime_error("TitanSlipAllowance outside [0,1]");
         }
     }
+    bool hasMount=false;
+    for(auto &m:root.children)if(m.tag=="ExpeditionMount"){
+        if(hasMount || !o.mast || !electric)
+            throw runtime_error("Expected a single ExpeditionMount with ExpeditionMast on an electric drive");
+        hasMount=true;
+        auto point=[&](const char *key){
+            istringstream in(m.attr(key));
+            V v;
+            string extra;
+            if(!(in>>v.x>>v.y>>v.z) || in>>extra || !(v.length()<100))
+                throw runtime_error(string("Invalid ExpeditionMount ")+key);
+            return v;
+        };
+        o.mastForward=point("Forward");
+        o.mastAft=point("Aft");
+        o.surveyCenter=point("Screen");
+        o.surveyWidth=attr(m,"Width");
+        double tilt=attr(m,"Tilt");
+        if(!(o.surveyWidth>=.1 && o.surveyWidth<=2 && abs(tilt)<=85 &&
+             (o.mastForward-o.mastAft).length()>.01))
+            throw runtime_error("Invalid ExpeditionMount dimensions");
+        o.surveyUp={sin(tilt*rad),0,cos(tilt*rad)};
+    }
     return o;
 }

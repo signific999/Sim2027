@@ -22,12 +22,22 @@ ParticleV vsParticle(uint id:SV_VertexID,uint instance:SV_InstanceID){
  float r=center.w;
  if(axis.w==6)r=max(r,d*.0024);
  if(axis.w==7)r=max(r,d*.0016);
+ // Aircraft lamps occupy one depth-tested quad per emitter. Keep an optical
+ // footprint at distance and taper the radiant energy of unresolved strips.
+ if(axis.w==8)r=max(r*3.6,d*.0028);
+ if(axis.w==9){
+   r=max(r*1.6,d*.00085);
+   tint.a*=min(1.,center.w*1.6/r)*saturate(l/max(.0001,r));
+ }
  o.clip=projectObject(p+side*r*uv.x+along*(r+l)*uv.y);
+ if(axis.w==9)o.clip=projectObject(p+side*r*uv.x+axis.xyz*uv.y);
  o.uv=uv;
  float air=patch.z==2?0:exp(-max(0,geo.z+p.y*.5)/9000.);
  float trans=exp(-d*air*(patch.z==3?.00009:.000055));
  float day=planetDay(sun.y);
  if(axis.w==6)tint.a*=lerp(1.,.055,day);
+ if(axis.w==8)tint.a*=lerp(1.,.48,day);
+ if(axis.w==9)tint.a*=lerp(1.,.065,day);
  if(axis.w==0||axis.w==1){
    float3 ambient=diffuseEnvironment(float3(0,1,0),day,.05+.24*day);
    float direct=day*(.28+.28*pow(saturate(dot(sun.xyz,ray/d)),3))*nearbyVisibility(p,float3(0,1,0));
@@ -52,11 +62,21 @@ float fxNoise(float2 p){
 float4 psParticle(ParticleV i):SV_Target{
  float2 uv=i.uv;
  float r2=dot(uv,uv);
- clip(1-r2);
+ if(i.params.x!=9)clip(1-r2);
  float z=sceneDepth.Load(int3(i.clip.xy,0));
  float dz=.08/max(z,1.e-9)-.08/max(i.clip.z,1.e-9);
  float a=i.color.a*i.params.w*saturate(dz/max(.015,.38*i.params.y));
  float kind=i.params.x;
+ if(kind==9){
+   float edge=1-smoothstep(.42,.85,abs(uv.x));
+   float glow=.12*exp2(-3*uv.x*uv.x);
+   return float4(i.color.rgb*(edge+glow)*i.color.a*saturate((dz+.003)/.006),0);
+ }
+ if(kind==8){
+   float core=1-smoothstep(.025,.085,r2);
+   float halo=.36*exp2(-6*r2)+.05*exp2(-2*r2);
+   return float4(i.color.rgb*(core+halo)*i.color.a*saturate((dz+.004)/.012),0);
+ }
  if(kind==7){
    float lens=1-smoothstep(.07,.18,r2);
    float halo=.22*exp2(-5*r2);

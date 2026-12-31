@@ -119,25 +119,51 @@ inline void readEquipment(const E &root, Rig &r, Assets &assets)
         if (fn == "IncreaseValue" && !args.empty())
             car.adjustments[args.front().text] = 0;
     }
+    using Input=Automobile::LightInput;
+    static const map<string,Input::Kind> channels={
+        {"Engine",Input::Engine},{"Brake",Input::Brake},{"Reverse",Input::Reverse},{"Always",Input::Always},
+        {"Running",Input::Running},{"DRL",Input::DRL},{"SignalLeft",Input::SignalLeft},{"SignalRight",Input::SignalRight},
+        {"LeftActive",Input::LeftActive},{"RightActive",Input::RightActive}};
     set<pair<string,bool>> accessoryKeys;
     for (const auto &cmd : car.commands) {
         if (cmd.fn != "ToggleAccessory") continue;
-        if (cmd.target.empty() || cmd.target == "Brake" || cmd.target == "Engine" || cmd.target == "Reverse" ||
+        if (cmd.target.empty() || channels.count(cmd.target) ||
             cmd.id.size()!=1 || cmd.id[0]<'A' || cmd.id[0]>'Z' || cmd.control ||
             !accessoryKeys.emplace(cmd.id,cmd.shifted).second)
             throw runtime_error("Invalid or duplicate ToggleAccessory key: " + cmd.id);
         car.switches.emplace(cmd.target,false);
     }
+    for(auto &panel:root.child("Avionics").children)if(panel.tag=="CarCluster"){
+        auto &c=car.cluster;
+        if(c.installed || panel.attr("Model")!="Coolant" || !assets.isCar || (!assets.inspect && !car.active()) || car.electric)
+            throw runtime_error("Invalid CarCluster model or drivetrain");
+        c.installed=true;
+        c.lowFuel=number(panel.attr("LowFuelPercent","15"),"LowFuelPercent")*.01;
+        if(!(c.lowFuel>0 && c.lowFuel<=1))throw runtime_error("Invalid LowFuelPercent");
+        for(auto key:{"Headlamps","HighBeam","Fog","Belt"})
+            if(!car.switches.count(key))throw runtime_error(string("Missing CarCluster switch ")+key);
+        set<string> names;
+        int i=0;
+        for(auto key:{"Low","High","Fog","Left","Right","Hazard","Belt","Park","Fuel","Engine"}){
+            auto name=panel.attr(key);
+            if(name.empty() || !names.insert(name).second)throw runtime_error(string("Invalid CarCluster node ")+key);
+            c.names[i++]=name;
+            assets.animated.emplace(0,name);
+        }
+    }
     for (auto &e : root.child("Lights").children) {
         if (e.tag!="Lens" && e.tag!="Spot" && e.tag!="Point") continue;
         auto &f=car.fixtures.emplace_back();
-        f.source=e.attr("Source"); f.requiresOn=e.attr("Requires"); f.unlessOn=e.attr("Unless");
-        auto valid=[&](const string &k){
-            return car.switches.count(k) || k=="Engine" || k=="Brake" || k=="Reverse" || k=="Always";
+        auto resolveInput=[&](const string &key)->Input{
+            auto k=e.attr(key);
+            if(k.empty() && key!="Source") return {};
+            if(car.switches.count(k)) return {Input::Switch,k};
+            if(auto it=channels.find(k);it!=channels.end()) return {it->second,{}};
+            throw runtime_error("Unknown light input on "+e.tag+" "+key+" "+k);
         };
-        if (!valid(f.source) || (!f.requiresOn.empty() && !valid(f.requiresOn)) ||
-            (!f.unlessOn.empty() && !valid(f.unlessOn)))
-            throw runtime_error("Unknown light input on "+e.tag+" "+f.source);
+        f.source=resolveInput("Source");
+        f.requiresOn=resolveInput("Requires");
+        f.unlessOn=resolveInput("Unless");
         if (e.tag=="Lens") {
             auto name=e.attr("Material"), mode=e.attr("Mode");
             if (name.empty()) throw runtime_error("Missing lens material");
@@ -180,7 +206,7 @@ inline void readEquipment(const E &root, Rig &r, Assets &assets)
         }
         bool island=e.attr("Bake")=="Island";
         if(island || e.attr("Bake")=="Hangar"){
-            if(e.tag!="Spot" || f.source!="Always" || !f.requiresOn.empty() || !f.unlessOn.empty()
+            if(e.tag!="Spot" || f.source.kind!=Input::Always || f.requiresOn.kind || f.unlessOn.kind
                || f.dayScale!=1 || f.size!=0 || f.rgb.x<=0)
                 throw runtime_error("Hangar bake requires fixed work lights");
             XMFLOAT4 tint{1,float(f.rgb.y/f.rgb.x),float(f.rgb.z/f.rgb.x),0};
