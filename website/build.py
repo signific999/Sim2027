@@ -4,7 +4,7 @@ from html import escape
 from worlds import systems, giants
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
-release=repo+'-Content/releases/tag/rc7-001'
+release=repo+'-Content/releases/tag/manager-001'
 # Slug, category, title, type, description, second paragraph, field exercise, screenshots
 fleet=[
 ('f14b','Air','F-14B Tomcat','Variable-sweep fighter',
@@ -151,7 +151,7 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/rc7-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
+<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/manager-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
 <main>{content}</main>
 <footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose vehicles, scenery and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>
@@ -188,6 +188,8 @@ page('index.html','Overview',f"""
 <p>Choose a vehicle to see its controls, capabilities and camera views. The AH-64 and Corvette are previews only.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
 <section id="content"><small>Content and tools</small><h2>What comes with RC7?</h2>
+<p><strong>Content Manager 1.0</strong> adds update notifications to the RC7 launcher. Download setup once, close Sim2027 and choose your existing folder. Confirm your packs and select Install / verify. Open Sim2027-Content.exe to see new packs and manage updates. Run-Sim2027.cmd checks daily. Only the manager updates automatically.</p>
+<p>The installers use a self-signed certificate. Windows may show an untrusted publisher warning. <a class="textlink" href="{release}">Check the installer SHA-256 and release notes →</a></p>
 <p>Take <a href="scout.html">Scout</a> to the dunes of Titan aboard <a href="raceta.html">Raceta</a>. Select Raceta + Scout rover and cargo pods together with Surfaces. For Mercury, choose Mercury surveys to add regional terrain and orbital imagery.</p>
 <p>Fly the <a href="p38.html">P-38 Lightning</a> or select Venus surveys for regional radar and stereo terrain. Setup adds Surfaces and Orbital Atlas automatically. Select Kestrel too for a drive at Venera 13.</p>\n<p>Select Scenery / Moon and Copernicus (4.47 GiB download, 7.94 GiB installed). Select Kestrel and Armored Car + EV with Moon for Copernicus. Select Explorer with Moon for LunarOrbit.</p>
 <p>Select Scenery / Mars and Jezero (3.78 GiB download, 7.94 GiB installed). Select Kestrel with Mars to explore Meridian House in Jezero. Moon and Orbital Atlas are independent options.</p>
@@ -197,7 +199,7 @@ page('index.html','Overview',f"""
 <p>Press <kbd>Ctrl+Tab</kbd> to switch between desktop and OpenXR during a session. RC4.2 also updates desktop mirroring in VR.</p>
 <p>Choose <a href="kestrel.html">Kestrel 6×6 Expedition Rover</a> under Cars and Trucks for a 362 KiB download. Drive it on Earth in Free exploration.</p>
 <p>RC4 adds Bavaria Sport, Armored Car with its electric variant, and Raceta. Choose Bavaria Sport, Hawaii and Truman together for the TrumanElevator scenario. Earth Starter pairs the Trainer with Utah scenery and global elevation data. Choose Marine / USS Harry S. Truman in setup and start TrumanPacific to command the carrier. Demo Vehicles groups Trainer and six optional samples. Choose F-14B, F-15D, F-16, P-38, P-51 or R44 individually. Select both F-14B and Truman for the TomcatPacific catapult start. Select Scenery / Hawaii together with Truman and the F-14B for four carrier scenarios off Oahu and Maui. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
-<p>Download the unsigned Windows installer and allow 36 GiB free for a full installation. Choose Install / verify, then open Run-Sim2027.cmd. Select the tools pack to run FlightLab experiments with these five aircraft.</p>
+<p>Download the Windows installer and allow 36 GiB free for a full installation. Choose Install / verify, then open Run-Sim2027.cmd. Select the tools pack to run FlightLab experiments with these five aircraft.</p>
 <a class="textlink" href="{release}">Read the release notes ↗</a></section></div>""",'Overview')
 page('gallery.html','Gallery',f"""
 <div class="wrap"><section><small>{len(gallery)} simulator captures</small><h1>Screenshot gallery</h1>

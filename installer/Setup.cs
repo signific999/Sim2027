@@ -12,10 +12,10 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
-class Setup : Form {
-    static readonly XElement catalog = XElement.Load(Assembly.GetExecutingAssembly().GetManifestResourceStream("catalog.xml"));
-    static readonly XElement[] options = catalog.Elements("option").ToArray();
-    static readonly XElement[] parts = catalog.Elements("part").ToArray();
+partial class Setup : Form {
+    static XElement catalog = XElement.Load(Assembly.GetExecutingAssembly().GetManifestResourceStream("catalog.xml"));
+    static XElement[] options = catalog.Elements("option").ToArray();
+    static XElement[] parts = catalog.Elements("part").ToArray();
     static string Local { get { return AppDomain.CurrentDomain.BaseDirectory; } }
     static string FormatBytes(long n) {return n >= 1073741824 ? (n/1073741824.0).ToString("0.00")+" GiB" : (n/1048576.0).ToString("0.0")+" MiB";}
     static long Bytes(XElement x) {return (long)x.Attribute("bytes");}
@@ -249,7 +249,12 @@ class Setup : Form {
     void Folder(TextBox box,int y,string path){
         Place(box,24,y,485,28,path);
         Place(new Button(),518,y-1,98,29,"Browse...").Click+=(s,e)=>{
-            using(var d=new FolderBrowserDialog()){d.SelectedPath=box.Text;if(d.ShowDialog()==DialogResult.OK)box.Text=d.SelectedPath;}
+            using(var d=new FolderBrowserDialog()){d.SelectedPath=box.Text;if(d.ShowDialog()==DialogResult.OK){
+                    box.Text=d.SelectedPath;
+#if CONTENT_MANAGER
+                    if(box==dest)try{Populate();}catch(Exception ex){Problem(ex);}
+#endif
+                }}
         };
     }
     Setup(){
@@ -260,17 +265,21 @@ class Setup : Form {
         Place(new Label(),24,119,590,24,"Install to a dedicated folder");Folder(dest,144,Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Sim2027-Preview"));
         Place(new Button(),24,185,144,32,"Earth starter").Click+=(s,e)=>Preset(false);
         Place(new Button(),179,185,144,32,"Full installation").Click+=(s,e)=>Preset(true);
-        Place(new Label(),338,191,280,25,"Or choose optional packs below.");
-        Place(list,24,228,592,259,"");list.CheckOnClick=true;list.IntegralHeight=false;
+        Place(new Label(),338,191,280,25,"Choose optional packs below.");
+        Place(list,24,228,592,259,"");list.CheckOnClick=true;list.IntegralHeight=false;list.HorizontalScrollbar=true;
         foreach(var o in options){
             long n=parts.Where(p=>Group(p)==Id(o)).SelectMany(p=>p.Elements()).Sum(y=>Bytes(y));
             string title=(string)o.Attribute("title");
             if(Id(o).StartsWith("vehicle-"))title=((string)o.Attribute("category")??"Vehicle")+"  /  "+title;
             list.Items.Add(title+"    "+FormatBytes(n)+(Required(o)?"   (required)":""),Required(o));
         }
-        list.ItemCheck+=(s,e)=>{if(Required(options[e.Index]))e.NewValue=CheckState.Checked;BeginInvoke(new Action(UpdateSize));};
+        list.ItemCheck+=(s,e)=>{
+#if CONTENT_MANAGER
+            if(loading)return;
+#endif
+            if(Required(options[e.Index]))e.NewValue=CheckState.Checked;BeginInvoke(new Action(UpdateSize));};
         Place(total,24,497,590,26,"");UpdateSize();
-        Place(new Label(),24,525,592,26,"Compatible scenarios are included automatically. Existing edits are preserved.");
+        Place(new Label(),24,525,592,26,"Close Sim2027 before installing. Unchecking a pack leaves it installed.");
         string summary;
         int tier=Hardware(out summary);
         Place(status,24,559,590,45,"New profiles start at "+tiers[tier]+"  /  "+summary);
@@ -281,13 +290,32 @@ class Setup : Form {
     async void Run(object sender,EventArgs args){
         var selection=Choice();string src=source.Text.Trim(),dir=dest.Text.Trim();
         if(src==""||dir==""){status.Text="Enter both paths.";return;}
+#if CONTENT_MANAGER
+        SetBusy(true);
+        try{
+            await Task.Run(()=>ManagedInstall(src,dir,selection,t=>Invoke(new Action(()=>status.Text=t))));
+            Populate();status.Text="Verified. Open Run-Sim2027.cmd to play or Sim2027-Content.exe to manage content.";
+        }catch(Exception e){Problem(e);}
+        finally{SetBusy(false);}
+#else
         busy=true;foreach(Control c in Controls)if(!(c is Label))c.Enabled=false;
         try{await Task.Run(()=>Install(src,dir,selection,t=>Invoke(new Action(()=>status.Text=t))));}
         catch(Exception e){status.Text="Stopped. Run again to continue.";MessageBox.Show(this,e.Message,Text);}
         finally{busy=false;foreach(Control c in Controls)c.Enabled=true;}
+#endif
     }
     [STAThread] static int Main(string[] args){
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+#if CONTENT_MANAGER
+        try{
+            int result=ManagerMain(args);
+            if(result>=0)return result;
+        }catch(Exception ex){
+            if(args.Length==0)MessageBox.Show(ex.Message,"Content Manager");
+            else Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
+#endif
         if(args.Length>0){
             try{
                 if(args[0]=="--reassess" && args.Length==2){Seed(args[1],true);return 0;}
@@ -311,7 +339,12 @@ class Setup : Form {
                 if(args[0]=="--verify-packs"){foreach(var p in parts)if(!Valid(Path.Combine(Local,NameOf(p)),p))throw new IOException(NameOf(p));return 0;}
                 if(args[0]=="--install" && args.Length>=3){
                     var selection=args.Skip(3).Contains("full")?parts:SelectParts(args.Skip(3));
-                    Install(args[1],args[2],selection,Console.WriteLine);return 0;
+#if CONTENT_MANAGER
+                    ManagedInstall(args[1],args[2],selection,Console.WriteLine);
+#else
+                    Install(args[1],args[2],selection,Console.WriteLine);
+#endif
+                    return 0;
                 }
                 return 2;
             }catch(Exception e){Console.Error.WriteLine(e);return 1;}

@@ -1,6 +1,20 @@
 # Sim2027
 
-**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/rc7-001/Sim2027-Setup.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
+**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/manager-001/Sim2027-Setup.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
+
+## Content Manager 1.0
+
+**Upgrading from RC7 or earlier?** Download the new setup once. Close the simulator and editors, choose the existing installation folder, confirm the selected packs and click **Install / verify**. This release keeps the RC7 simulator, world renderer, editors and assets. It adds a launcher check and installs `Sim2027-Content.exe` in that folder.
+
+Open **Sim2027-Content.exe** to find new content, verify files or change update preferences. **Run-Sim2027.cmd** starts the simulator and checks in the background once a day by default. Launching the simulator executable directly skips the check. The manager can update itself automatically. Simulator and content downloads require your approval.
+
+**Windows signature notice.** The two installers are signed with the project's self-signed certificate. Windows may report an untrusted publisher. Verify the downloaded setup against the SHA-256 below. You do not need to install the certificate or change Windows trust settings.
+
+```text
+f20752765a52c8a2913fd82478572b3062f2214b62fa0a0c65ed6de83141c482  Sim2027-Setup.exe
+```
+
+[Manager guide and offline instructions](https://github.com/signific999/Sim2027/blob/v2027-rc.7.1/installer/ContentManager.md) · [Release files and checksums](https://github.com/signific999/Sim2027-Content/releases/tag/manager-001)
 
 ## Raceta and Scout expedition
 
@@ -55,7 +69,7 @@ Setup also offers the F-14B, F-15D, F-16, P-51 and R44 individually. Select F-14
 
 Sim2027 is a Windows x64 simulator for flight, driving, marine operations and planetary exploration. It uses Direct3D 12 for desktop rendering and OpenXR for VR. The repository builds the simulator, FlightLab, VehicleEditor and WorldEditor.
 
-**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Planets and moons](https://signific999.github.io/Sim2027/worlds.html) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [RC7 downloads](https://github.com/signific999/Sim2027-Content/releases/tag/rc7-001)
+**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Planets and moons](https://signific999.github.io/Sim2027/worlds.html) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [Content Manager downloads](https://github.com/signific999/Sim2027-Content/releases/tag/manager-001)
 
 **This is the source distribution.** It contains no executable downloads, vehicle packs, recordings or scenery. You can compile and run the simulator and FlightLab command-line startup tests without installing any of those packs. A playable installation requires separate compatible content.
 
