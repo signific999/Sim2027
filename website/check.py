@@ -69,6 +69,10 @@ class References(HTMLParser):
             if ref.fragment and target.suffix == '.html':
                 assert 'id="'+ref.fragment+'"' in target.read_text('utf8'), (page, value)
 
+overview = (docs / 'index.html').read_text('utf8')
+for section in ('hardware', 'technology'):
+    assert f'href="#{section}"' in overview and f'id="{section}"' in overview, section
+
 for page in docs.glob('*.html'):
     References().feed(page.read_text('utf8'))
 print(f'Checked {len(slugs)} vehicle guides and {len(entries)} worlds with {len(seen)} distinct images.')

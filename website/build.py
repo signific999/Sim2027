@@ -175,6 +175,7 @@ page('index.html','Overview',f"""
 <p>Bank over Utah in the P-38 Lightning, take the helm off Oʻahu or land on the Moon. Explore Sim2027 from pavement level to orbit.</p>
 <div class="buttons"><a class="primary" href="tour.html">Start the tour →</a><a class="secondary" href="#fleet">Explore vehicles</a></div></div></div>
 <div class="wrap">
+<div class="overview-links"><a href="#technology">Technical overview</a><a href="#hardware">Hardware requirements</a><a href="#content">Installation</a></div>
 <section><small>Inside the simulator</small><h2>From runway to orbit</h2>
 <div class="features">
 <article>{image('oahu-sunbreak','Sunlight breaks through clouds above O\u02bbahu')}<h3>Weather and light</h3><p>Fly through low fog, watch haze soften the distant peaks and climb above a valley inversion. <a class="textlink" href="gallery.html#atmosphere">Compare four skies over Provo →</a></p></article>
@@ -188,6 +189,30 @@ page('index.html','Overview',f"""
 <section id="fleet"><small>Vehicle guide</small><h2>Choose your vehicle</h2>
 <p>Choose a vehicle to see its controls, capabilities and camera views. The AH-64 and Corvette are previews only.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
+<section id="technology"><small>Technical overview</small><h2>How the simulation works</h2>
+<div class="systems">
+<article><h3>Flight performance</h3><p>FlightLab lets you compare simulated aircraft performance with measured data. At 19,800 ft in a standard atmosphere, the clean P-38 reached 401.3 mph true airspeed in the calibration run. The 1944 flight test recorded 402.5 mph at the same power setting.</p><a href="{repo}/blob/main/manuals/user/FlightLab.md">See the P-38 tests</a></article>
+<article><h3>Grip and braking</h3><p>Braking and cornering draw on the same tire grip. Vehicle Lab reports each wheel's brake command and how much of its available grip it uses. Export a test to CSV to compare lateral acceleration and path error as the tires break away.</p><a href="{repo}/blob/main/manuals/user/VehicleLab.md">Explore vehicle tests</a></article>
+<article><h3>Wind, water and deck motion</h3><p>Set the surface wind in knots and the direction it blows from. Change the swell direction independently to put waves on Truman's beam or bow. On final approach in the F-14B, watch the landing area move against the horizon.</p><a href="{repo}/blob/main/manuals/user/Water.md">Try a beam sea</a></article>
+<article><h3>Atmosphere and visibility</h3><p>Regional haze reduces contrast over distance. Local fog can obscure a valley floor while the ridges stay clear. Volumetric lighting shows how sunlight scatters through the air as you climb out of the layer.</p><a href="{repo}/blob/main/manuals/user/Weather.md">Set up Utah valley fog</a></article>
+<article><h3>Planetary terrain</h3><p>Explore surface relief from orbit and then inspect it at rover height. The world guide identifies simulated terrain and distinguishes solid surfaces from the giant planets, where the close views show cloud tops and there is no landing surface.</p><a href="worlds.html">Compare altitude views</a></article>
+<article><h3>Recording and replay</h3><p>Press <kbd>Ctrl+Shift+F1</kbd> to record every unit in a scene, including parked vehicles. The recorder follows completed simulation updates. Replay a carrier recovery from another camera with the same scenario and assets installed.</p><a href="{repo}/blob/main/manuals/user/Recording-and-Playback.md">Review a flight</a></article>
+</div></section>
+<section id="hardware"><small>Before you install</small><h2>Hardware requirements</h2>
+<div class="hardware-grid">
+<div><h3>Desktop</h3><p>Use 64-bit Windows and a GPU with a Direct3D 12 driver supporting Shader Model 6.0. Allow <strong>36 GiB free</strong> for a full install, plus space for upgrade backups. Select fewer regions and vehicles to save space.</p>
+<h3>Optional VR</h3><p>Connect a compatible headset and activate its OpenXR runtime. Press <kbd>Ctrl+Tab</kbd> to switch between desktop and VR during a session. If the headset uses a different GPU, launch with <code>--vr</code>.</p>
+<h3>Tested PC</h3><p>Intel Core i9, 64 GB RAM and GeForce RTX 4090. Minimum CPU and memory requirements have yet to be benchmarked.</p></div>
+<div class="presets"><h3>Which preset will I get?</h3>
+<p>Content Manager chooses the highest row where your PC meets all three thresholds on first install. These are starting settings and carry no frame rate guarantee.</p>
+<table><caption>Memory in MiB. VRAM is dedicated graphics memory.</caption>
+<thead><tr><th scope="col">Preset</th><th scope="col">CPU<br>threads</th><th scope="col">RAM</th><th scope="col">VRAM</th></tr></thead>
+<tbody><tr><th scope="row">Ultra</th><td>12</td><td>31,000</td><td>12,000</td></tr>
+<tr><th scope="row">High</th><td>8</td><td>15,000</td><td>8,000</td></tr>
+<tr><th scope="row">Balanced</th><td>4</td><td>7,600</td><td>4,000</td></tr>
+<tr><th scope="row">Low</th><td colspan="3">Below Balanced</td></tr></tbody></table>
+<p>Satellite imagery depends on memory alone. For example, 8 CPU threads, 16 GiB RAM and 12 GiB VRAM start at High with Ultra imagery. Lower imagery resolution in the launcher to save VRAM.</p></div>
+</div><a class="textlink" href="#content">Choose what to install &darr;</a></section>
 <section id="content"><small>Content and tools</small><h2>What comes with RC7?</h2>
 <p><strong>Content Manager 2</strong> adds the standalone Scout option. If you have the original manager, open it and check for updates. For a first installation, download setup and choose an installation folder. Confirm your packs and select Install / verify. Open Sim2027-Content.exe to see new packs and manage updates. Run-Sim2027.cmd checks daily. Only the manager updates automatically.</p>
 <p>The installers use a self-signed certificate. Windows may show an untrusted publisher warning. <a class="textlink" href="{release}">Check the installer SHA-256 and release notes →</a></p>
