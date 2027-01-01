@@ -5,6 +5,8 @@
 #include "src/environment/weather.h"
 #include "src/environment/mars_wind.h"
 #include "src/world/scenery/foliage.h"
+#include "src/world/airports/fixture_range.h"
+#include "src/world/scenery/surface_profiles.h"
 #include "src/environment/ocean/waves.h"
 #include "src/environment/ocean/water_state.h"
 #include <DirectXMath.h>
@@ -43,8 +45,10 @@ struct Frame
     UINT cellFraction;
     // Keep the ephemeris out of the root constants. Shared with both eyes.
     XMFLOAT4 solar[18]{},siteSphere{};
+    int surfaceBody=-1; // Native atlas body ID, separate from patch.z
     bool backdropOnly=false; // CPU only, outside the root constants
     bool stereoEye=false; // CPU only, set by XR::eyeFrame
+    float opticalZoom=1; // Per-view zoom, independent of the eye frustum.
 };
 inline constexpr UINT frameWords=offsetof(Frame,solar)/4;
 static_assert(frameWords + 1 <= 64, "D3D12 root signature budget exceeded");
@@ -80,15 +84,29 @@ struct GPU
     ComPtr<ID3D12GraphicsCommandList> list;
     ComPtr<ID3D12Fence> fence;
     ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> terrain, sky, starPSO, part, field, fieldOpaque, fieldShadow;
+    ComPtr<ID3D12PipelineState> terrain, riverSurface, sky, starPSO, part, field, fieldOpaque, fieldShadow;
     enum class BuildingDetail { Automatic, Basic, Full };
     BuildingDetail buildingDetail=BuildingDetail::Automatic;
     bool showBuildingDetails() const{
         return density[1]>0 && (buildingDetail==BuildingDetail::Full ||
             (buildingDetail==BuildingDetail::Automatic && density[1]>=2));
     }
-    struct FieldBatch {XMFLOAT4 bounds; UINT buildings,first,signs,count; bool city=false,road=false,detail=false; UINT boards=0;};
+    struct FieldBatch {
+        XMFLOAT4 bounds;
+        UINT buildings,first,signs,count;
+        bool city=false,road=false,detail=false;
+        UINT boards=0,taxi=0;
+        float east=0,bottom=0,top=0;
+        float rangeSquared(const XMFLOAT4 &geo) const{
+            return airfield::rangeSquared(bounds,east,bottom,top,geo.x,geo.y,geo.z);
+        }
+    };
     vector<FieldBatch> airfieldBatches;
+    struct ExtraFixture {
+        float lon,lat;
+        UINT first,rails,total;
+    };
+    vector<ExtraFixture> roadFixtures;
     // origin.w selects a box (0), cylinder (1), light disc (2), HUD (3), boulder (5)
     // or textured box (-1-slot). Axis w values carry emission, ribs and bump.
     struct DrawPart
@@ -116,7 +134,7 @@ struct GPU
         bool combiner=false;
         bool cabinPane=false;
         bool castsShadow=true;
-        XMFLOAT4 optics[2]{};
+        XMFLOAT4 optics[3]{}; // final xyz are gun status, count and rotor speed
     };
     vector<MeshDraw> meshes;
     // Actual mesh draw calls for the last rendered eye, including cascades.
@@ -140,6 +158,7 @@ struct GPU
     SkyWeather weather;
     unsigned poolMask=0;
     float poolCeiling[4]{};
+    double surfaceClockOffset=0; // simulated hours from the starting date, including time controls
     double weatherLon=0,weatherLat=0,weatherEpoch=0;
     bool planetaryWeather=false;
     void loadWeather(){
@@ -238,7 +257,7 @@ struct GPU
     };
     static constexpr UINT mirrorBase = 237 + 3*4096 + 33;
     static constexpr UINT treadBase=mirrorBase+37;
-    XMFLOAT4 trackOffset{};
+    XMFLOAT4 trackOffset{},plantSource{};
     vector<unsigned> trackPage,surveyScreen;
     static constexpr UINT surveyBase=treadBase+1+4096;
     static constexpr UINT bridgeBase=surveyBase+512*320/4+16, bridgeCount=768*544;
@@ -249,6 +268,8 @@ struct GPU
     static constexpr UINT hangarBase=cabinBase+cabinSize+7, hangarSize=133*27*9+31*32*39;
     static constexpr UINT navBase=hangarBase+5+hangarSize+19,navPixels=640*400;
     static constexpr UINT hullBase=navBase+5*navPixels/4,hullCells=192*144*36/4;
+    static constexpr UINT seasonBase=hullBase+hullCells+2+fixtureCount;
+    static_assert(seasonBase==913092); // terrain/seasons.hlsli
     XMFLOAT4 shipPlot[19]{};
     bool binoculars=false;
     vector<unsigned> navScreen,operations;
@@ -274,7 +295,7 @@ struct GPU
     bool heatAllowed=true, opticalGlare=true;
     void beginObjects()
     {
-        surveyScreen.clear();bridgeScreen.clear();cabin[0]={};trackOffset={};
+        surveyScreen.clear();bridgeScreen.clear();cabin[0]={};trackOffset={};plantSource={};
         hangarGrid.reset();hangarPose[0]={};
         shipPlot[0]={};shipPlot[17]={};shipPlot[18]={};binoculars=false;
         sprites.clear();opticalSources.clear();fixtureUsed=0;wingLens[0]=wingLens[1]={};
@@ -333,7 +354,9 @@ struct GPU
     };
     map<string,MeshResources> meshCache;
     size_t generation=0;
-    static constexpr UINT maxModels=32, basinSlot=94, regionSlot=95, paints=96, modelStride=129;
+    static constexpr UINT maxModels=32, basinSlot=94, regionSlot=95, roadSlot=96, demSlot=100, paints=101, modelStride=129;
+    XMFLOAT4 surveyBounds{},surveyWindow{},riverGrid{};
+    int riverFlowRow=0;
     ComPtr<ID3D12PipelineState> meshPSO, glassPSO;
     void uploadMesh(const vector<char> &data)
     {
@@ -352,8 +375,9 @@ struct GPU
     }
     ComPtr<ID3D12DescriptorHeap> srv, rtv, dsv;
     ComPtr<ID3D12QueryHeap> timer;
-    Resource textures[paints+maxModels*modelStride], depth, indices, times;
     static constexpr UINT environmentSlot=paints+maxModels*modelStride;
+    static constexpr UINT groundSlot=environmentSlot+14;
+    Resource textures[groundSlot+1], depth, indices, times;
     Resource environmentCube,environmentDepth;
     Resource interiorCube,interiorFaceRT;
     UINT interiorFace=0;
@@ -390,7 +414,7 @@ struct GPU
         DX(queue->GetTimestampFrequency(&freq));
         times = buffer(t.Count * sizeof(UINT64), true);
         auto heap = [&](auto type, auto &h, bool visible = false) {
-            D3D12_DESCRIPTOR_HEAP_DESC d = {type, visible ? environmentSlot+14 : 18u,
+            D3D12_DESCRIPTOR_HEAP_DESC d = {type, visible ? groundSlot+1 : 18u,
                                             visible ? D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
                                                     : D3D12_DESCRIPTOR_HEAP_FLAG_NONE};
             DX(dev->CreateDescriptorHeap(&d, IID_PPV_ARGS(&h)));
@@ -644,7 +668,9 @@ struct GPU
             {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,95,0,environmentSlot+7},
             {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,8,0,environmentSlot+8},
             {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,4,96,0,environmentSlot+9},
-            {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,9,0,environmentSlot+13}};
+            {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,9,0,environmentSlot+13},
+            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,100,0,groundSlot},
+            {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,5,101,0,roadSlot}};
         D3D12_ROOT_PARAMETER params[2] = {};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         params[0].Constants = {0, 0, frameWords};
@@ -699,11 +725,11 @@ struct GPU
             {
                 d.InputLayout = {layout, 4};
             }
-            if (&result == &cloudBlend || &result == &particlePSO || &result == &starPSO || &result == &emitter || &result == &glare || &result == &field || &result == &glassPSO || &result == &overlay || &result == &transparentPart || &result == &clutter)
+            if (&result == &cloudBlend || &result == &particlePSO || &result == &starPSO || &result == &emitter || &result == &glare || &result == &field || &result == &glassPSO || &result == &overlay || &result == &transparentPart || &result == &clutter || &result==&riverSurface)
             {
                 if (&result == &overlay)
                     d.DepthStencilState.DepthEnable = false;
-                if (&result != &clutter)
+                if (&result != &clutter && &result!=&riverSurface)
                     d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
                 auto &blend = d.BlendState.RenderTarget[0];
                 blend.BlendEnable = true;
@@ -768,6 +794,19 @@ struct GPU
         create("Clutter",foliageDepth);
         if (density[0] || density[1] || density[2])
             initClutter();
+        // Six slice-major RGBA8 mip chains. Keep the original procedural
+        // ground when this optional library is absent or incomplete.
+        constexpr size_t groundBytes=6ull*4*((4*1024*1024-1)/3);
+        const char *groundFile="scenarios/ground-cover.rgba";
+        error_code ec;
+        if(filesystem::file_size(groundFile,ec)==groundBytes){
+            auto pixels=readFile(groundFile);
+            texture(groundSlot,1024,1024,pixels.data(),pixels.size(),true,11,false,false,6,DXGI_FORMAT_R8G8B8A8_UNORM);
+        }else{
+            if(!ec)cerr<<"Invalid ground-cover size, using procedural terrain"<<endl;
+            UINT empty[6]{};
+            texture(groundSlot,1,1,empty,sizeof(empty),true,1,false,false,6,DXGI_FORMAT_R8G8B8A8_UNORM);
+        }
         initRidge();
         initIris();
         initSkyAir();
@@ -784,6 +823,7 @@ struct GPU
         }
         selectOutput(DXGI_FORMAT_R8G8B8A8_UNORM, false);
         create("Terrain", terrain);
+        if(planet::earth::shared)create("River",riverSurface);
         create("Field",field);
         create("Field",fieldOpaque);
         create("Field",fieldShadow);
@@ -847,7 +887,7 @@ struct GPU
         fineHandle.ptr += descriptorStride;
         dev->CreateShaderResourceView(cockpitDepth.Get(), &resource, fineHandle);
         static_assert(mirrorBase == 237 + 3*particleLimit + 33);
-        lighting = buffer((hullBase+hullCells+2+fixtureCount)*sizeof(XMFLOAT4));
+        lighting = buffer((seasonBase+7)*sizeof(XMFLOAT4));
         {
             static constexpr unsigned baked[]={
 #include "src/vehicles/raceta/raceta_bake.h"
@@ -880,7 +920,7 @@ struct GPU
         resource.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         resource.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
         resource.Buffer = {};
-        resource.Buffer.NumElements = hullBase+hullCells+2+fixtureCount;
+        resource.Buffer.NumElements = seasonBase+7;
         dev->CreateShaderResourceView(lighting.Get(), &resource, handle);
         // Initialize t77-78 even on a clear day and t79-84 for inactive cameras.
         auto placeholder = srv->GetCPUDescriptorHandleForHeapStart();
@@ -892,6 +932,16 @@ struct GPU
         black.Texture2D.MipLevels = 1;
         for (int i = 0; i < 8; i++, placeholder.ptr += descriptorStride)
             dev->CreateShaderResourceView(nullptr, &black, placeholder);
+        for(int i=0;i<4;i++){
+            auto handle=srv->GetCPUDescriptorHandleForHeapStart();
+            handle.ptr+=(roadSlot+i)*descriptorStride;
+            black.Format=i==1?DXGI_FORMAT_R32G32B32A32_FLOAT:i==2?DXGI_FORMAT_R32G32_UINT:DXGI_FORMAT_R32_UINT;
+            dev->CreateShaderResourceView(nullptr,&black,handle);
+        }
+        auto emptySurvey=srv->GetCPUDescriptorHandleForHeapStart();
+        emptySurvey.ptr+=demSlot*descriptorStride;
+        black.Format=DXGI_FORMAT_R16_SNORM;
+        dev->CreateShaderResourceView(nullptr,&black,emptySurvey);
         auto emptyWeather=srv->GetCPUDescriptorHandleForHeapStart();
         emptyWeather.ptr+=75*descriptorStride;
         black.Format=DXGI_FORMAT_R8_UNORM;
@@ -1099,8 +1149,17 @@ struct GPU
         list->SetGraphicsRoot32BitConstants(0, frameWords, &frame, 0);
         list->SetGraphicsRootDescriptorTable(1, srv->GetGPUDescriptorHandleForHeapStart());
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        bool scatter = instances && frame.patch.z == 1 && frame.geo.w < 8500 && abs(frame.geo.y) < 65 &&
-                       (density[0] || density[1] || density[2]);
+        int surfaceId=frame.surfaceBody>=0 ? frame.surfaceBody : int(frame.patch.z)-1;
+        auto profileId=unsigned(surfaceId);
+        auto population=profileId<surfaceProfiles.size()?surfaceProfiles[profileId]:surface_detail::Profile{};
+        bool earthScatter=surfaceId==0 && frame.geo.w<8500 && abs(frame.geo.y)<65 &&
+                          (density[0] || density[1] || density[2]);
+        bool planetScatter=(surfaceId==1 || surfaceId==2) && surfaceDetail && population.abundance>0 &&
+                           ((density[2] && population.material && frame.geo.w<155) ||
+                            (population.flora && (density[0] || density[2]) && frame.geo.w<300));
+        bool scatter=instances && !studio && !frame.backdropOnly && (earthScatter || planetScatter);
+        bool stones=surfaceDetail && density[2] && population.material;
+        setSurfaceConstants(population,earthScatter);
         if (scatter && !reuseStereoShadows)
             populateClutter(frame);
         bool nearbyScatter = scatter && frame.geo.w < 750;
@@ -1119,7 +1178,13 @@ struct GPU
         DX(lighting->Map(0, nullptr, &data));
         memcpy(data, &header, sizeof(header));
         memcpy(static_cast<char *>(data) + sizeof(header), &focus.centerRadius, sizeof(XMFLOAT4));
-        XMFLOAT4 inset(fine && focus.cockpit ? float(cockpitTile) : 0.f, 1.6f, scatter && density[2] ? 1.f : 0.f, float(ao));
+        // Earth interprets this channel as the litter level. The other
+        // surface shaders read the geological material selector instead.
+        float floorMode=stones?float(population.material):0.f;
+        // The ground material is independent of the latitude-limited object grid.
+        if(surfaceId==0 && !studio && !frame.backdropOnly && density[2])
+            floorMode=float(1+surfaceDetail);
+        XMFLOAT4 inset(fine && focus.cockpit ? float(cockpitTile) : 0.f, 1.6f, floorMode, float(ao));
         memcpy(static_cast<char *>(data) + 2 * sizeof(header), &inset, sizeof(inset));
         // Keep the three-float4 GPU layout. Daylight affects reflected light only.
         float daylight=clamp((frame.sun.y+.07f)/.28f,0.f,1.f);
@@ -1181,6 +1246,19 @@ struct GPU
         XMFLOAT4 cloudParams[6]={{cloudBase,cloudTop,cloudCover,cloudy?float(clouds):0.f},
             {float(drift.east-meters*(frame.cellFraction&65535)*cos(frame.geo.y*.01745329252)),
              float(drift.north-meters*(frame.cellFraction>>16)),cloudDensity,float(cloudSide)}};
+        const auto &groundWeather=weather.ground;
+        auto seasons=static_cast<XMFLOAT4*>(data)+seasonBase;
+        seasons[3]=surveyBounds;
+        seasons[4]=surveyWindow;
+        seasons[5]=riverGrid;
+        seasons[6]={float(riverFlowRow),float(fmod(waveTime(),6.)/6.),0,0};
+        double groundHour=weatherEpoch+waterTime/3600.;
+        float snowline=groundWeather.lineAt(groundHour,surfaceClockOffset+waterTime/3600.,weather.seed);
+        seasons[0]={snowline,groundWeather.snow,groundWeather.wet,SkyWeather::Ground::winter(groundHour)};
+        seasons[1]={groundWeather.lon==180 ? -180.f : groundWeather.lon,groundWeather.lat,groundWeather.radius,groundWeather.fade};
+        // Transition width is strictly positive. Its sign selects the calendar baseline.
+        seasons[2]={groundWeather.mode==1?groundWeather.width:-groundWeather.width,
+                    float(groundWeather.mode && frame.patch.z==1 && !studio),groundWeather.cleared,SkyWeather::Ground::autumn(groundHour)};
         if(cloudy && planetaryWeather){
             const double r=.017453292519943295, lat=weatherLat*r,lon=weatherLon*r;
             double days=weatherEpoch/24.+weather.rate*waterTime/86400.;
@@ -1195,7 +1273,10 @@ struct GPU
         }
         memcpy(static_cast<char*>(data)+(mirrorBase+24)*sizeof(header),cloudParams,sizeof(cloudParams));
         updateRidge(frame,static_cast<XMFLOAT4*>(data)+mirrorBase+30);
-        if(frame.solar[17].w==44)static_cast<XMFLOAT4*>(data)[mirrorBase+32]=frame.siteSphere;
+        // Earth uses this slot for the camera-to-ridge displacement and
+        // curvature. Only planetary frames carry a site or survey correction.
+        if(frame.patch.z!=1 || frame.solar[17].w==44)
+            static_cast<XMFLOAT4*>(data)[mirrorBase+32]=frame.siteSphere;
         prepareIris(frame,static_cast<XMFLOAT4*>(data)+mirrorBase+33,reuseStereoShadows);
         auto center=focus.centerRadius;
         bool captureEnvironment=environmentReflections && !studio && focus.meshCount && frame.patch.z==1 &&
@@ -1246,12 +1327,11 @@ struct GPU
         memcpy(atmosphere+9,selected,sizeof(selected));
         // Emissive fixtures need their own optical path. The opaque depth
         // behind a tiny lamp may be a distant mountain or even the sky.
-        bool separateRunway=active && frame.geo.z<11000 && any_of(airfieldBatches.begin(),airfieldBatches.end(),[&](auto &batch){
-            auto b=batch.bounds;
+        bool separateRunway=active && any_of(airfieldBatches.begin(),airfieldBatches.end(),[&](auto &batch){
             return !batch.city && !batch.detail && !batch.road && batch.count>batch.boards &&
-                frame.geo.x>=b.x-.15f && frame.geo.x<=b.z+.15f && frame.geo.y>=b.y-.15f && frame.geo.y<=b.w+.15f;
+                airfield::within(batch.rangeSquared(frame.geo),airfield::runwayLightRange);
         });
-        atmosphere[11]={float(separateRunway),float(d.Width),float(d.Height),0};
+        atmosphere[11]={float(separateRunway),float(d.Width),float(d.Height),frame.opticalZoom};
         auto lampsRT=rtv->GetCPUDescriptorHandleForHeapStart();
         lampsRT.ptr+=16*dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         if(separateRunway && (!runwayRadiance || runwayRadiance->GetDesc().Width!=d.Width || runwayRadiance->GetDesc().Height!=d.Height)){
@@ -1301,7 +1381,7 @@ struct GPU
             ++meshCalls;
             list->IASetVertexBuffers(0,1,&m.vertices);
             if(m.combiner && m.transform.color.w>1)
-                list->SetGraphicsRoot32BitConstants(0,8,m.optics,offsetof(Frame,bodies)/4+20);
+                list->SetGraphicsRoot32BitConstants(0,11,m.optics,offsetof(Frame,bodies)/4+20);
             submit(m.transform,m.count,m.first);
         };
         auto objects = [&](UINT cascade, bool auxiliary = false) {
@@ -1309,7 +1389,7 @@ struct GPU
             if (nearbyScatter && cascade >= 1 && cascade <= 3)
                 drawClutter(cascade);
             // Use the same density prefix and shared stereo sun maps as the visible city.
-            if(nearbyScatter && density[1] && cascade>=1 && cascade<=3){
+            if(nearbyScatter && earthScatter && density[1] && cascade>=1 && cascade<=3){
                 list->SetPipelineState(fieldShadow.Get());
                 // Cull tile rectangles outside the projected receiver region.
                 // Allow for tall casters at low sun and roofs crossing a tile edge.
@@ -1417,22 +1497,49 @@ struct GPU
                 return;
             }
             list->SetPipelineState(terrain.Get());
+            // Body-fixed polar stereographic origin. Reduce the metre phase in
+            // double precision before handing it to the terrain pixel shader.
+            bool polarFloor=frame.solar[17].w!=44 && abs(frame.geo.y)>59 && frame.geo.z<90000;
+            if(polarFloor){
+                constexpr double deg=.017453292519943295;
+                double lon=(frame.geo.x+(frame.cellFraction&65535)/1073741824.)*deg;
+                double lat=(frame.geo.y+(frame.cellFraction>>16)/1073741824.)*deg;
+                double bodyMeters=frame.patch.z==1?6371000.:frame.patch.z==2?1737400.:3396190.;
+                double k=2/(1+abs(sin(lat))),r=bodyMeters*cos(lat)*k;
+                XMFLOAT4 pole{float(remainder(r*sin(lon),128.)),float(remainder(-r*cos(lon),128.)),
+                              float(k*cos(lon)),float(k*sin(lon))};
+                list->SetGraphicsRoot32BitConstants(0,4,&pole,offsetof(Frame,bodies)/4+16);
+            }
             float globeRadius=frame.patch.z==1?6371000.f:frame.patch.z==2?1737400.f:3396190.f;
             if(frame.solar[17].w==44)
             {
                 auto kind=frame.solar[13].w;
                 float height=frame.solar[14].y-frame.siteSphere.w;
                 bool regional=kind<=0||kind>=4||(editorClearAir&&kind>=1&&kind<=3);
-                UINT rings=regional?8:4;
+                // Titan's fifth ring expands to the optical horizon in vsTerrain.
+                UINT rings=regional?8:5;
                 if(!frame.backdropOnly && ((kind>=1&&kind<=3)||height<(regional?26000:2250)))
                     list->DrawIndexedInstanced(6*(512*512+(rings-1)*(512*512-256*256)),1,globeCount,0,0);
-                if(drawSurfaceStones&&(kind<0||kind==1||kind==4||kind==6)&&height<1100)list->DrawIndexedInstanced((kind==1?48*48*252:64*64*54)+40*40*54,1,count,0,0);
+                if(!frame.backdropOnly && drawSurfaceStones && (kind<0||kind==1||kind==4||kind==6||
+                   (stones && (kind==0||kind==5))) && height<1100)list->DrawIndexedInstanced((kind==1?48*48*252:64*64*54)+40*40*54,1,count,0,0);
             }
             else if (frame.geo.z >= 90000 && frame.geo.z<12*globeRadius)
                 list->DrawIndexedInstanced(globeCount, 1, 0, 0, 0);
             else if(frame.geo.z<90000)
                 list->DrawIndexedInstanced(auxiliary ? count - rearFirst : rearFirst - globeCount, 1,
                                            auxiliary ? rearFirst : globeCount, 0, 0);
+            // Reuse the first ring's index topology for a separate water sheet.
+            // River pixels write depth before clutter, bridge decks and vehicles.
+            if(riverGrid.z>0 && riverSurface && frame.patch.z==1 && frame.geo.z<6500 &&
+               frame.solar[17].w!=44 && !frame.backdropOnly){
+                float dx=remainderf(frame.geo.x-riverGrid.x,360.f)*riverGrid.z;
+                float dy=(riverGrid.y-frame.geo.y)*riverGrid.w;
+                if(max(abs(dx-1024),abs(dy-1024))<3200){
+                    list->SetPipelineState(riverSurface.Get());
+                    list->DrawIndexedInstanced(6*512*512,1,globeCount,0,0);
+                }
+            }
+            if(polarFloor)list->SetGraphicsRoot32BitConstants(0,4,&frame.bodies[4],offsetof(Frame,bodies)/4+16);
             if(surveyActive && !auxiliary && !capture)captureSurveyDepth(color,z);
             if(!capture){
                 list->SetPipelineState(sky.Get());
@@ -1440,11 +1547,13 @@ struct GPU
                 if(frame.solar[13].w>=5||frame.solar[13].w<=0||frame.solar[17].w!=44||frame.solar[14].y>120000)drawStars(view,viewWidth,viewHeight,auxiliary);
             }
             auto drawField=[&](bool opaque,bool lampsOnly=false){
-                if(frame.patch.z!=1 || frame.geo.z>=11000)return;
+                if(frame.patch.z!=1 || (opaque && frame.geo.z>=11000))return;
                 for(auto &batch:airfieldBatches){
                     auto b=batch.bounds;
-                    if(frame.geo.x<b.x-.15f || frame.geo.x>b.z+.15f ||
-                       frame.geo.y<b.y-.15f || frame.geo.y>b.w+.15f)continue;
+                    // Only opaque geometry uses the short geographic prefilter.
+                    // The lamp pass uses the same slant range as the optical pass.
+                    if(opaque && (frame.geo.x<b.x-.15f || frame.geo.x>b.z+.15f ||
+                       frame.geo.y<b.y-.15f || frame.geo.y>b.w+.15f))continue;
                     if(batch.road){
                         if(!opaque)continue;
                         float dx=(frame.geo.x-b.x)*(b.x< -140?104100:84900),dy=(frame.geo.y-b.y)*111060;
@@ -1467,9 +1576,16 @@ struct GPU
                     }
                     UINT start=opaque?batch.buildings:batch.first;
                     UINT instances=opaque?batch.first-start:frame.sun.y<.16f?batch.count:batch.signs;
-                    if(!opaque && separateRunway && !auxiliary){
-                        if(lampsOnly){start+=batch.boards;instances=batch.count-batch.boards;}
-                        else instances=batch.boards;
+                    if(!batch.city && !batch.road && !batch.detail){
+                        float squared=batch.rangeSquared(frame.geo);
+                        if(opaque){
+                            if(!airfield::within(squared,14500))continue;
+                        }else{
+                            auto span=airfield::fixtures(squared,batch.boards,batch.signs,batch.taxi,
+                                batch.count,frame.sun.y>=.16f,separateRunway && !auxiliary,lampsOnly);
+                            start+=span.offset;
+                            instances=span.count;
+                        }
                     }
                     if((batch.city||batch.detail)&&density[1]<3)instances=density[1]==1?batch.signs:batch.count;
                     if(!instances)continue;
@@ -1479,6 +1595,19 @@ struct GPU
                     float phase=batch.city ? 2000.f+1300.f*density[1] : float(waterTime*2-floor(waterTime*2));
                     list->SetGraphicsRoot32BitConstants(0,1,&phase,offsetof(Frame,bodies)/4+1);
                     list->DrawInstanced(batch.detail?36:batch.road?3:6,instances,0,0);
+                }
+                if(opaque && frame.geo.w<2300){
+                    for(auto &block:roadFixtures){
+                        float dx=max(0.f,abs(frame.geo.x-block.lon)*84900-270.f);
+                        float dy=max(0.f,abs(frame.geo.y-block.lat)*111060-270.f);
+                        float squared=dx*dx+dy*dy+frame.geo.w*frame.geo.w;
+                        if(squared>4000000)continue;
+                        UINT count=squared<=250000?block.total:block.rails;
+                        if(!count)continue;
+                        list->SetPipelineState(fieldOpaque.Get());
+                        list->SetGraphicsRoot32BitConstants(0,1,&block.first,offsetof(Frame,bodies)/4);
+                        list->DrawInstanced(3,count,0,0);
+                    }
                 }
                 list->SetGraphicsRoot32BitConstants(0,2,&frame.bodies[0],offsetof(Frame,bodies)/4);
             };

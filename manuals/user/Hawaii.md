@@ -39,7 +39,7 @@ Try `Run-Sim2027.cmd --entry waimearoad --vehicle Corvette`. Three graded routes
 | `waimearoad` | Waimea Canyon Drive |
 | `kokeeroad` | Kokee Road |
 
-The pack includes about 1,006 km of selected roads and 13 separate bridge sections. The 20,905 simplified buildings combine 6,354 OpenStreetMap outlines with 14,551 [Microsoft detections](../../licenses/airports-NOTICE.md). Mapped outlines take priority over overlapping detections. Heights or floor counts inform 179 buildings. The rest use footprint area estimates. Imagery-derived outlines can miss or misidentify structures.
+The pack includes about 1,006 km of selected roads and 13 separate bridge sections. The 20,905 simplified buildings combine 6,354 OpenStreetMap outlines with 14,551 [Microsoft detections](../../airports/NOTICE.md). Mapped outlines take priority over overlapping detections. Heights or floor counts inform 179 buildings. The rest use footprint area estimates. Imagery-derived outlines can miss or misidentify structures.
 
 ## Driving across Hawaii Island
 
@@ -54,7 +54,7 @@ Try `Run-Sim2027.cmd --entry saddleroad --vehicle Corvette`. The Kona to Hilo ro
 | `keagravel` | Compacted switchbacks |
 | `keasummit` | Paved upper approach |
 
-The regional pack covers central Hawaii Island between 19.53 and 20.04 degrees north. It includes about 2,550 km of roads and 61,156 simplified buildings from [mapped outlines](../../licenses/airports-NOTICE.md). Height or level tags inform 811 buildings. Other heights are estimated from footprint area. Only the two main routes have continuous grade checks. Other areas retain their earlier scenery.
+The regional pack covers central Hawaii Island between 19.53 and 20.04 degrees north. It includes about 2,550 km of roads and 61,156 simplified buildings from [mapped outlines](../../airports/NOTICE.md). Height or level tags inform 811 buildings. Other heights are estimated from footprint area. Only the two main routes have continuous grade checks. Other areas retain their earlier scenery.
 
 ## Driving on Oahu
 
@@ -68,9 +68,9 @@ Try `Run-Sim2027.cmd --entry waikikiroad --vehicle Corvette`. Five starts cover 
 | `waikikiroad` | Kalakaua Avenue, Waikiki |
 | `paliroad` | Pali Highway heading toward Kailua |
 
-The Oahu pack covers the Honolulu to Kailua area with 2,417 km of selected roads. Three graded routes start at Rodgers Boulevard. Take HI 92 toward downtown (8 km), H-1 and Kalakaua Avenue toward Waikiki (14.9 km), or H-1 and HI 61 to Kailua (25.7 km). Five bridge sections have separate decks. The Pali tunnels use open cuts and most stacked freeway crossings share one surface. Other parts of Oahu retain the previous scenery.
+Oahu has about 4,341 km of selected roads. Follow H-1 west to Kapolei, H-2 toward Mililani or HI 83 on the North Shore. Three graded routes start at Rodgers Boulevard. Take HI 92 toward downtown (8 km), H-1 and Kalakaua Avenue toward Waikiki (14.9 km), or H-1 and HI 61 to Kailua (25.7 km). Five bridge sections have separate decks. The Pali tunnels use open cuts and most stacked freeway crossings share one surface. Speed sign positions are estimated from mapped limits. The expansion adds no new guided routes.
 
-The 85,138 simplified building models use [OpenStreetMap and Microsoft footprints](../../licenses/airports-NOTICE.md). Heights or level counts inform 3,928 models. The remaining heights are estimated by area. Coverage varies with mapped outlines. The generator excludes small buildings and intersections with road centerlines or existing airport structures.
+The 85,138 simplified building models use [OpenStreetMap and Microsoft footprints](../../airports/NOTICE.md). Heights or level counts inform 3,928 models. The remaining heights are estimated by area. Coverage varies with mapped outlines. The generator excludes small buildings and intersections with road centerlines or existing airport structures.
 
 ## Driving on Maui
 
@@ -78,11 +78,13 @@ Try `Run-Sim2027.cmd --entry hanaroad --vehicle Corvette`. Use `phogroad` for th
 
 About 1,797 km of selected roads include three continuous routes from the airport to Hana (82 km), the Haleakala summit (61 km) and Kihei (21 km). These routes use spline tire contact. Bridge decks are modeled separately at 35 crossings. Guardrails and advisory signs are inferred. Road detail and building density follow Scenery settings.
 
-The 56,524 building models follow [county roof outlines and supplemental Microsoft footprints](../../licenses/airports-NOTICE.md) with simplified flat roofs and colors sampled from imagery. Most heights are estimates based on roof area. Mapped height or level counts inform 997 models. Small structures and some overlaps are omitted. A footprint mask suppresses vegetation under buildings.
+The 56,524 building models follow [county roof outlines and supplemental Microsoft footprints](../../airports/NOTICE.md) with simplified flat roofs and colors sampled from imagery. Most heights are estimates based on roof area. Mapped height or level counts inform 997 models. Small structures and some overlaps are omitted. A footprint mask suppresses vegetation under buildings.
 
 ## Regional loading
 
-The [offline road smoothing pass](Airports.md) covers side streets throughout the mapped regions. Utah and all six mapped islands share GPU space for regional roads, roadside objects and city geometry. The simulator preloads each island pack near its boundary and keeps the last island resident while crossing the channel. Uploads are synchronous and can cause a brief pause at a region change. CPU road data stays cached after first use. The renderer culls city geometry in 0.01-degree batches.
+The [offline road smoothing pass](Airports.md) covers side streets throughout the mapped regions. Utah and all six mapped islands share GPU space for regional roads, roadside objects and city geometry. The simulator preloads each island pack near its boundary and keeps the last island resident while crossing the channel. Shared prepares regional uploads in the background and packs the road index into small blocks. A direct jump to another island can still pause while the new pack loads. CPU road data stays cached after first use. The renderer culls city geometry in 0.01-degree batches.
+
+The six islands share about 9,169 km of visual streets, including public service roads and terminal connectors. These overlap the graded network. A visible street can follow the underlying terrain without a dedicated driving surface. Streetlights are simulated from map data. Shared excludes airport paving and protects runway approaches from streetlight placement.
 
 ## Detail and limitations
 
@@ -92,7 +94,7 @@ The outer islands use local satellite crops and available 30 m surface elevation
 
 ## Offline data and reproduction
 
-Keep the four base files and seven Maui road and building files together in data/hawaii. The seven Oahu files live in data/hawaii/oahu. The six Hawaii Island files live in data/hawaii/big. The seven Kauai files live in data/hawaii/kauai. The eight shared Molokai and Lanai files live in data/hawaii/molokai-lanai. The simulator uses 423 indexed tiles and shares elevation samples between the renderer and ground contact. The base pack occupies about 1.91 GB and uses about 1.78 GiB of GPU memory plus 660 MiB of CPU terrain storage during Earth sessions. The offline ZIP contains the finished files. A source checkout without the pack falls back to global coverage.
+Keep the four base files and seven Maui road and building files together in data/hawaii. The seven Oahu files live in data/hawaii/oahu. The six Hawaii Island files live in data/hawaii/big. The seven Kauai files live in data/hawaii/kauai. The eight shared Molokai and Lanai files live in data/hawaii/molokai-lanai. Each of the five regional folders also contains street-pages.bin and streetlights.bin. The complete local Hawaii pack occupies about 2.52 GB. The simulator uses 423 indexed tiles and shares elevation samples between the renderer and ground contact. The base pack occupies about 1.91 GB and uses about 1.78 GiB of GPU memory plus 660 MiB of CPU terrain storage during Earth sessions. The offline ZIP contains the finished files. A source checkout without the pack falls back to global coverage.
 
 To rebuild from the project root with Python, use the following commands. The first data step downloads multiple gigabytes to data/hi-source. Keep the cache for repeat builds. Clear obsolete per-airport BC7 cache files before changing airport extents.
 
@@ -118,6 +120,8 @@ python tools/scenery/maui_buildings.py --kauai
 python tools/scenery/roads.py --molokai-lanai
 python tools/scenery/roadside.py --molokai-lanai --extract
 python tools/scenery/maui_buildings.py --molokai-lanai
+python tools/scenery/street_pages.py --hawaii
+python tools/scenery/streetlights.py --hawaii
 python tools/packaging/manifest.py --create
 .\build\Release\Sim2027.exe --hawaii-test
 ```

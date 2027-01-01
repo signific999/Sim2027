@@ -70,8 +70,14 @@ class References(HTMLParser):
                 assert 'id="'+ref.fragment+'"' in target.read_text('utf8'), (page, value)
 
 overview = (docs / 'index.html').read_text('utf8')
-for section in ('hardware', 'technology'):
+for section in ('hardware', 'technology', 'switzerland'):
     assert f'href="#{section}"' in overview and f'id="{section}"' in overview, section
+
+gallery = (docs / 'gallery.html').read_text('utf8')
+for view in ('ch-kloten', 'ch-eiger', 'ch-aletsch'):
+    assert f'views/{view}.webp' in overview and f'views/{view}.webp' in gallery, view
+for aircraft, scenario in [('f14b','F14B'), ('f15d','F15D'), ('f16','F16'), ('p38','Lightning'), ('p51','Mustang')]:
+    assert scenario+'Range.xml' in (docs / (aircraft+'.html')).read_text('utf8'), aircraft
 
 for page in docs.glob('*.html'):
     References().feed(page.read_text('utf8'))

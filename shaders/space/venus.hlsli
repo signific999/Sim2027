@@ -267,6 +267,7 @@ float3 venusGround(Vertex i){
         rock*=weatheredStone(i,n)*(.61+.68*(i.recess-1));
     }else if(d<32)rock*=stoneLight(p,n,false);
  }
+ siteGrain(i,rock,n,.72);
  float beam=saturate(dot(n,sun.xyz))*objectVisibility(i.pos+eyeOffset(),n);
  float3 lit=rock*(venusTint(height)*venusDay(sun.y)*(.33+.68*saturate(n.y)+.35*beam)+artificial(i.pos+eyeOffset(),n));
  [branch]if(venusSurveyEnabled()){

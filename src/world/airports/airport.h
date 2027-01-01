@@ -14,6 +14,7 @@ struct Strip {
         string approach;
     } guidance[2];
     int markings=0,endMarkings=0;
+    bool lights=true;
     XMFLOAT4 anchor, axis, limits, heights, ends, paint, options;
     double length() const {return limits.x;}
     pair<double,double> local(double lon,double lat) const {
@@ -38,6 +39,9 @@ struct Strip {
         return max(abs(x)-limits.y-limits.z,max(-s-options.z,s-length()-options.w));
     }
     explicit Strip(const pilot::Element &xml) {
+        auto setting=xml.attr("Lights","on");
+        if(setting!="on" && setting!="off")throw runtime_error("Invalid runway Lights (expected on or off)");
+        lights=setting=="on";
         auto number=[](const pilot::Element &node,string key,double fallback=0.) {
             string v=node.attr(key);
             if(v.empty()) return fallback;

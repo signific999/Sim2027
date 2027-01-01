@@ -122,8 +122,12 @@ static V deckStep(const Session &s,V start,V travel,double eye){
 }
 void groundTravel(V travel,World &w){
     Camera candidate=walker;
-    candidate.translate(sin(walker.yaw)*travel.x-cos(walker.yaw)*travel.y,
-                        cos(walker.yaw)*travel.x+sin(walker.yaw)*travel.y);
+    double east=sin(walker.yaw)*travel.x-cos(walker.yaw)*travel.y;
+    double north=cos(walker.yaw)*travel.x+sin(walker.yaw)*travel.y;
+    bool onSoil=(walker.planet==Body::Moon || walker.planet==Body::Mars) &&
+                (east || north) && !walkingOn && !lunar::Hub::inside(walker,eyeHeight);
+    if(onSoil)w.boulderStep(walker.lon,walker.lat,walker.alt-eyeHeight,east,north);
+    candidate.translate(east,north);
     if(!w.traversable(candidate.lon,candidate.lat))return;
     if((travel.x||travel.y) && walkingOn && !walkingOn->rig->walkBarriers.empty()){
         auto &s=*walkingOn;
@@ -146,6 +150,8 @@ void groundTravel(V travel,World &w){
         if(p.x>-15.9&&abs(p.y)<1.4)return;
     }
     if((travel.x||travel.y)&&clearOfHulls(candidate)&&(w.local.empty()||hub.walk(walker,candidate,eyeHeight))){
+        if(effects.detail && onSoil && abs(walker.alt-eyeHeight-w.ground(walker.lon,walker.lat))<.12)
+            effects.treads.walk(walker,candidate);
         walker=candidate;message.clear();
     }
     ground(w);

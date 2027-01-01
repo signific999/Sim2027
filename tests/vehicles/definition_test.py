@@ -89,10 +89,33 @@ class VehicleDefinitions(unittest.TestCase):
         renamed = self.resolve()
         self.assertFalse(renamed["errors"])
         self.assertEqual(renamed["profiles"]["sound"], "GearedV12")
+        self.assertEqual(renamed["components"]["fixedGuns"], "6")
+        belt = self.tree.find("Weapons/FixedGuns/Belt")
+        original = belt.get("Gun")
+        belt.set("Gun", "Missing")
+        self.assertIn("Missing XMLGun", str(self.resolve()["errors"]))
+        belt.set("Gun", original)
         self.tree.getroot().set("SoundProfile", "TurboV12")
         self.assertEqual(self.resolve()["profiles"]["sound"], "TurboV12")
         self.tree.find(".//Transmission/AirfoilLinks").clear()
         self.assertIn("V12 SoundProfile", str(self.resolve()["errors"]))
+
+    def test_mixed_belts(self):
+        source = ROOT / "vehicles/P38"
+        shutil.copytree(source, self.folder, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("source", "*.blend*", "*.veh", "liveries"))
+        shutil.copytree(source / "liveries/USAAFBF", self.folder / "liveries/USAAFBF")
+        self.tree = ET.parse(source / "P-38.veh")
+        self.tree.getroot().set("Name", "Renamed twin")
+        report = self.resolve()
+        self.assertFalse(report["errors"])
+        self.assertEqual(report["components"]["fixedGuns"], "5")
+        cannon = self.tree.find("Weapons/FixedGuns/Belt[@Group='Cannon']")
+        for field, bad in (("Group", "Typo"), ("RateHz", "0"), ("TracerEvery", "1.5")):
+            original = cannon.get(field)
+            cannon.set(field, bad)
+            self.assertTrue(self.resolve()["errors"])
+            cannon.set(field, original)
 
     def test_jet_starter(self):
         source = ROOT / "vehicles/F16"
@@ -103,6 +126,17 @@ class VehicleDefinitions(unittest.TestCase):
         report = self.resolve()
         self.assertFalse(report["errors"])
         self.assertEqual(report["components"]["jetStartKey"], "J")
+        self.assertEqual(report["components"]["fixedGuns"], "1")
+        profile = self.tree.find("Weapons/FixedGuns")
+        for key, bad in (("Mechanism", "Unknown"), ("RateHz", "101")):
+            old = profile.get(key)
+            profile.set(key, bad)
+            self.assertIn("FixedGuns", str(self.resolve()["errors"]))
+            profile.set(key, old)
+        belt = profile.find("Belt")
+        belt.set("Group", "MachineGun")
+        self.assertIn("FixedGuns", str(self.resolve()["errors"]))
+        belt.set("Group", "Cannon")
         approach = self.tree.find("Avionics/Approach")
         for key, bad, message in (("Radio", "Absent", "Unknown Approach radio"),
                                   ("RangeNm", "0", "Invalid Approach")):

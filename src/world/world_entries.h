@@ -9,8 +9,12 @@ struct Record
     int body = 0;
     double lat = 0, lon = 0, clearance = 2, heading = 0, pitch = -20;
     string zone = "UTC";
+    bool roadDeck=false; // Temporary editor picks only, never a saved catalogue field.
 };
-inline vector<Record> saved;
+inline vector<Record> saved, installed;
+inline bool isUserEntry(int index){
+    return index>=int(size(defaultPlaces)) && index<int(size(defaultPlaces)+saved.size());
+}
 inline string snapshot;
 inline constexpr char path[] = "WorldEntries.txt";
 inline void validate(const Record &r, const vector<Record> &others)
@@ -86,9 +90,17 @@ inline void publish(string text)
     saved = move(rows);
     snapshot = move(text);
     places.assign(begin(defaultPlaces), end(defaultPlaces));
-    for (auto &r : saved)
+    // Keep existing user indices and prefer their IDs on an install conflict.
+    for (auto *group : {&saved,&installed}) for (auto &r : *group){
+        if(group==&installed && any_of(saved.begin(),saved.end(),[&](auto &s){
+            return !_stricmp(s.id.c_str(),r.id.c_str());
+        })){
+            cerr<<"Skipping installed entry shadowed by user entry: "<<r.id<<endl;
+            continue;
+        }
         places.push_back({r.id.c_str(), r.name.c_str(), Body(r.body), r.lat, r.lon, r.clearance, r.heading, r.pitch,
                           r.zone.c_str()});
+    }
 }
 inline void save(const vector<Record> &rows)
 {

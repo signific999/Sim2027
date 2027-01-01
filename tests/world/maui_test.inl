@@ -40,7 +40,7 @@
             double x,y,prev=0,grade=0,gap=0;
             int compacted=0,count=0,wet=0,miss=0,holes=0;
             while(in.read(reinterpret_cast<char*>(&x),8).read(reinterpret_cast<char*>(&y),8)){
-                if(paired && roads::islandAt(x,y,true,roads::Region::Maui)!=roads::Region::MolokaiLanai)
+                if(paired && roads::regionAt(x,y,true,roads::Region::Maui)!=roads::Region::MolokaiLanai)
                     throw runtime_error("Island road pack mismatch "+name);
                 auto col=world.water(x,y);
                 wet+=col.wet();

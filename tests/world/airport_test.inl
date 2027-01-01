@@ -6,6 +6,105 @@ if(mode=="--airport-test"){
     const auto &airport=airfield::catalog();
     auto check=[](bool ok,string what){if(!ok)throw runtime_error("Runway test: "+what);};
     check(airport.paved(-111.97468,40.788),"legacy entry");
+#include "runway_range.inl"
+#include "road_regions.inl"
+#include "swiss_test.inl"
+    if(northAirports){
+        auto invalid=airfield::definitions();
+        invalid.front().entry="bad entry";
+        invalid.front().name="Invalid";
+        invalid.front().zone="Mountain Standard Time";
+        bool rejected=false;
+        try{airfield::destinations(invalid);}catch(const runtime_error&){rejected=true;}
+        check(rejected,"invalid installed destination");
+        vector<WaterAtlas::Run> sampleRuns={{7,4,5,9100,1},{7,6,8,9100,2}};
+        istringstream malformed("4 7 1\n-1 7 2");
+        rejected=false;
+        try{WaterAtlas::applyExclusions(sampleRuns,malformed);}catch(const runtime_error&){rejected=true;}
+        check(rejected && sampleRuns.size()==2 && sampleRuns.front().id==1,"atomic water exclusion validation");
+        istringstream valid("4 7 1");
+        WaterAtlas::applyExclusions(sampleRuns,valid);
+        check(sampleRuns.size()==1 && sampleRuns.front().id==2,"single lake cell exclusion");
+        // Exercise a superseded request, unloaded fallback and re-entry.
+        auto slc=airport.at(-111.97468,40.788);
+        auto slcIndex=int(slc-airport.sites.data());
+        auto local=airport.select(-111.97468,40.788,{});
+        check(local.find(slcIndex),"SLC admitted");
+        double outer=slc->bounds.w+27000./111000;
+        check(!airport.select(-111.97468,outer,{}).find(slcIndex) &&
+              airport.select(-111.97468,outer,local).find(slcIndex),"pavement hysteresis");
+        world.streamPavement(gpu,-112.0,41.88);
+        world.streamPavement(gpu,179.99,0,true);
+        check(world.pavement.slots.empty() && gpu.textures[18]->GetDesc().Width==32,"empty atlas");
+        check(airport.paved(-111.97468,40.788),"unloaded pavement contact");
+        world.streamPavement(gpu,-111.97468,40.788);
+        check(world.pavement.find(slcIndex),"teleport pavement");
+        size_t oldBytes=0,runBytes=0;
+        for(auto &s:airport.sites){
+            auto &g=s.network;
+            if(g.mask.empty())continue;
+            oldBytes+=size_t(g.width)*g.height*2;
+            runBytes+=g.mask.capacity()*sizeof(airfield::GroundMap::Run)+g.rows.capacity()*sizeof(unsigned);
+            vector<uint16_t> expanded(size_t(g.width)*g.height);
+            g.expand(expanded.data(),g.width);
+            for(int y=0;y<g.height;y+=17)for(int x=0;x<g.width;x+=31)
+                check(g.sample(x,y)==expanded[y*g.width+x],"contact versus atlas");
+        }
+        cout<<"CPU mask storage "<<oldBytes<<" bytes expanded, "<<runBytes<<" compressed"<<endl;
+        for(string id:{"kogd","kogd21","kogd17","kogd35","ksvr","ksvr34","kbtf","kbtf35",
+                       "klgu","klgu35","klgu10","klgu28","khcr","khcr22","kbmc","kbmc35","kspk","kspk30",
+                       "42u","42u21","ktvy","ktvy35","kenv","kenv26","kenv12","kenv30"}){
+            int index=placeIndex(id);
+            check(!entries::isUserEntry(index),"installed entry "+id);
+            camera.enter(index,world,19.5);
+            world.streamPavement(gpu,camera.lon,camera.lat,true);
+            if(planet::earth::shared){
+                auto start=GetTickCount64();
+                do{
+                    world.stream(gpu,camera.lon,camera.lat,camera.alt,false,camera.viewZoom);
+                    gpu.render(target.Get(),camera.frame(world,1.6f,0));
+                    check(GetTickCount64()-start<60000,"streaming timeout "+id);
+                }while(world.roadWork.valid() || world.job.valid() || world.tileWork.valid() || world.patchWork.valid() || world.detailWork.valid());
+                cout<<id<<" imagery windows "<<world.visibleTiles.size()<<endl;
+            }
+            if(id=="kbmc" && filesystem::exists("airports/WaterExclusions.txt")){
+                for(auto [x,y]:{pair{16306,11624},pair{16305,11625}}){
+                    double lon=(x+.5)/240.-180,lat=90-(y+.5)/240.;
+                    check(!world.lakeAt(lon,lat).id && !world.lakeAt(lon+360,lat).id &&
+                          !world.water(lon,lat).wet(),"Brigham City west infield");
+                }
+            }
+            auto site=airport.at(camera.lon,camera.lat);
+            check(site && !_strnicmp(site->id.c_str(),id.c_str(),site->id.size()) && site->paved(camera.lon,camera.lat),id);
+            check(world.pavement.find(int(site-airport.sites.data()))!=nullptr,"resident pavement "+id);
+            auto desc=gpu.textures[18]->GetDesc();
+            check(desc.Width==world.pavement.width && desc.Height==world.pavement.height,"atlas dimensions "+id);
+            cout<<id<<" pavement "<<desc.Width<<"x"<<desc.Height<<" maps "<<world.pavement.slots.size()<<endl;
+            bool aligned=false;
+            for(auto &r:site->strips){
+                auto [x,s]=r.local(camera.lon,camera.lat);
+                double yaw=places[index].heading*rad;
+                double along=sin(yaw)*r.axis.z+cos(yaw)*r.axis.w;
+                if(abs(x)>.02 || abs(along)<.99999 || s<=r.ends.y || s>=r.length()-r.ends.z)continue;
+                aligned=along>0?s<r.ends.y+111:s>r.length()-r.ends.z-111;
+                if(aligned)break;
+            }
+            check(aligned,"heading and threshold "+id);
+            check(!world.water(camera.lon,camera.lat).wet(),"dry contact "+id);
+            double height=world.ground(camera.lon,camera.lat);
+            check(abs(height-site->grade(camera.lon,camera.lat,0))<.05,"runway grade "+id);
+            gpu.render(target.Get(),camera.frame(world,1.6f,0));
+            dump(gpu,target,"build/"+id+".rgba");
+            if(id.size()==site->id.size()){
+                camera.alt+=920;
+                camera.pitch=-.78;
+                gpu.render(target.Get(),camera.frame(world,1.6f,0));
+                dump(gpu,target,"build/"+id+"-overview.rgba");
+            }
+            cout<<id<<" runway contact "<<height<<" m"<<endl;
+        }
+        return 0;
+    }
     for(string id:{"sandynorth","sandysouth","stacknorth","stacksouth","stackeast","stackwest","airportover","airportunder","i15orem","i15draper","i15south","i15provo","beltwest","belteast","beltreturn","sr92","afcanyon","alpineloop","centerstreet","university","slceast","riverbend","cottonwood","kslcroad","parleys","bigwood","littlewood","kpvuroad","canyon","deercreek","heberroad"}){
         camera.enter(placeIndex(id),world,19.5);
         check(roads::atlas().paved(camera.lon,camera.lat)&&!world.water(camera.lon,camera.lat).wet(),"road entry "+id);
@@ -177,6 +276,7 @@ if(mode=="--airport-test"){
     const auto &slc=*airport.at(-111.97468,40.788);
     for(string id:{"kpvu","kpvu31","kpvu18","kpvu36","provo"}){
         camera.enter(placeIndex(id),world,19.5);
+        world.streamPavement(gpu,camera.lon,camera.lat,true);
         if(id!="provo"){
             auto site=airport.at(camera.lon,camera.lat);
             check(site&&site->id=="KPVU"&&site->paved(camera.lon,camera.lat),"Provo start "+id);
@@ -219,6 +319,7 @@ if(mode=="--airport-test"){
     }
     vector<Frame> frames;
     camera.enter(placeIndex("runway"),world,19.5);
+    world.streamPavement(gpu,camera.lon,camera.lat,true);
     fleet::Session testCar("Roadster",camera,world);
     for(auto &r:slc.strips){
         double length=r.length(),half=r.limits.y;
@@ -340,7 +441,7 @@ if(mode=="--airport-test"){
     XMFLOAT4 empty[7]={{180,90,-180,-90}};
     gpu.texture(16,7,1,empty,sizeof(empty),false,1,false,false,1,DXGI_FORMAT_R32G32B32A32_FLOAT);
     cout<<"1440x900 imagery GPU";benchmark();
-    airfield::catalog().upload(gpu,gpu.runwayDetail);
+    airfield::catalog().uploadPavement(gpu,gpu.runwayDetail,world.pavement);
     for(string id:{"F15D","Corvette","R44"}){
         if(!filesystem::is_directory("vehicles/"+id)) continue;
         camera.enter(placeIndex(id=="Corvette"?"kslc34l":"kslc16l"),world,19.5);

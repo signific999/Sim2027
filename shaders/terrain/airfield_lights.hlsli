@@ -51,6 +51,11 @@ FieldV streetVertex(uint id,uint instance){
  return o;
 }
 
+// Same slant range for the clear and volumetric paths. The CPU submits
+// complete runway groups up to the end of this fade (fixture_range.h).
+float runwayLightFade(float metres){
+ return 1-smoothstep(22000.,32000.,metres);
+}
 // Evaluate the air column to each physical fixture. A runway sprite does
 // not write depth, so the opaque surface behind it is not its optical path.
 float lampDepth(float3 p,float d){
@@ -74,7 +79,9 @@ void runwayOptics(float3 p,float kind,float type,float gain,inout float size,ino
  float day=smoothstep(-.10,.16,sun.y);
  bool approach=type>=3 && type<=5;
  float intensity=type==2?35.:type==7?5000.:approach?15000.:10000.;
- float threshold=exp(lerp(log(8.e-7),log(1.e-4),day));
+ // A cluster of high-intensity approach lamps remains conspicuous below
+ // the contrast threshold of an isolated runway edge light in daylight.
+ float threshold=exp(lerp(log(8.e-7),log(approach?2.e-5:1.e-4),day));
  float signal=(intensity/max(1.,d*d))*exp(-tau)/threshold;
  // Allow the edge and center lights to operate in daylight low visibility.
  // Preserve directional blanking and the flash phase of the approach aids.
@@ -94,13 +101,22 @@ void runwayOptics(float3 p,float kind,float type,float gain,inout float size,ino
 }
 FieldV vsField(uint id:SV_VertexID,uint instance:SV_InstanceID){
  if(asuint(bodies[0].x)>=0xfffffffeu)return streetVertex(id,instance);
- instance+=asuint(bodies[0].x);
- int2 tex=int2(3*(instance%256),instance/256);
- float4 a=fieldFixtures[tex],b=fieldFixtures[tex+int2(1,0)],codes=fieldFixtures[tex+int2(2,0)];
+ uint first=asuint(bodies[0].x);
+ float4 a,b,codes;
+ [branch]if(first&0x80000000u){
+   uint j=first+3*instance;
+   a=roadRecord(j);b=roadRecord(j+1);codes=roadRecord(j+2);
+ }else{
+   instance+=first;
+   int2 tex=int2(3*(instance%256),instance/256);
+   a=fieldFixtures[tex];b=fieldFixtures[tex+int2(1,0)];codes=fieldFixtures[tex+int2(2,0)];
+ }
+ float3 origin=a.xyz;
  float2 fraction=float2(cellFraction&65535,cellFraction>>16)/1073741824.;
  bool roadside=a.w>=20;
  float3 fixturePos=id==0?a.xyz:id==1?b.xyz:codes.xyz;
  precise float2 delta=(a.xy-geo.xy)+(b.xy-fraction);
+ if(!roadside && abs(delta.x)>180.)delta.x-=sign(delta.x)*360.;
  if(roadside){
    delta=(roadOrigin-geo.xy)+(fixturePos.xy/roadScale-fraction);
    a.z=fixturePos.z;
@@ -119,9 +135,13 @@ FieldV vsField(uint id:SV_VertexID,uint instance:SV_InstanceID){
  o.uv=uv;
  if(roadside){
    o.uv=id==0?float2(-1,-1):id==1?float2(1,codes.w>0?1:-1):float2(codes.w>0?-1:1,1);
-   if(a.w==20)o.uv=fixturePos.xy;
+   if(a.w==20){
+     o.uv=fixturePos.xy;
+     o.roofMeters.x=fixturePos.z; // Actual bridge deck elevation, not ground below.
+     o.cityPos=p;
+   }
    // Each triangle carries the same tile-local offsets in every invocation.
-   float3 edge1=b.xyz-fieldFixtures[tex].xyz,edge2=codes.xyz-fieldFixtures[tex].xyz;
+   float3 edge1=b.xyz-origin,edge2=codes.xyz-origin;
    float3 normal=normalize(cross(edge1,edge2));
    o.params=float4(a.w,abs(dot(normal,sun.xzy)),b.w,d);
    o.clip=projectObject(p);
@@ -198,16 +218,26 @@ FieldV vsField(uint id:SV_VertexID,uint instance:SV_InstanceID){
    bool papi=a.w==3;
    float angle=degrees(atan2(-p.y,max(1.,along)));
    float kind=papi?(angle>codes.x?1:4):codes.x;
-   float power=1-smoothstep(7200.,9500.,d);
+   float power=runwayLightFade(d);
    if(a.w!=5 && (along<=0 || abs(lateral-(papi?codes.y:0))>along*.20 || angle>12))power=0;
    bool flash=!papi && codes.y>=0;
    if(flash)power*=1-smoothstep(.025,.075,abs(bodies[0].y-codes.y));
    float directed=power;
-   if(!papi && !flash)power*=lerp(1,.38,smoothstep(-.08,.2,sun.y));
    float size=(papi?.36:.15)+d*(papi?.004:flash?.006:.0022);
    size*=papi?1.25:1.65;
+   if(!papi && !flash){
+      // A distant bar can fall entirely between pixels in a wide view.
+      // Keep its core sampled against bright ground, without enlarging
+      // nearby lights, the glideslope indicators or the night halo.
+      float day=smoothstep(-.08,.2,sun.y);
+      float farDay=day*smoothstep(5500.,14000.,d);
+      float pixel=(frustum.w-frustum.z)/max(1.,lighting[airBase+11].z);
+      float core=clamp(.85*pixel,.00075,.00135);
+      size=lerp(size,max(size,core*d/.115),farDay);
+      power*=lerp(1,.38,day)+.34*farDay;
+   }
    o.params=float4(kind,power,papi?.155:flash?.14:.115,papi?.62:flash?1.35:.85);
-   if(lighting[airBase+11].x>0)runwayOptics(p,kind,a.w,directed,size,o);
+   if(lighting[airBase+11].x>0 && directed>0)runwayOptics(p,kind,a.w,directed,size,o);
    p+=(uv.x*rightAxis.xyz+uv.y*upAxis.xyz)*size;
    o.clip=projectObject(p);
    if(o.params.y<=0)o.clip=float4(0,0,0,-1);
@@ -220,7 +250,7 @@ FieldV vsField(uint id:SV_VertexID,uint instance:SV_InstanceID){
    if(d>420 || dot(p.xz,float2(-b.w,b.z))<=0)o.clip=float4(0,0,0,-1);
  }else{
    float kind=dot(p.xz,b.zw)>=0?codes.x:codes.y;
-   float visibility=1-smoothstep(.8,1,d/(kind==5?2800.:10500.));
+   float visibility=kind==5?1-smoothstep(2240.,2800.,d):runwayLightFade(d);
    float power=(1-smoothstep(-.10,.16,sun.y))*visibility;
    // Preserve separation as the far centreline lamps converge in projection.
    float distant=smoothstep(900.,3600.,d);
@@ -228,7 +258,7 @@ FieldV vsField(uint id:SV_VertexID,uint instance:SV_InstanceID){
    float size=.29+d*(kind==5?.006:.009-.002*distant);
    p.y+=kind==5?.28:.12;
    o.params=float4(kind,power,.112,kind==5?.78:1.12-.62*distant);
-   if(lighting[airBase+11].x>0 && kind!=0)runwayOptics(p,kind,a.w,visibility,size,o);
+   if(lighting[airBase+11].x>0 && kind!=0 && visibility>0)runwayOptics(p,kind,a.w,visibility,size,o);
    p+=(uv.x*rightAxis.xyz+uv.y*upAxis.xyz)*size;
    o.clip=projectObject(p);
    if(kind==0 || o.params.y<=0)o.clip=float4(0,0,0,-1);
@@ -275,8 +305,25 @@ float4 psField(FieldV i):SV_Target{
    if(kind==20){
      float2 ll=uv/roadScale;
      float3 n=float3(0,1,0);
-     paint=float3(.18,.176,.17);
-     roadMaterial((roadOrigin-geo.xy)+ll,ddx(ll),ddy(ll),i.params.w,i.params.z,paint,n);
+     float2 conditions=surfaceConditions(roadOrigin+ll,i.roofMeters.x);
+     float4 finish=pavementFinish(float3(.18,.176,.17)*wetDiffuse(conditions.y,wetAsphalt),conditions,1,0,0);
+     paint=finish.rgb;
+     float4 wet=wetFilm(conditions.y,finish.a,0,0,0,0);
+     roadMaterial((roadOrigin-geo.xy)+ll,ddx(ll),ddy(ll),i.params.w,i.params.z,paint,n,conditions,wet);
+     // Sample at the raised deck, not at the riverbed. Use the road normal
+     // for shadow bias and reserve the subpixel wet film for reflection.
+     float3 viewDir=normalize(eyeOffset()-i.cityPos);
+     float3 filmNormal=wetPavementNormal(n,wet);
+     float2 clouds=cloudTransmission(i.cityPos,wet.x>0,dot(reflect(-viewDir,filmNormal),sun.xyz));
+     float direct=objectVisibility(i.cityPos,n)*ridgeVisibility(i.cityPos);
+     // Match the adjoining terrain pavement, including its shaded fill.
+     // A fixed concrete ambient term makes a rectangular slab in shade.
+     float day=smoothstep(-.12,.16,sun.y);
+     float3 beam=solarBeam(sun.y,i.roofMeters.x)*direct;
+     float3 fill=earthFill(i.cityPos,n,sun.y,day)+artificial(i.cityPos,n);
+     float3 deck=paint*(fill+beam*clouds.x*saturate(dot(n,sun.xyz)));
+     deck+=wetPavementLight(i.cityPos,filmNormal,viewDir,wet,beam*clouds.y,day,clouds.y);
+     return display(earthAir(deck,i.params.w,i.roofMeters.x,-viewDir,sun.y,day));
    }else if(kind==21)paint=float3(.20,.205,.21);
    else if(kind==22){
      float rib=cos(uv.y*6.283);
@@ -325,7 +372,9 @@ float4 psField(FieldV i):SV_Target{
        float3 roof=provo.Sample(linearS,uv).rgb;
        paint=lerp(paint,clamp(roof,.045,.75),.86*fade.x*fade.y);
      }
-     if(kind==15){
+     if(kind==15 && cityPack){
+       paint=lerp(float3(.12,.11,.10),float3(.42,.23,.15),shade);
+     }else if(kind==15){
        float3 page=islandPage(uv);
        float3 roof=islandPaint(page,0);
        paint=lerp(lerp(float3(.19,.15,.11),float3(.47,.48,.46),shade),clamp(roof,.05,.65),.65);

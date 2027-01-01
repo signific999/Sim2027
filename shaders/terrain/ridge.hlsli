@@ -18,7 +18,7 @@ float ridgeDEM(float2 ll){
  float h=baseDEM.SampleLevel(linearS,(ll+float2(180,-90))/float2(360,-180),0)*32767;
  h=lerp(h,detail.SampleLevel(linearS,d,0)*32767,weight(d));
  h=lerp(h,saltDEM.SampleLevel(linearS,l,0)*4095.875,weight(l));
- return islandHeight(islandPage(ll),h);
+ return regionalHeight(ll,islandHeight(islandPage(ll),h));
 }
 [numthreads(256,1,1)]
 void csRidge(uint lane:SV_GroupIndex,uint3 group:SV_GroupID){
@@ -40,7 +40,7 @@ void csRidge(uint lane:SV_GroupIndex,uint3 group:SV_GroupID){
    [branch]if(axis.w==2){
       float2 at=en+(level==0?origin.xy:float2(0,0));
       h=iceHeight(at);
-      if(lighting[224].w==3)h=max(h,0);
+      if(lighting[224].w>=1 && lighting[224].w<=3)h=titanContact(at,h);
       if(max(abs(at.x),abs(at.y))>2047)h=-1e8;
    }
    else if(patch.z==1)h=ridgeDEM(ll)-dot(en,en)/12742000.;

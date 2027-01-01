@@ -182,7 +182,8 @@ struct XR
             cout << "Eye " << i << " " << ci.width << "x" << ci.height << endl;
         }
     }
-    bool draw(GPU &g, Frame base, double &ms, ID3D12Resource *mirror = nullptr)
+    bool draw(GPU &g, Frame base, double &ms, ID3D12Resource *mirror = nullptr,
+              void (*eyeOverlay)(GPU &,const Frame &)=nullptr)
     {
         XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
         XrResult poll;
@@ -269,6 +270,7 @@ struct XR
                     p.subImage.imageRect.extent = {int(sizes[i].recommendedImageRectWidth),
                                                    int(sizes[i].recommendedImageRectHeight)};
                     Frame f = eyeFrame(base, v, center);
+                    if(eyeOverlay)eyeOverlay(g,f);
                     if(g.binoculars){
                         auto &r=f.frustum;
                         r={r.x/3,r.y/3,r.z/3,r.w/3};

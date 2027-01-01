@@ -10,6 +10,7 @@ inline double wrap(double x)
     return x - 360 * floor((x + 180) / 360);
 }
 #include "src/environment/ocean/water_data.h"
+#include "src/world/scenery/regional_dem.h"
 #include "src/world/scenery/roads.h"
 struct Patch
 {
@@ -164,6 +165,7 @@ struct Contact
 #include "src/environment/solar.h"
 #include "src/simulation/orbital/orbit.h"
 #include "src/world/planetary/navigation.h"
+#include "src/world/planetary/boulder_field.h"
 // Immutable elevation samples can be shared with worker snapshots without
 // copying hundreds of MiB. Classic and bootstrap grids retain their vectors.
 struct SurfaceSamples {
@@ -183,6 +185,9 @@ struct World
 {
     Body body;
     double waterTime=0;
+    SkyWeather::Ground roadWeather;
+    int roadWeatherSeed=0;
+    double roadWeatherStart=0;
     int seaState=1;
     SurfaceSamples base,local;
     vector<char> relief,deltaSurvey;
@@ -194,13 +199,11 @@ struct World
         return native->chart().xy(lon,lat);
     }
     bool traversable(double lon,double lat) const{
-        if(body!=Body::Titan||!native||!native->surface||native->site!=2)return true;
-        auto [x,z]=native->homeChart().xy(lon,lat);
-        return max(abs(x),abs(z))>=1800||native->terrainAt(lon,lat)>.05f;
+        return body!=Body::Titan||!native||!native->surface||native->titanPassable(lon,lat);
     }
-    double localHeight(double lon,double lat) const{
+    double localHeight(double lon,double lat,bool bed=false) const{
         if(!native||!native->surface)return 0;
-        return native->terrainAt(lon,lat);
+        return native->terrainAt(lon,lat,bed);
     }
     explicit World(Body selected = Body::Earth) : body(selected)
     {
@@ -332,7 +335,9 @@ struct World
             }
             return;
         }
-        airfield::catalog().upload(gpu,gpu.runwayDetail);
+        pavement=wantedPavement=airfield::catalog().select(lon,lat,{});
+        pavementLon=lon;pavementLat=lat;
+        airfield::catalog().upload(gpu,gpu.runwayDetail,pavement);
         const auto &atlas=WaterAtlas::get().overview;
         gpu.texture(8,5400,2700,atlas.data(),atlas.size());
         auto &banks=WaterAtlas::get().regional;
@@ -347,6 +352,7 @@ struct World
         patch = Patch::load(int((lon + 180) * 240), clamp(int((90 - lat) * 240), 1024, 42176));
         upload(gpu);
         streamRoads(gpu,lon,lat,true);
+        if(planet::earth::shared)streamExtraRoads(gpu,lon,lat,0,true);
     }
     roads::Region residentRoads=roads::Region::Utah;
     void streamImagery(GPU &gpu,double lon,double lat,bool force=false){
@@ -377,7 +383,7 @@ struct World
     void streamRoads(GPU &gpu,double lon,double lat,bool force=false){
         streamImagery(gpu,lon,lat,force);
         using R=roads::Region;
-        R next=roads::islandAt(lon,lat,true,residentRoads);
+        R next=roads::regionAt(lon,lat,true,residentRoads);
         // Avoid uploading Utah while crossing an inter-island channel.
         if(next==R::Utah && lon>=-160 && lon<=-155 && lat>=20 && lat<=22.5)
             next=residentRoads;
@@ -396,7 +402,7 @@ struct World
                 throw runtime_error("Invalid visual street atlas");
             gpu.texture(55,1024,int(pages.size()/8192),pages.data(),pages.size(),false,1,false,false,1,DXGI_FORMAT_R32G32_UINT);
         }
-        if(region.island){
+        if(region.regional){
             auto mask=readFile(region.folder+"building-mask.bin");
             int width=region.side/2,height=region.rows*4;
             if(mask.size()!=size_t(width)*height)throw runtime_error("Invalid island roof mask");
@@ -416,7 +422,17 @@ struct World
                 if(u>=4096*128 || v>=4096*128 || orientation>15)throw runtime_error("Bad street lamp");
                 double lon=region.west+(u+.5)*.3125/region.eastScale;
                 double lat=region.south+(v+.5)*.3125/region.northScale;
-                if(airfield::catalog().at(lon,lat))continue;
+                if(auto site=airfield::catalog().at(lon,lat)){
+                    // Island terminal roads can lie inside the airport's
+                    // bounding box. Keep runway approaches and aprons dark.
+                    if(!planet::earth::shared || !region.regional || site->paved(lon,lat))continue;
+                    bool protectedStrip=false;
+                    for(auto &strip:site->strips){
+                        auto [x,s]=strip.local(lon,lat);
+                        if(abs(x)<150 && s>-1000 && s<strip.length()+1000)protectedStrip=true;
+                    }
+                    if(protectedStrip)continue;
+                }
                 auto terrain=water(lon,lat);
                 if(terrain.wet())continue;
                 if(terrain.level>2530)continue;
@@ -499,6 +515,7 @@ struct World
         if(body!=Body::Earth)uploadSurvey(gpu,4,2048,patch.pixels.data());
         else{
             gpu.texture(4, 2048, 2048, patch.pixels.data(), patch.pixels.size() * 2);
+            if(planet::earth::shared)scenery::RegionalDEM::upload(gpu,patch.x,patch.y);
             if(!patch.basins.empty())uploadRegions(gpu);
             if(!patch.basins.empty())
                 gpu.texture(GPU::basinSlot,512,512,patch.basins.data(),patch.basins.size()*16,false,1,false,false,1,DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -509,6 +526,7 @@ struct World
     {
         if(native&&native->global()){native->stream(gpu,lon,lat,editorOverview,false,requireContact?0.:alt);return;}
         if (local.empty()) return;
+        if(body==Body::Earth)streamPavement(gpu,lon,lat);
         if(planet::earth::shared){
             streamShared(gpu,lon,lat,requireContact && body!=Body::Earth?0.:alt,zoom);
             return;
@@ -549,17 +567,27 @@ struct World
         }
         return fade>0 ? fade*smooth(.38+.44*sin(e/188+n/105)+.31*cos(n/81-e/127)) : 0;
     }
-    // Generate the same sparse patches for rendering and hub collisions.
-    // Coordinates are relative to each survey so the scatter never follows the eye.
+    // Rendering and all obstacle queries share the same physical distribution.
+    // Keep the original survey fields (including their station clearances)
+    // and add a sparse body-fixed shell beyond their edges.
     template<class Visit> void rocks(double lon,double lat,double range,Visit visit) const
     {
-        if(body==Body::Earth || local.empty())return;
+        if((body!=Body::Moon && body!=Body::Mars) || local.empty())return;
+        lon=wrap(lon);
         double m=rad*bodyRadius(body);
         bool delta=body==Body::Mars && abs(lon-77.45)<.2 && abs(lat-18.44)<.2;
         double x0=delta?77.45:siteLon(),y0=delta?18.44:siteLat();
         double east=m*cos(y0*rad);
         double x=(lon-x0)*east,y=(lat-y0)*m;
         double limit=delta?7900:3000;
+        if(max(abs(x),abs(y))+range*1.01>=limit){
+            planet::boulderField(bodyRadius(body),body==Body::Moon?959u:2731u,lon,lat,range,
+                [&](double px,double py,double dx,double dy,double r,double angle,double aspect){
+                    // Test each candidate, never the observer, at the handoff.
+                    if(max(abs(wrap(px-x0))*east,abs(py-y0)*m)<=limit || looseSand(px,py)>.76)return;
+                    visit(dx,dy,ground(px,py),r,angle,aspect);
+                });
+        }
         if(max(abs(x),abs(y))>limit+range)return;
         int reach=int(ceil((range+10)/28));
         int cx=int(floor(x/28)),cy=int(floor(y/28));
@@ -588,7 +616,14 @@ struct World
             }
         }
     }
-    double rawHeight(double lon, double lat, roads::Sample *road=nullptr) const
+    void boulderStep(double lon,double lat,double feet,double &east,double &north) const
+    {
+        if((body!=Body::Moon && body!=Body::Mars) || local.empty())return;
+        planet::slideBoulders(bodyRadius(body),feet,east,north,[&](double range,auto visit){
+            rocks(lon,lat,range,visit);
+        });
+    }
+    double rawHeight(double lon, double lat, roads::Sample *road=nullptr,bool *dryBank=nullptr) const
     {
         if(outerWorld(body))return localHeight(lon,lat);
         double u = (lon + 180) / 360, v = (90 - lat) / 180;
@@ -632,8 +667,11 @@ struct World
             v = (41 - lat) / .95;
             h=lerp(h, sample((short *)local.data(), 12288, 10240, u, v) / 8., edge(u, v));
         }
+        if(auto dem=scenery::RegionalDEM::at(lon,lat))h=dem->height(lon,lat,h);
         if(roads::region(lon,lat)){
-            auto profile=roads::atlas(lon,lat).surface(lon,lat,h);
+            auto &a=roads::atlas(lon,lat);
+            if(dryBank)*dryBank=a.dryBank(lon,lat);
+            auto profile=a.surface(lon,lat,h);
             h=profile.height;
             if(road && !airfield::catalog().at(lon,lat))*road=profile;
         }
@@ -687,12 +725,21 @@ struct World
     }
     WaterColumn water(double lon,double lat,roads::Sample *road=nullptr) const
     {
-        double h=rawHeight(lon,lat,road);
+        if(body==Body::Earth && (lon< -180 || lon>=180))lon=wrap(lon);
+        bool dryBank=false;
+        double h=rawHeight(lon,lat,road,&dryBank);
         if(body!=Body::Earth) return {h,h};
         auto &atlas=WaterAtlas::get();
         int x=int((wrap(lon)+180)*240)%86400,y=clamp(int((90-lat)*240),0,43199);
         int coarse=reinterpret_cast<const short*>(atlas.overview.data())[(y/16)*5400+x/16];
         auto cell=lakeAt(lon,lat);
+        if(auto dem=scenery::RegionalDEM::at(lon,lat)){
+            WaterColumn column{};
+            if(dem->water(lon,lat,h,cell.id,column,dryBank)){
+                if(road && column.level!=h)road->complete=false;
+                return column;
+            }
+        }
         bool localArea=localLake(lon,lat);
         bool saltAtlas=cell.id==67;
         double depth=12;
@@ -755,19 +802,34 @@ struct World
         double h=ground(lon,lat);
         return body==Body::Earth&&roads::region(lon,lat)?roads::atlas(lon,lat).level(lon,lat,h,altitude):h;
     }
+    bool picksRoadDeck(double lon,double lat,double eyeAltitude) const{
+        if(body!=Body::Earth || !roads::region(lon,lat))return false;
+        auto deck=roads::atlas(lon,lat).flyover(lon,lat,eyeAltitude);
+        return deck.height && deck.height>ground(lon,lat);
+    }
+    // A picked bridge is a surface choice, not an absolute launch altitude.
+    // Re-query the local road mesh and fall back to terrain if it is absent.
+    double startSurface(double lon,double lat,bool roadDeck) const{
+        double level=ground(lon,lat);
+        if(roadDeck && body==Body::Earth && roads::region(lon,lat)){
+            auto deck=roads::atlas(lon,lat).flyover(lon,lat,1e6);
+            if(deck.height && deck.height>level)return deck.height;
+        }
+        return level;
+    }
     // Use analytic road derivatives where no other layer overrides the grade.
     // The returned quality tells simulation clients whether detail is resident.
-    Contact contact(double lon, double lat) const
+    Contact contact(double lon, double lat,bool bed=false) const
     {
         if (!isfinite(lon) || !isfinite(lat) || abs(lat) > 90)
             throw invalid_argument("Invalid coordinates");
         lon = wrap(lon);
         if(outerWorld(body)){
             double dy=.25/(bodyRadius(body)*rad),dx=dy/max(.0001,cos(lat*rad));
-            double sx=2*(localHeight(lon+dx,lat)-localHeight(lon-dx,lat));
-            double sz=2*(localHeight(lon,lat+dy)-localHeight(lon,lat-dy));
+            double sx=2*(localHeight(lon+dx,lat,bed)-localHeight(lon-dx,lat,bed));
+            double sz=2*(localHeight(lon,lat+dy,bed)-localHeight(lon,lat-dy,bed));
             float inv=float(1/sqrt(1+sx*sx+sz*sz));
-            return {localHeight(lon,lat),{float(-sx*inv),inv,float(-sz*inv)},1,1,Contact::Regional};
+            return {localHeight(lon,lat,bed),{float(-sx*inv),inv,float(-sz*inv)},1,1,Contact::Regional};
         }
         const double angle = lat * rad;
         double u = (lon + 112.5) / 1.25, v = (41 - lat) / .95;
@@ -781,6 +843,10 @@ struct World
         {
             full=true;
             dx=dy=1./10800;
+        }
+        if(body==Body::Earth)if(auto dem=scenery::RegionalDEM::at(lon,lat)){
+            full=true;
+            dx=dy=1./dem->header.ppd;
         }
         if (body != Body::Earth)
         {
@@ -844,7 +910,7 @@ struct Camera
         hour = startHour = epoch;
         lat = place.lat;
         lon = place.lon;
-        alt = w.ground(lon, lat) + place.clearance;
+        alt = w.startSurface(lon,lat,place.roadDeck) + place.clearance;
         yaw = place.heading * rad;
         pitch = place.pitch * rad;
         speed = 1;
@@ -976,6 +1042,7 @@ struct Camera
             f.frustum.y /= float(viewZoom);
             f.frustum.z /= float(viewZoom);
             f.frustum.w /= float(viewZoom);
+            f.opticalZoom=float(viewZoom);
         }
         if (mounted)
         {
@@ -1004,6 +1071,12 @@ struct Camera
         f.aerialOrigin = {float((lon + 111.999) / .116), float((40.811 - lat) / .060)};
         if (planet != Body::Earth)
             f.aerialOrigin = w.local.empty() ? XMFLOAT2{} : XMFLOAT2{float(w.siteLon()), float(w.siteLat())};
+        if((planet==Body::Moon || planet==Body::Mars) && !w.local.empty()){
+            // The local and delta survey origins are not exactly representable
+            // in FP32. Pass their low parts separately for sub-metre anchors.
+            f.siteSphere={float(f.aerialOrigin.x-w.siteLon()),float(f.aerialOrigin.y-w.siteLat()),
+                          float(double(77.45f)-77.45),float(double(18.44f)-18.44)};
+        }
         if(w.native){
             auto &a=*w.native;
             f.patch.z=2;

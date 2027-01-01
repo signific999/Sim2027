@@ -76,7 +76,10 @@ void updateGesture(POINT mouse, int width, int height, bool snap)
         auto &start=previousMarker.u;
         auto scale=v.map?v.span:(Chart(start.lon,start.lat).up*(v.radius()+start.alt)-v.eye()).length()*.62;
         double altitude=g.alt-dy*max(.05,scale*2/height);
-        if(snap)altitude=round(altitude/10)*10;
+        if(snap){
+            double step=10/displayUnits::length();
+            altitude=round(altitude/step)*step;
+        }
         e.attrs["altitude"]=number(clamp(altitude,world->ground(start.lon,start.lat)+5.,50000000.));
     }
     else if (g.mode == 3)

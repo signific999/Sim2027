@@ -113,6 +113,51 @@ if(mode=="--cloud-test"){
                 dump(gpu,target,"build/ridge"+to_string(site)+to_string(modeId)+".rgba");
             }
         }
+        // Walk across many camera grid cells under a fixed low sun. The
+        // receiver must move continuously while the caster grid stays put.
+        {
+            Camera walk;
+            walk.lat=40.24;
+            gpu.ridgeValid=false;
+            const UINT start=gpu.ridgeUpdates;
+            // Inspect the final shader inputs, including any writes after
+            // updateRidge. A fixed world point must retain its atlas address.
+            cout<<"Earth renderer "<<(planet::earth::shared?"shared":"classic")<<endl;
+            auto sample=gpu.buffer(sizeof(XMFLOAT4),true);
+            double drift=0;
+            auto step=[&](double east,double north=0.){
+                walk.lon=-111.72+east/85000.;
+                walk.lat=40.24+north/111050.;
+                walk.alt=world.ground(walk.lon,walk.lat)+1.7;
+                auto frame=walk.frame(world,1,0,false);
+                frame.sun={.992546f,.121869f,0,frame.sun.w};
+                double ms=gpu.render(target.Get(),frame);
+                if(east<=60){
+                    gpu.begin();
+                    gpu.list->CopyBufferRegion(sample.Get(),0,gpu.lighting.Get(),
+                        (gpu.mirrorBase+32)*sizeof(XMFLOAT4),sizeof(XMFLOAT4));
+                    gpu.finish();
+                    XMFLOAT4* uploaded;
+                    DX(sample->Map(0,nullptr,(void**)&uploaded));
+                    auto anchor=gpu.ridgeOrigin;
+                    double ex=(walk.lon-anchor.x)/anchor.z-uploaded->x;
+                    double nz=(walk.lat-anchor.y)/anchor.w-uploaded->y;
+                    drift=max(drift,hypot(ex,nz));
+                    sample->Unmap(0,nullptr);
+                }
+                return ms;
+            };
+            vector<double> costs;
+            for(int i=0;i<=120;i++)costs.push_back(step(i*.5));
+            sort(costs.begin(),costs.end());
+            cout<<"Earth walk 60 m updates "<<gpu.ridgeUpdates-start<<" median GPU "<<costs[60]<<" ms"<<endl;
+            for(int i=0;i<=60;i++)step(60,i);
+            cout<<"Shadow registration max error (m) "<<drift<<endl;
+            if(gpu.ridgeUpdates!=start+1)throw runtime_error("Walking moved the Earth shadow grid");
+            if(drift>.002)throw runtime_error("Earth shadow receiver moved with camera");
+            step(810);
+            if(gpu.ridgeUpdates!=start+2)throw runtime_error("Earth shadow grid did not recenter");
+        }
         // Move the same exterior aircraft through the Wasatch shadow.
         scene.viewed=0;
         scene.mode="Follow";

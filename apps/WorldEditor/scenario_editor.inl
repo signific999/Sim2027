@@ -40,7 +40,7 @@ vector<Document> undo, redo;
 unique_ptr<pilot::Scene> preview;
 string filename, baseline;
 HMENU menu;
-vector<string> files;
+
 bool active()
 {
     return !doc.root.tag.empty();
@@ -155,7 +155,7 @@ void apply(Document next, bool remember = true, bool opening = false)
     auto skyNodes=[](const Document &d){
         string result;
         for(auto &e:d.root.children)
-            if(e.tag=="Water" || e.tag=="cloudLayer" || e.tag=="airRegion" || e.tag=="volumetrics")result+=xml(e);
+            if(e.tag=="Water" || e.tag=="cloudLayer" || e.tag=="airRegion" || e.tag=="surfaceWeather" || e.tag=="volumetrics")result+=xml(e);
         return result;
     };
     bool skyChanged=opening || skyNodes(next)!=skyNodes(doc);
@@ -229,6 +229,32 @@ void storeCloudLayer()
     attrs["seasonal"]=to_string(a.seasonal);
     attrs["motion"]=to_string(a.motion);
     attrs["layers"]=to_string(a.layers);
+    scenario::apply(move(next));
+}
+void storeSurfaceWeather()
+{
+    auto next=doc;
+    auto &children=next.root.children;
+    auto ground=find_if(children.begin(),children.end(),[](auto &e){return e.tag=="surfaceWeather";});
+    if(ground==children.end()){
+        children.emplace_back();
+        ground=prev(children.end());
+        ground->tag="surfaceWeather";
+    }
+    auto &g=environment.weather.ground;
+    auto &values=ground->attrs;
+    values["mode"]=to_string(g.mode);
+    values["line"]=number(g.line);
+    values["snow"]=number(g.snow);
+    values["wet"]=number(g.wet);
+    values["cleared"]=number(g.cleared);
+    values["lat"]=number(g.lat);
+    values["lon"]=number(g.lon);
+    values["radius"]=number(g.radius);
+    values["fade"]=number(g.fade);
+    values["rise"]=number(g.rise);
+    values["meltHours"]=number(g.meltHours);
+    values["snowWidth"]=number(g.width);
     scenario::apply(move(next));
 }
 void history(bool back)
@@ -340,7 +366,8 @@ void drawLayout(HDC dc,int w,int h)
     auto pen=CreatePen(PS_DOT,1,RGB(72,121,134));
     auto old=SelectObject(dc,pen);
     int mode=SetBkMode(dc,TRANSPARENT);
-    double step=v.span>100?20:5;
+    int grid=(v.span>100?20:5)*(displayUnits::imperial?3:1);
+    double step=grid/displayUnits::length();
     auto line=[&](double x,double y,double dx,double dy){
         POINT a,b;
         if(screen(x,y,a) && screen(x+dx,y+dy,b)){
@@ -353,7 +380,7 @@ void drawLayout(HDC dc,int w,int h)
     SelectObject(dc,old);DeleteObject(pen);
     SetBkMode(dc,mode);
     SetTextColor(dc,RGB(108,241,216));
-    auto title="  "+layoutHost+"  /  "+l->name+"   |   "+to_string(int(step))+" m grid   |   Shift-drag to snap   |   Esc to exit  ";
+    auto title="  "+layoutHost+"  /  "+l->name+"   |   "+to_string(grid)+" "+displayUnits::unit()+" grid   |   Shift-drag to snap   |   Esc to exit  ";
     TextOutA(dc,12,12,title.c_str(),int(title.size()));
     if(doc.selected>=0){
         auto warning=deckWarnings.find(doc.root.children.at(doc.selected).attr("id"));
@@ -717,6 +744,8 @@ void enableFields(HWND h)
     EnableWindow(GetDlgItem(h,306),!deck || freeDeck);
     EnableWindow(GetDlgItem(h,308),flight || state=="floating");
     EnableWindow(GetDlgItem(h,314),state=="floating");
+    for(int id:{304,305,306,309,313,314})
+        EnableWindow(GetDlgItem(h,id+1000),IsWindowEnabled(GetDlgItem(h,id)));
     SetDlgItemText(h,206,deck?"Relative HDG (deg)":"Heading (deg)");
     SetDlgItemText(h,320,deck?"Choose host, level and station. Free placement uses ship-relative offsets.":
         state=="airborne"?"Altitude is above sea level. Leave speed blank for automatic speed.":
@@ -724,12 +753,57 @@ void enableFields(HWND h)
         state=="floating"?"Place a buoyant vessel on water. Speed is along its heading.":
         "The vehicle rests on the surface. Heading is clockwise from north.");
 }
+// Native dialog sliders mirror exact text fields. Trackbar notifications
+// come from user input only, so synchronizing typed values cannot round them.
+bool dialogSliders(HWND h,UINT msg,WPARAM key,LPARAM arg)
+{
+    if(msg!=WM_HSCROLL && !(msg==WM_COMMAND && HIWORD(key)==EN_CHANGE))return false;
+    if(!arg)return false;
+    bool sliding=msg==WM_HSCROLL;
+    int control=GetDlgCtrlID(HWND(arg));
+    int id=sliding?control-1000:control;
+    if(id>=410 && id<=412)id=407;
+    bool rgb=id==407;
+    int first=rgb?1410:id+1000;
+    if(!GetDlgItem(h,first))return false;
+    int limit;
+    switch(id){
+    case 103:case 107:case 304:case 309:case 402:limit=90;break;
+    case 104:case 305:case 313:case 403:limit=180;break;
+    case 106:case 306:case 406:limit=360;break;
+    case 314:case 407:limit=1;break;
+    default:return false;
+    }
+    if(sliding && LOWORD(key)==TB_ENDTRACK)return true;
+    int scale=limit==1?1000:10;
+    istringstream input(field(h,id));
+    string value;
+    for(int i=0;i<(rgb?3:1);++i){
+        int track=first+i;
+        string part;
+        if(!(input>>part))part="0";
+        if(sliding && track==control)
+            part=number(int(SendDlgItemMessage(h,track,TBM_GETPOS,0,0))/double(scale));
+        if(!sliding){
+            double n;
+            if(!(istringstream(part)>>n) || !isfinite(n))continue;
+            int low=limit==1?0:-limit;
+            SendDlgItemMessage(h,track,TBM_SETRANGE,FALSE,MAKELONG(low*scale,limit*scale));
+            SendDlgItemMessage(h,track,TBM_SETPOS,TRUE,lround(clamp(n,double(low),double(limit))*scale));
+        }
+        if(i)value+=" ";
+        value+=part;
+    }
+    if(sliding)SetDlgItemText(h,id,value.c_str());
+    return true;
+}
 bool exerciseDialog = false;
 string testError;
 INT_PTR CALLBACK dialog(HWND h, UINT msg, WPARAM key, LPARAM arg)
 {
     try
     {
+        if(dialogSliders(h,msg,key,arg))return TRUE;
         if (msg == WM_INITDIALOG)
         {
             SetWindowLongPtr(h, DWLP_USER, arg);
@@ -972,18 +1046,8 @@ void populate()
     auto add = [](int id, string text, bool enabled = true) {
         AppendMenu(menu, enabled ? MF_STRING : MF_GRAYED, id, text.c_str());
     };
-    add(40, "New at current entry\tCtrl+N");
-    auto sub = CreatePopupMenu();
-    files = pilot::scenarios();
-    for (unsigned i = 0; i < files.size() && i < 5000; i++)
-        AppendMenu(sub, MF_STRING, 30000 + i, files[i].c_str());
-    AppendMenu(menu, MF_POPUP, UINT_PTR(sub), "Open as copy");
-    if (!active())
-        return;
-    add(41, "Save\tCtrl+S");
-    add(42, "Save as...");
-    add(43, "Launch at editor UTC\tF5");
-    add(44, "Close scenario");
+    add(50, "Undo scenario edit\tCtrl+Z", here() && !undo.empty());
+    add(51, "Redo scenario edit\tCtrl+Y", here() && !redo.empty());
     AppendMenu(menu, MF_SEPARATOR, 0, nullptr);
     add(45, "Add vehicle at selected point...\tA", here() && v.focus.has_value());
     add(52, "Add scenery box...\tB", here() && v.focus.has_value());
@@ -993,22 +1057,6 @@ void populate()
     add(47, "Move selection to point\tM", ok && v.focus.has_value());
     add(48, "Remove selection\tDel", ok);
     add(49, "Frame selection\tF", ok);
-    add(50, "Undo\tCtrl+Z", here() && !undo.empty());
-    add(51, "Redo\tCtrl+Y", here() && !redo.empty());
-    AppendMenu(menu, MF_SEPARATOR, 0, nullptr);
-    for (int i = 0; i < int(doc.root.children.size()); i++)
-    {
-        auto &e = doc.root.children[i];
-        if (manipulable(e))
-        {
-            add(35000 + i,
-                e.attr("id") + "   /   " + (e.tag == "area" ? e.children[0].tag : e.attr("type")) +
-                    (doc.pilotNode().attr("vehicle") == e.attr("id") ? "   (pilot)" : ""),
-                here());
-            if (i == doc.selected)
-                CheckMenuItem(menu, 35000 + i, MF_CHECKED);
-        }
-    }
 }
 string title()
 {
@@ -1029,21 +1077,6 @@ void command(HWND h, int id)
     {
         if (!world)
             return;
-        if (id >= 35000)
-        {
-            auto &item = doc.root.children.at(id - 35000);
-            if (!visible[kind(item)] || locked[kind(item)])
-                return;
-            toolMode = 0;
-            doc.selected = id - 35000;
-            return;
-        }
-        if (id >= 30000)
-        {
-            if (discard(h))
-                open(E::read(filesystem::path("scenarios") / files.at(id - 30000)));
-            return;
-        }
         if (id == 40)
         {
             if (!discard(h))

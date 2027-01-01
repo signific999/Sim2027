@@ -89,7 +89,7 @@ enum Action
     PropLeftPower, PropRightPower, PropLeftRPM, PropRightRPM, PropLeftMix, PropRightMix, PropPanel,
     AircraftMaster, AircraftBeam, AircraftPosition, AircraftAntiCollision, AircraftFormation, AircraftFlood, AircraftRefuel,
     ShipExterior, ShipScene, ShipSearch, ShipAim, ShipSystem, ShipTarget, ShipExecute, ShipSite, ShipLocal, ShipEntry,
-    CarSignalLeft, CarSignalRight, CarHazards,
+    CarSignalLeft, CarSignalRight, CarHazards, GunSafety, GunTrigger, CannonTrigger, AllGunsTrigger,
     Count
 };
 struct Definition
@@ -213,6 +213,10 @@ constexpr Definition actions[] = {
     {"Car / Left turn signal", VK_OEM_1},
     {"Car / Right turn signal", VK_OEM_7},
     {"Car / Hazard lights", VK_OEM_5},
+    {"Aircraft / Toggle gun safety", VK_INSERT},
+    {"Aircraft / Fire guns", VK_DELETE},
+    {"Aircraft / Fire cannon", VK_OEM_PERIOD},
+    {"Aircraft / Fire all guns", VK_OEM_COMMA},
 };
 static_assert(size(actions) == Count);
 struct AxisPair

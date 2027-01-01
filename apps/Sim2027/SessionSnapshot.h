@@ -7,21 +7,26 @@ inline void require(bool ok){
     if(!ok)throw runtime_error("Incompatible or damaged session. Check the original scenario and vehicles.");
 }
 inline filesystem::path path(){return input::profile().parent_path()/L"LastSession.simstate";}
-constexpr unsigned version=1, limit=128*1024*1024;
-inline Archive read(const filesystem::path &file){
+constexpr unsigned version=9, limit=128*1024*1024;
+inline Archive read(const filesystem::path &file,unsigned &format){
     ifstream in(file,ios::binary|ios::ate);
     auto length=in.tellg();
     require(length>12 && length<=limit+12);
     in.seekg(0);
     unsigned header[3]{};
     in.read(reinterpret_cast<char*>(header),sizeof header);
-    require(header[0]==0x37325353 && header[1]==version);
+    require(header[0]==0x37325353 && header[1]>=1 && header[1]<=version);
+    format=header[1];
     Archive a;
     a.reading=true;
     a.data.resize(size_t(length)-sizeof header);
     in.read(a.data.data(),a.data.size());
     require(in.good() && recording::checksum(a.data)==header[2]);
     return a;
+}
+inline Archive read(const filesystem::path &file){
+    unsigned format;
+    return read(file,format);
 }
 inline void commit(const filesystem::path &file,const Archive &a){
     require(!a.data.empty() && a.data.size()<=limit);
@@ -49,7 +54,7 @@ inline void cameraState(Archive &a,Camera &c){
     for(auto &v:c.flightAxes)a(v.x,v.y,v.z,v.w);
     require(c.viewZoom>0 && unsigned(c.homeIndex)<size(places));
 }
-inline void launch(Archive &a,Launch &c){
+inline void launch(Archive &a,Launch &c,unsigned format=version){
     string entry=places[c.location].id;
     string zone=c.zone?c.zones.at(c.zone).name:narrow(c.zones.front().info.TimeZoneKeyName);
     if(zone.empty())zone="local";
@@ -58,12 +63,15 @@ inline void launch(Archive &a,Launch &c){
       c.actor,c.vehicle,c.startupProfile,c.livery,c.scenario,c.space,c.orbitName,c.iceSurface,c.venusView,c.venusDay,
       c.seaState,c.whitecaps,c.cloudPreset,c.cloudBase,c.cloudTop,c.cloudCover,c.cloudDensity,c.cloudEast,c.cloudNorth);
     auto &w=c.weather;
-    a(w.mode,w.seed,w.region,w.fade,w.rate,w.seasonal,w.motion,w.layers,w.custom,w.clarity,w.windKts,w.windFrom,
-      w.windMode,w.airPreset,w.visibilityKm,w.ceilingM,w.depthM,w.featherM,w.confined,
-      w.lightingQuality,w.beams,w.cityGlow,w.terrainShafts,w.cloudShafts);
-    for(auto &r:w.regions){
-        a(r.mode,r.lat,r.lon,r.radiusKm,r.fadeKm,r.visibility,r.ceiling,r.depth,r.transition,r.valleys);
-        r.check();
+    editorLaunch::weather(a,w,format);
+    if(format>=3)editorLaunch::preview(a,c);
+    else if(a.reading)c.editor={};
+    if(format>=4 && entry==editorLaunch::temporaryId){
+        auto point=editorLaunch::temporary;
+        editorLaunch::pointData(a,point);
+        if(format>=9)a(point.roadDeck);
+        else if(a.reading)point.roadDeck=false;
+        if(a.reading)editorLaunch::installPoint(move(point));
     }
     if(a.reading){
         c.location=placeIndex(entry);
@@ -110,7 +118,8 @@ inline void unitState(Archive &a,fleet::Session &s){
     a(s.zoom,s.orbit,s.elevation,s.trailMode,s.packC,s.cabinKW,s.solarHeight,s.weatherClock,
       s.hardwarePower,s.hardwareYaw,s.fire,s.pilotDrawTime,s.headingSampleTime,s.pilotHeadingRad,
       s.pilotPitch,s.pilotBank,s.pilotVelocity);
-    for(auto &held:s.held)a(held);
+    // Keep the original input prefix byte-compatible with versions 1-4.
+    for(int i=0;i<input::GunSafety;++i)a(s.held[i]);
     if(s.model.raceta)cruiser(a,s);
     if(!s.rig)return;
     auto &r=*s.rig;
@@ -193,7 +202,7 @@ inline void effectsState(Archive &a,pilot::Effects &fx){
         auto key=k;a(key.first,key.second,v);
     }
 }
-inline void sceneState(Archive &a,pilot::Scene &s){
+inline void sceneState(Archive &a,pilot::Scene &s,unsigned format=version){
     effectsState(a,s.effects);
     a(s.button,s.snapHeld,s.stationHeld);
     for(auto &key:s.lockHeld)a(key);
@@ -206,7 +215,12 @@ inline void sceneState(Archive &a,pilot::Scene &s){
     a(e.visible,e.started,e.zoom,e.target,e.marked,e.distance,e.used,e.startEnergy,e.hold,e.noticeTime,e.elapsed,e.notice,e.mast);
     cameraState(a,e.home);cameraState(a,e.mark);cameraState(a,e.last);
     a.list(e.path);for(auto &p:e.path)cameraState(a,p);
-    a.match(unsigned(s.units.size()));
+    unsigned units=unsigned(s.units.size());a(units);
+    // Earlier practice flights had no trailing target. Keep their original roster.
+    if(a.reading&&format<6&&s.drone.id>=0&&s.drone.id==int(s.units.size())-1&&units==unsigned(s.drone.id)){
+        s.units.pop_back();s.drone={};
+    }
+    require(units==s.units.size());
     auto valid=[&](int i){return i>=-1 && i<int(s.units.size());};
     require(valid(s.occupied)&&valid(s.viewed));
     int deck=-1;
@@ -275,7 +289,7 @@ inline void atlasState(Archive &a,OrbitAtlas &m,GPU &gpu){
     require(m.from>=-1 && m.from<int(size(m.targets)));
 }
 inline void snapshot(Archive &a,World &world,GPU &gpu,Camera &eye,pilot::Scene &scene,SpaceFlight &flight,
-                     OrbitAtlas &atlas,sea::Controls &water,double &seconds,pilot::Actor &actor){
+                     OrbitAtlas &atlas,sea::Controls &water,double &seconds,pilot::Actor &actor,unsigned format=version){
     for(auto &key:actor.previous)a(key);
     Body current=world.body;
     body(a,current);
@@ -294,7 +308,88 @@ inline void snapshot(Archive &a,World &world,GPU &gpu,Camera &eye,pilot::Scene &
     atlasState(a,atlas,gpu);
     a.match(world.native?1:0);
     if(world.native)atlasState(a,*world.native,gpu);
-    sceneState(a,scene);
+    sceneState(a,scene,format);
+    if(format>=5){
+        for(auto &u:scene.units){
+            auto &s=*u.sim;
+            unsigned n=s.rig?unsigned(s.rig->guns.size()):0;
+            unsigned stored=n;a(stored);
+            if(format<8&&stored==0)continue; // Legacy aircraft without native gun state.
+            require(stored==n);
+            if(!n)continue;
+            a(s.gunsArmed,s.safetyHeld,s.rangeHits);
+            if(a.reading){s.roundsFired=0;s.vehicle.spec.dry=s.model.spec.dry;}
+            for(unsigned i=0;i<n;i++){
+                auto &state=s.guns[i];
+                auto &g=s.rig->guns[i];
+                a(state.fired,state.cooldown,state.flash);
+                if(format>=8&&g.rotary){
+                    a(state.spin,state.phase);
+                    require(state.spin>=0&&state.spin<=1&&state.phase>=0&&state.phase<1);
+                }
+                require(state.fired>=0&&state.fired<=g.rounds&&state.cooldown>=-1./120&&
+                        state.cooldown<=1/g.rate&&state.flash>=0&&state.flash<=.042);
+                if(a.reading){
+                    s.roundsFired+=state.fired;
+                    s.vehicle.spec.dry-=state.fired*g.mass;
+                }
+            }
+            require(s.rangeHits>=0&&s.rangeHits<=s.roundsFired);
+        }
+        a(scene.gunClock);
+        require(abs(scene.gunClock)<.009);
+        a.match(unsigned(scene.panels.size()));
+        for(auto &p:scene.panels)a(p.pulse);
+        unsigned count=unsigned(scene.rounds.size());
+        a(count);require(count<=2048);
+        if(a.reading)scene.rounds.resize(count);
+        for(auto &r:scene.rounds){
+            // Only live Earth rounds. Camera optics, view axes and landing
+            // transitions play no part in their next physics tick.
+            if(a.reading)r.at.planet=Body::Earth;
+            unsigned char flags=(r.tracer?1:0)|(r.cannon?2:0);
+            a(r.at.lon,r.at.lat,r.at.alt,r.velocity,r.wind,r.owner,flags,r.age);
+            require(flags<=(format>=7?3:1));
+            r.tracer=(flags&1)!=0;r.cannon=(flags&2)!=0;
+            require(abs(r.at.lat)<=90&&abs(r.at.lon)<=360);
+            require(unsigned(r.owner)<scene.units.size()&&r.age>=0&&r.age<4);
+        }
+    }
+    if(format>=6){
+        auto &d=scene.drone;
+        a.match(unsigned(d.id+1));
+        if(d.id>=0){
+            require(scene.occupied!=d.id);
+            a(d.trouble,d.pitchBias,d.smokeClock);
+            require(d.trouble>=0&&d.trouble<=1&&abs(d.pitchBias)<=.45&&d.smokeClock>=0&&d.smokeClock<.1);
+            for(auto &count:d.hits){a(count);require(count>=0&&count<=1600000);}
+            auto mark=[&](auto &m){
+                a(m.node,m.point,m.normal);
+                require(m.node>=-1&&m.node<int(d.poses.size())&&m.point.length()<100&&abs(m.normal.length()-1)<.001);
+            };
+            if(format>=7){
+                for(int i=0;i<d.Count;i++){
+                    a(d.cannonHits[i]);require(d.cannonHits[i]>=0&&d.cannonHits[i]<=d.hits[i]);
+                }
+                a.match(unsigned(d.twin));
+                if(d.twin){
+                    for(int i=0;i<2;i++){
+                        auto &n=d.sides[i];
+                        a(n.hits,n.cannonHits,n.trouble);
+                        require(n.hits>=0&&n.hits<=d.hits[d.Motor]&&n.cannonHits>=0&&n.cannonHits<=n.hits&&
+                                n.trouble>=0&&n.trouble<=1);
+                        if(n.hits)mark(d.engineLeaks[i]);
+                    }
+                    require(d.sides[0].hits+d.sides[1].hits==d.hits[d.Motor]);
+                }
+            }
+            if(d.total())mark(d.leak);
+            a.list(d.marks);
+            require(d.marks.size()==min(128,d.total()));
+            for(auto &m:d.marks)mark(m);
+            if(a.reading)d.animate(*scene.units[d.id].sim->rig);
+        }
+    }
     if(a.reading)require(a.pos==a.data.size());
 }
 } // namespace resume

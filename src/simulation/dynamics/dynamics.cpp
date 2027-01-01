@@ -62,7 +62,9 @@ double Vehicle::applyForces(const Controls &u, Environment env, double dt)
         cd = aero.drag + .09 * u.flaps + .16 * u.speedBrake +
              (spec.nativeComponents || externalThrust >= 0 ? .025 * u.gear : 0) + aero.induced * cl * cl +
              aero.incidenceDrag * sin(alpha) * sin(alpha);
-        b.apply(q.rotate(V{-v.z, 0, v.x}.unit() * lift + Y * (-.7 * dynamic * beta)));
+        V liftForce=V{-v.z, 0, v.x}.unit()*lift;
+        b.apply(q.rotate(liftForce+Y*(-.7*dynamic*beta)));
+        if(aero.liftArmY!=0)b.torque=b.torque+q.rotate((Y*aero.liftArmY).cross(liftForce));
         double k = spec.span / max(15., speed);
         V moment{aero.authority.x * u.roll - aero.damping.x * k * w.x,
                  -aero.authority.y * u.pitch + aero.pitchStability * alpha - aero.damping.y * k * w.y,

@@ -230,6 +230,24 @@ void csValley(uint3 id:SV_DispatchThreadID){
  }
  valleyOut[id.xy]=float2(openSky/8,h);
 }
+// Reuse the eye-local 16 km terrain cache, shared between stereo views.
+// Fade to open sky before the farthest lookup reaches the cache boundary.
+float roadSkyVisibility(float3 p,float3 reflected){
+ float4 offset=lighting[irisBase+2];
+ float2 q=(p.xz+offset.xy)/16000;
+ float edge=max(abs(q.x),abs(q.y));
+ [branch]if(offset.z==0 || edge>=.20 || reflected.y>.8)return 1;
+ float2 dir=reflected.xz*rsqrt(max(.001,dot(reflected.xz,reflected.xz)));
+ float slope=0;
+ [unroll]for(int j=0;j<3;j++){
+   float d=j==0?350:j==1?1250:4500;
+   float h=valley.SampleLevel(linearS,.5+q+dir*(d/16000),0).y;
+   slope=max(slope,(h-geo.z-p.y)/d);
+ }
+ float horizon=slope*rsqrt(1+slope*slope);
+ float occlusion=smoothstep(.015,.11,horizon)*(1-smoothstep(-.11,.11,reflected.y-horizon));
+ return 1-occlusion*(1-smoothstep(.12,.20,edge))*(1-smoothstep(.6,.8,reflected.y));
+}
 float skyAccess(float3 p){
  float4 offset=lighting[irisBase+2];
  float2 q=(p.xz+offset.xy)/16000;

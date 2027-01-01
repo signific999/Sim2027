@@ -34,6 +34,8 @@ Each link opens an IAU Gazetteer of Planetary Nomenclature record hosted by USGS
 | Io | [Loki Patera](https://planetarynames.wr.usgs.gov/Feature/3459) | 12.97 | 308.80 | 51.20 |
 | Europa | [Conamara Chaos](https://planetarynames.wr.usgs.gov/Feature/1282) | 9.70 | 272.70 | 87.30 |
 | Titan | [Selk](https://planetarynames.wr.usgs.gov/Feature/14334) | 7.00 | 199.00 | 161.00 |
+| Titan | [Vid Flumina](https://planetarynames.wr.usgs.gov/Feature/15088) | 72.90 | 242.25 | 117.75 |
+| Titan | [Ligeia Mare](https://planetarynames.wr.usgs.gov/Feature/14400) | 79.70 | 247.90 | 112.10 |
 | Ganymede | [Galileo Regio](https://planetarynames.wr.usgs.gov/Feature/2076) | 45.00 | 127.00 | -127.00 |
 | Callisto | [Valhalla](https://planetarynames.wr.usgs.gov/Feature/6284) | 14.70 | 56.00 | -56.00 |
 | Enceladus | [Baghdad Sulcus](https://planetarynames.wr.usgs.gov/Feature/14248) | -86.91 | 230.54 | 129.46 |

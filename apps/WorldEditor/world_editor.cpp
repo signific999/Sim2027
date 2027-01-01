@@ -6,11 +6,13 @@
 #include "src/input/water_controls.h"
 #include "src/rendering/vehicles/vehicle_viewport.h"
 #include "src/recording.h"
+#include "src/world/editor_launch.h"
 #include <dwmapi.h>
 #include <functional>
 #pragma comment(lib, "dwmapi.lib")
 #include <shellapi.h>
 #include <windowsx.h>
+#include <commctrl.h>
 namespace editor
 {
 using dyn::V;
@@ -237,13 +239,24 @@ struct Bookmark
     string id;
 };
 Bookmark history[worldCount];
-bool showEntries = false, localClock = false;
+bool showEntries = false, localClock = false, pickingStart = false;
+struct StartPreview {
+    optional<entries::Record> point;
+    int entry=-1;
+    bool dragging=false,aimed=false;
+    POINT down{};
+    optional<V> target;
+    optional<POINT> tip;
+    string hint;
+    bool selected()const{return point.has_value() || entry>=0;}
+} startPreview;
+void drawStartPreview(HDC dc,int w,int h);
 void remember()
 {
     if (world)
         history[int(v.c.planet)] = {v, places[v.c.homeIndex].id};
 }
-// The optional preview overrides belong to the editor session only.
+// Preview overrides persist independently from the simulator profile.
 bool previewFog=false,previewClouds=false;
 int mercuryLayer=0;
 constexpr const char* mercuryLayers[]={"Natural","Neutral material","MDIS reflectance","Elevation","Normals",
@@ -262,6 +275,7 @@ constexpr const char *toneNames[]={"Original clamp","Simulator auto","Lock meter
 int previewTone=Automatic;
 float previewEV=0;
 Launch environment;
+bool cloudsEnabled(){return previewClouds && (v.c.planet!=Body::Earth || environment.clouds>0);}
 bool regionsDirty=true;
 sea::Weather scenarioWater;
 
@@ -305,6 +319,50 @@ void readSimulatorDensity()
     simulatorDensity=settings.density[1];
 }
 const char *prefs = "build/world-editor-session.txt";
+void saveWeather(ostream &out)
+{
+    auto &c=environment;
+    auto &a=c.weather;
+    auto &g=a.ground;
+    out<<"Weather1 "<<previewFog<<' '<<previewClouds<<' '<<previewOrbit<<' '<<previewOzone<<' '<<previewTone<<' '<<previewEV
+       <<' '<<c.seaState<<' '<<c.whitecaps<<' '<<c.clouds<<' '<<c.cloudPreset<<' '<<c.ignoreScenarioWeather
+       <<' '<<c.cloudBase<<' '<<c.cloudTop<<' '<<c.cloudCover<<' '<<c.cloudDensity<<' '<<c.cloudEast<<' '<<c.cloudNorth
+       <<' '<<a.mode<<' '<<a.seed<<' '<<a.region<<' '<<a.fade<<' '<<a.rate<<' '<<a.seasonal<<' '<<a.motion<<' '<<a.layers<<' '<<a.custom
+       <<' '<<a.airPreset<<' '<<a.visibilityKm<<' '<<a.ceilingM<<' '<<a.depthM<<' '<<a.featherM<<' '<<a.confined
+       <<' '<<g.mode<<' '<<g.line<<' '<<g.snow<<' '<<g.wet<<' '<<g.cleared<<' '<<g.lat<<' '<<g.lon
+       <<' '<<g.radius<<' '<<g.fade<<' '<<g.rise<<' '<<g.meltHours<<' '<<g.width;
+    a.writeRegions(out);
+    out<<" end\n";
+}
+bool loadWeather(istream &in)
+{
+    auto c=environment;
+    auto &a=c.weather;
+    auto &g=a.ground;
+    bool fog,clouds,ozone;
+    int orbit,tone;
+    float ev;
+    array<string,6> layer;
+    if(!(in>>fog>>clouds>>orbit>>ozone>>tone>>ev>>c.seaState>>c.whitecaps>>c.clouds>>c.cloudPreset>>c.ignoreScenarioWeather)
+        || orbit<0 || orbit>2 || tone<0 || tone>=ToneCount || !(ev>=-8 && ev<=8)
+        || c.seaState<0 || c.seaState>4 || c.clouds<0 || c.clouds>3 || c.cloudPreset<0 || c.cloudPreset>4)return false;
+    for(auto &field:layer)if(!(in>>field))return false;
+    if(!(in>>a.mode>>a.seed>>a.region>>a.fade>>a.rate>>a.seasonal>>a.motion>>a.layers>>a.custom
+         >>a.airPreset>>a.visibilityKm>>a.ceilingM>>a.depthM>>a.featherM>>a.confined
+         >>g.mode>>g.line>>g.snow>>g.wet>>g.cleared>>g.lat>>g.lon>>g.radius>>g.fade>>g.rise>>g.meltHours>>g.width))return false;
+    try{
+        c.setCloudLayer(layer);
+        a.validate();
+        a.validateAir();
+        a.readRegions(in);
+        string end;
+        if(!(in>>end) || end!="end")return false;
+    }catch(const exception &){return false;}
+    environment=move(c);
+    previewFog=fog; previewClouds=clouds; previewOrbit=orbit;
+    previewOzone=ozone; previewTone=tone; previewEV=ev;
+    return true;
+}
 void saveSession(HWND frame)
 {
     remember();
@@ -318,6 +376,7 @@ void saveSession(HWND frame)
         << ' ' << (wp.showCmd == SW_SHOWMAXIMIZED || (wp.flags & WPF_RESTORETOMAXIMIZED))
         << ' ' << showEntries << ' ' << localClock << '\n';
     out << "Buildings " << previewDensity << ' ' << int(previewDetail) << '\n';
+    saveWeather(out);
     for (auto &b : history)
     {
         if (b.id.empty()) continue;
@@ -354,6 +413,11 @@ int loadSession(HWND frame)
     previewDetail=GPU::BuildingDetail::Automatic;
     while (getline(in, line))
     {
+        if(line.starts_with("Weather1 ")){
+            istringstream values(line.substr(9));
+            if(!loadWeather(values))cerr<<"Ignoring invalid WorldEditor weather preferences\n";
+            continue;
+        }
         if(line.starts_with("Buildings ")){
             int density,detail;
             istringstream values(line.substr(10));
@@ -380,6 +444,7 @@ int loadSession(HWND frame)
 }
 void go(int id, bool resume = false)
 {
+    pickingStart=false;startPreview={};
     auto &p = places[id];
     if (world && world->body != p.body) remember();
     auto &b = history[int(p.body)];
@@ -541,6 +606,7 @@ Frame viewportFrame(float aspect)
     }
     if(!earth || !fog)gpu->weather.presetAir(0);
     gpu->weatherEpoch=v.c.hour;
+    gpu->surfaceClockOffset=v.c.hour-v.c.startHour;
     if(titan&&f.solar[17].w==43)f.solar[13].w=fog?0.f:-1.f;
     if(v.c.planet==Body::Mercury && f.solar[10].w<0)f.solar[10].z=float(mercuryLayer);
     if(v.c.planet==Body::Venus){
@@ -586,7 +652,7 @@ void verifyCopernicusFlight()
     v = saved;
 }
 #include "scenario_editor.inl"
-// Both the Explorer and Entries menu consume the published catalogue.
+HMENU unitsMenu, fileMenu, simulationMenu;
 using WorldEntries = array<vector<int>,worldCount>;
 WorldEntries entriesByWorld()
 {
@@ -598,7 +664,7 @@ WorldEntries entriesByWorld()
 string entryLabel(int index)
 {
     const auto &p=places[index];
-    if(index>=int(size(defaultPlaces)))return string("My / ")+p.name;
+    if(entries::isUserEntry(index))return string("My / ")+p.name;
     string_view name=p.name;
     string prefix=string(bodyNames[int(p.body)])+" - ";
     if(name.starts_with(prefix))name.remove_prefix(prefix.size());
@@ -613,14 +679,25 @@ HMENU menus()
         return m;
     };
     auto add = [](HMENU m, int id, const char *s) { AppendMenu(m, MF_STRING, id, s); };
+    auto divider=[](HMENU m){AppendMenu(m,MF_SEPARATOR,0,nullptr);};
+    fileMenu=menu(bar,"&File");
+    add(fileMenu,40,"&New scenario\tCtrl+N");
+    add(fileMenu,13,"&Browse scenarios\tCtrl+O");
+    divider(fileMenu);
+    add(fileMenu,41,"&Save scenario\tCtrl+S");
+    add(fileMenu,42,"Save scenario &as...\tCtrl+Shift+S");
+    add(fileMenu,44,"&Close scenario\tCtrl+W");
+    divider(fileMenu);
+    add(fileMenu,14,"E&xit\tAlt+F4");
+    scenario::menu=menu(bar,"&Edit");
     HMENU views = menu(bar, "&View");
-    HMENU units = menu(views, "&Units");
-    add(units, 67, "Metric");
-    add(units, 68, "Imperial");
-    CheckMenuRadioItem(units, 67, 68, displayUnits::imperial ? 68 : 67, MF_BYCOMMAND);
+    unitsMenu = menu(views, "&Units");
+    add(unitsMenu, 67, "Metric");
+    add(unitsMenu, 68, "Imperial");
+    CheckMenuRadioItem(unitsMenu, 67, 68, displayUnits::imperial ? 68 : 67, MF_BYCOMMAND);
     auto air=menu(views,"&Atmosphere");
     add(air,84,"Weather inspector");
-    add(air,81,"&Fog and haze");
+    add(air,81,"&Atmosphere (fog and haze)");
     add(air,82,"&Clouds");
     add(air,83,"&Clear both");
     add(views,98,"Venus terrain layer");
@@ -645,12 +722,14 @@ HMENU menus()
     add(detailMenu,78,"Automatic (by density)");
     add(detailMenu,79,"Basic (textured buildings)");
     add(detailMenu,80,"Full (nearby 3D details)");
+    divider(views);
     add(views, 1, "Perspective / Satellite\tTab");
     add(views, 2, "Whole planet\tHome");
     add(views, 3, "North up\tN");
     add(views, 70, "Fly through walls and terrain\tG");
     add(views, 71, "Entry markers, headings and Titan detail areas");
     add(views, 4, "Return to entry\tR");
+    divider(views);
     add(views, 60, "World Explorer");
     add(views, 61, "Object Library");
     add(views, 62, "Inspector");
@@ -658,16 +737,6 @@ HMENU menus()
     add(views, 64, "Timeline");
     add(views, 65, "Viewport only\tF11");
     add(views, 66, "Reset panel layout");
-    HMENU systems=menu(bar,"Solar system");
-    for (int body = 0; body < worldCount; body++)
-    {
-        HMENU m = menu(body>=3?systems:bar, bodyNames[body]);
-        int count = 0;
-        for (int i = 0; i < int(size(places)); i++)
-            if (int(places[i].body) == body)
-                AppendMenu(m, MF_STRING | (count++ % 28 == 0 && count > 1 ? MF_MENUBARBREAK : 0), 100 + i,
-                           places[i].name);
-    }
     HMENU time = menu(bar, "&Time");
     add(time, 72, "Toggle Earth local time / UTC");
     add(time, 5, "Previous day\tPage Down");
@@ -677,47 +746,37 @@ HMENU menus()
     add(time, 9, "Current UTC");
     add(time, 10, "Back 30 days");
     add(time, 11, "Forward 30 days");
-    HMENU entriesMenu = menu(bar, "&Entries");
-    const auto groups=entriesByWorld();
-    for(int body=0;body<worldCount;++body){
-        if(groups[body].empty())continue;
-        auto destinations=menu(entriesMenu,bodyNames[body]);
-        for(int index:groups[body]){
-            string label=entryLabel(index);
-            for(size_t i=0;(i=label.find('&',i))!=string::npos;i+=2)label.insert(i,"&");
-            add(destinations,100+index,label.c_str());
-        }
-    }
-    auto peaks=menu(entriesMenu,"Venus - Maxwell peaks");
-    for(auto id:maxwellPeakEntries){
-        int index=placeIndex(id);
-        add(peaks,100+index,places[index].name);
-    }
-    AppendMenu(entriesMenu,MF_SEPARATOR,0,nullptr);
+    HMENU entriesMenu = menu(bar, "E&ntry");
     add(entriesMenu, 20, "Save current view...");
     add(entriesMenu, 23, "New at selected point...");
     add(entriesMenu, 24, "Update current entry from view...");
     add(entriesMenu, 21, "Edit current entry...");
     add(entriesMenu, 22, "Delete current entry...");
-    scenario::menu = menu(bar, "&Scenario");
+    simulationMenu=menu(bar,"&Simulation");
+    add(simulationMenu,43,"Run scenario\tF5");
+    add(simulationMenu,25,"Launch from entry...");
+    add(simulationMenu,26,"Set start in viewport\tCtrl+F5");
     live::menu = menu(bar, "&Live");
     live::populate();
-    add(bar, 12, "Controls");
+    add(menu(bar,"&Help"),12,"&Controls\tF1");
     return bar;
 }
 struct EntryDialog
 {
     entries::Record row;
     int index;
+    bool temporary=false;
 };
 INT_PTR CALLBACK entryDialog(HWND h, UINT msg, WPARAM key, LPARAM l)
 {
+    if(scenario::dialogSliders(h,msg,key,l))return TRUE;
     if (msg == WM_INITDIALOG)
     {
         auto &d = *reinterpret_cast<EntryDialog *>(l);
         SetWindowLongPtr(h, DWLP_USER, l);
         auto &r = d.row;
-        SetWindowText(h, (string(d.index < 0 ? "New entry - " : "Edit entry - ") + bodyNames[r.body]).c_str());
+        SetWindowText(h, (string(d.temporary ? "Start details - " :
+            d.index < 0 ? "New entry - " : "Edit entry - ") + bodyNames[r.body]).c_str());
         SetDlgItemText(h, 101, r.id.c_str());
         EnableWindow(GetDlgItem(h, 101), d.index < 0);
         SetDlgItemText(h, 102, r.name.c_str());
@@ -760,6 +819,16 @@ INT_PTR CALLBACK entryDialog(HWND h, UINT msg, WPARAM key, LPARAM l)
         };
         entries::Record r{field(101),  field(102),  d.row.body,  number(103), number(104),
                           number(105) / displayUnits::length(), number(106), number(107), field(108)};
+        if(d.temporary){
+            r.id="picked_point";r.name="Picked point";
+            entries::validate(r,{});
+            r.roadDeck=d.row.roadDeck;
+            if(abs(r.lon-d.row.lon)>1e-10 || abs(r.lat-d.row.lat)>1e-10)
+                r.roadDeck=world->picksRoadDeck(r.lon,r.lat,v.c.alt);
+            d.row=move(r);
+            EndDialog(h,IDOK);
+            return TRUE;
+        }
         auto rows = entries::saved;
         if (d.index < 0)
             rows.push_back(r);
@@ -774,13 +843,13 @@ INT_PTR CALLBACK entryDialog(HWND h, UINT msg, WPARAM key, LPARAM l)
     }
     return TRUE;
 }
-namespace ui { const Zone *viewZone(); }
+namespace ui { const Zone *viewZone(); const Zone *pointZone(double lon,double lat); }
 void manageEntry(HWND h, int action)
 {
     try
     {
         int current = v.c.homeIndex;
-        int index = current - int(size(defaultPlaces));
+        int index = entries::isUserEntry(current) ? current - int(size(defaultPlaces)) : -1;
         if ((action == 21 || action == 22 || action == 24) && scenario::active() &&
             scenario::doc.root.attr("entry") == places[current].id)
             throw runtime_error("Close the active scenario before changing its entry.");
@@ -846,7 +915,7 @@ void manageEntry(HWND h, int action)
                 throw runtime_error("Cannot open entry dialog");
             if (result != IDOK)
                 return;
-            v.c.homeIndex = d.index < 0 ? int(places.size()) - 1 : current;
+            v.c.homeIndex = d.index < 0 ? int(size(defaultPlaces)+entries::saved.size()) - 1 : current;
         }
         HMENU old = GetMenu(h);
         SetMenu(h, menus());
@@ -858,13 +927,26 @@ void manageEntry(HWND h, int action)
         MessageBox(h, e.what(), "Entry", MB_ICONWARNING);
     }
 }
+#include "launch_sim.inl"
 void action(HWND h, int id)
 {
+    if(id==26 && world){
+        startPreview={};
+        pickingStart=!pickingStart;
+        if(pickingStart)SetFocus(h);
+        return;
+    }
+    if(id==25 && world){
+        pickingStart=false;
+        if(DialogBoxParamA(GetModuleHandle(nullptr),MAKEINTRESOURCEA(205),h,launchSimDialog,0)==-1)
+            MessageBoxA(h,"Cannot create the launch dialog.","Launch Sim2027",MB_ICONERROR);
+        return;
+    }
     if(id==390){
         live::toggleTape(h);
         return;
     }
-    if ((id >= 40 && id <= 53) || (id >= 30000 && id < 40000))
+    if (id >= 40 && id <= 53)
     {
         scenario::command(h, id);
         return;
@@ -880,7 +962,11 @@ void action(HWND h, int id)
         return;
     }
     if(id==81){previewFog=!previewFog;return;}
-    if(id==82){previewClouds=!previewClouds;return;}
+    if(id==82){
+        previewClouds=!cloudsEnabled();
+        if(previewClouds && v.c.planet==Body::Earth && !environment.clouds)environment.clouds=2;
+        return;
+    }
     if(id==83){previewFog=previewClouds=false;return;}
     if(id>=85 && id<=87){previewOrbit=id-85;return;}
     if(id==88){if(previewOrbit==1)previewOzone=!previewOzone;return;}
@@ -959,10 +1045,10 @@ void action(HWND h, int id)
         MessageBox(
             h,
             "Left drag: grab terrain\nLeft click: select placement point\nMiddle drag: orbit clicked "
-            "terrain\nRight drag: look around\nWheel: zoom to cursor\nEsc: clear selection\nTab: satellite / "
+            "terrain\nRight drag: look around\nCtrl+Shift+right click: preview start\nWheel: zoom to cursor\nEsc: clear selection\nTab: satellite / "
             "perspective\nG: fly through terrain, WASD move, Q down/E up, Shift fast, Z slow, wheel steps\nHome: whole planet\nR: return to entry\n\nScenario: Ctrl+N to start, then click terrain.\n"
             "A: vehicle    B: box    L: point light\nDrag centre to move, ring to rotate. Shift snaps to 15 degrees.\n"
-            "Enter: properties    F: frame    Esc: cancel drag\nCtrl+Z/Y: undo/redo    Ctrl+S: save    F5: launch",
+            "Enter: properties    F: frame    Esc: cancel drag\nCtrl+Z/Y: undo/redo    Ctrl+S: save    F5: save and run scenario or choose entry\nCtrl+O: browse scenarios    Ctrl+F5: set start",
             "World Editor", MB_OK);
         break;
     }
@@ -1037,6 +1123,15 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
         }
         if(HMENU(key)==detailMenu)
             CheckMenuRadioItem(detailMenu,78,80,78+int(previewDetail),MF_BYCOMMAND);
+        if(HMENU(key)==fileMenu)
+            for(int id:{41,42,44})EnableMenuItem(fileMenu,id,scenario::active()?MF_ENABLED:MF_GRAYED);
+        if(HMENU(key)==simulationMenu){
+            bool draft=scenario::active();
+            ModifyMenu(simulationMenu,43,MF_BYCOMMAND|MF_STRING|(draft?MF_ENABLED:MF_GRAYED),
+                       43,draft?"Save and run scenario\tF5":"Save and run scenario");
+            ModifyMenu(simulationMenu,25,MF_BYCOMMAND|MF_STRING,25,
+                       draft?"Launch from entry...":"Launch from entry...\tF5");
+        }
         mark(81,previewFog);
         if(GetMenuState(HMENU(key),98,MF_BYCOMMAND)!=UINT(-1)){
             bool mercury=v.c.planet==Body::Mercury;
@@ -1056,9 +1151,10 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
             CheckMenuRadioItem(toneMenu,90,90+ToneCount-1,90+previewTone,MF_BYCOMMAND);
             for(int i=95;i<=96;++i)EnableMenuItem(toneMenu,i,MF_BYCOMMAND|(previewTone==Unmapped?MF_GRAYED:MF_ENABLED));
         }
-        mark(82,previewClouds);
+        mark(82,cloudsEnabled());
         mark(70, v.fly);
         mark(71, showEntries);
+        mark(26, pickingStart);
         mark(72, localClock);
     }
     if (msg == WM_INITMENUPOPUP && HMENU(key) == scenario::menu)
@@ -1090,6 +1186,8 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
     POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
     double x = (2. * pt.x - rc.right) / max(1L, rc.bottom), y = 1. - 2. * pt.y / max(1L, rc.bottom);
     static POINT down;
+    static bool startShortcut=false;
+    constexpr WPARAM startKeys=MK_CONTROL | MK_SHIFT;
     switch (msg)
     {
     case WM_SETCURSOR:
@@ -1097,8 +1195,8 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
             POINT cursor;
             GetCursorPos(&cursor);
             ScreenToClient(h,&cursor);
-            auto shape=ui::placing?IDC_CROSS:IDC_ARROW;
-            if(!ui::placing){
+            auto shape=ui::placing||pickingStart?IDC_CROSS:IDC_ARROW;
+            if(!ui::placing && !pickingStart){
                 if(live::draftHit(cursor,rc.right,rc.bottom)>=0 || live::venusHit(cursor)>=0)shape=IDC_HAND;
                 for(auto &marker:live::draft)if(marker.selected && !marker.fixed){
                     POINT center;
@@ -1115,15 +1213,30 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
         }
         break;
     case WM_KEYDOWN:
+        if(pickingStart && (key==VK_ESCAPE || key==VK_RETURN)){
+            if(key==VK_ESCAPE){pickingStart=false;startPreview={};if(GetCapture()==h)ReleaseCapture();}
+            else if(!(l&(1<<30)) && !startPreview.dragging)launchPreview(h);
+            ui::refresh();return 0;
+        }
         if(key==VK_ESCAPE && !ui::placing && scenario::activeLevel()){scenario::leaveLayout();ui::refresh();return 0;}
         if(key==VK_ESCAPE && ui::placing){ui::cancelPlacement();ui::refresh();return 0;}
+        if(key==VK_F1 || key==VK_F5){
+            if(!(l&(1<<30))){
+                if(key==VK_F1)ui::run(12);
+                else if(GetKeyState(VK_CONTROL)<0)ui::run(26);
+                else if(pickingStart){if(!startPreview.dragging && startPreview.selected())launchPreview(h);}
+                else ui::run(scenario::active()?43:25);
+            }
+            return 0;
+        }
         if (GetKeyState(VK_CONTROL) & 0x8000)
         {
             if(key=='D'){
                 if(!(l&(1<<30)))try{ui::duplicateVehicle();}catch(const exception &e){ui::warn(e);}
                 return 0;
             }
-            int id = key == 'N' ? 40 : key == 'S' ? 41 : key == 'Z' ? 50 : key == 'Y' ? 51 : 0;
+            int id = key == 'N' ? 40 : key == 'O' ? 13 : key == 'W' ? 44 :
+                     key == 'S' ? (GetKeyState(VK_SHIFT)<0 ? 42 : 41) : key == 'Z' ? 50 : key == 'Y' ? 51 : 0;
             if (id)
             {
                 ui::run(id);
@@ -1138,8 +1251,7 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
         if (v.fly && (key == 'A' || key == 'Z')) return 0;
         if (scenario::active())
         {
-            int id = key == VK_F5       ? 43
-                     : key == 'B'       ? 52
+            int id = key == 'B'       ? 52
                      : key == 'L'       ? 53
                      : key == 'A'       ? 45
                      : key == VK_RETURN ? 46
@@ -1199,6 +1311,11 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
     case WM_LBUTTONDOWN:
     case WM_MBUTTONDOWN:
     case WM_RBUTTONDOWN:
+        if(msg==WM_LBUTTONDOWN && pickingStart){
+            startGesture(h,pt,x,y);
+            ui::refresh();
+            return 0;
+        }
         if(msg==WM_LBUTTONDOWN && !ui::placing && live::draftHit(pt,rc.right,rc.bottom)<0){
             int entry=live::venusHit(pt);
             if(entry>=0){ui::run(100+entry);return 0;}
@@ -1212,6 +1329,7 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
         SetCapture(h);
         v.zoom = 0;
         down = v.last = pt;
+        startShortcut=msg==WM_RBUTTONDOWN && (key & startKeys)==startKeys;
         if (msg == WM_LBUTTONDOWN)
             live::follow = -1;
         v.drag = msg;
@@ -1223,11 +1341,27 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
             ReleaseCapture();
         return 0;
     case WM_CAPTURECHANGED:
+        startPreview.dragging=false;
         v.drag = 0;
         return 0;
     case WM_LBUTTONUP:
     case WM_MBUTTONUP:
     case WM_RBUTTONUP:
+        if(msg==WM_LBUTTONUP && pickingStart){
+            if(startPreview.dragging)aimStart(pt,x,y);
+            startPreview.dragging=false;
+            if(GetCapture()==h)ReleaseCapture();
+            ui::refresh();
+            return 0;
+        }
+        if(msg==WM_RBUTTONUP && v.drag==WM_RBUTTONDOWN && startShortcut && (key & startKeys)==startKeys && !ui::placing &&
+           abs(pt.x-down.x)+abs(pt.y-down.y)<4){
+            v.drag=0;
+            ReleaseCapture();
+            selectStart(pt,x,y);
+            ui::refresh();
+            return 0;
+        }
         if (msg == WM_LBUTTONUP && abs(pt.x - down.x) + abs(pt.y - down.y) < 4)
         {
             v.focus = v.anchor;
@@ -1249,6 +1383,10 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
         ReleaseCapture();
         return 0;
     case WM_MOUSEMOVE: {
+        if(pickingStart && startPreview.dragging){
+            aimStart(pt,x,y);
+            return 0;
+        }
         if (!v.drag)
             return 0;
         double dx = (pt.x - v.last.x) * .005, dy = (pt.y - v.last.y) * .005;
@@ -1268,6 +1406,8 @@ LRESULT CALLBACK events(HWND h, UINT msg, WPARAM key, LPARAM l)
         }
         else if (v.drag == WM_RBUTTONDOWN)
         {
+            if(startShortcut && abs(pt.x-down.x)+abs(pt.y-down.y)<4)return 0;
+            if(startShortcut){dx=(pt.x-down.x)*.005;dy=(pt.y-down.y)*.005;startShortcut=false;}
             v.c.yaw += dx;
             if (!v.map)
                 v.c.pitch = clamp(v.c.pitch - dy, -90 * rad, 90 * rad);
@@ -1286,12 +1426,76 @@ void verifyTravelOrbit(HWND h)
     GetClientRect(h, &rc);
     int cx = rc.right / 2, cy = rc.bottom / 2;
     auto mouse = [&](UINT msg, int x, int y) { SendMessage(h, msg, 0, MAKELPARAM(x, y)); };
+    // Match the startup regression on the Brienzstrasse canal crossing.
+    constexpr double bridgeLon=7.86514482586,bridgeLat=46.6901843174;
+    if(scenery::RiverPatch::at(bridgeLon,bridgeLat) && roads::region(bridgeLon,bridgeLat)){
+        v.c.lon=bridgeLon;v.c.lat=bridgeLat;v.c.pitch=-90*rad;
+        auto surface=world->startSurface(bridgeLon,bridgeLat,true);
+        for(bool mapView:{false,true}){
+            v.map=mapView;
+            v.c.alt=surface+60;
+            auto hit=v.pick(*world,0,0);
+            if(!hit || !pointStart(*hit).roadDeck || abs(hit->length()-v.radius()-surface)>.01)
+                throw runtime_error("Bridge deck pick missed the mapped span");
+        }
+        v=saved;
+    }
     v.c.pitch = -80 * rad;
     mouse(WM_LBUTTONDOWN, cx, cy);
     mouse(WM_LBUTTONUP, cx, cy);
     if (!v.focus)
         throw runtime_error("Airport selection missing");
     V airport = *v.focus;
+    mouse(WM_RBUTTONDOWN,cx,cy);
+    mouse(WM_RBUTTONUP,cx,cy);
+    if(pickingStart)throw runtime_error("Plain right click picked a start");
+    double yaw=v.c.yaw;
+    mouse(WM_RBUTTONDOWN,cx,cy);
+    mouse(WM_MOUSEMOVE,cx+1,cy);
+    mouse(WM_RBUTTONUP,cx+1,cy);
+    if(pickingStart || v.c.yaw==yaw)throw runtime_error("Fine right drag look");
+    v.c.yaw=yaw;
+    SendMessage(h,WM_RBUTTONDOWN,MK_CONTROL|MK_SHIFT|MK_RBUTTON,MAKELPARAM(cx,cy));
+    SendMessage(h,WM_RBUTTONUP,MK_CONTROL|MK_SHIFT,MAKELPARAM(cx,cy));
+    if(!pickingStart)throw runtime_error("Modified start shortcut");
+    SendMessage(h,WM_KEYDOWN,VK_ESCAPE,0);
+    ui::run(26);
+    if(!pickingStart)throw runtime_error("Visual start mode unavailable");
+    live::entryTargets={{v.c.homeIndex,{cx,cy},{cx+20,cy,cx+200,cy+20}}};
+    if(live::entryHit({cx,cy})!=v.c.homeIndex || live::entryHit({cx+100,cy+10})!=v.c.homeIndex ||
+       live::entryHit({cx-40,cy})!=-1)throw runtime_error("Entry marker or label hit test");
+    live::entryTargets.clear();
+    mouse(WM_LBUTTONDOWN,cx,cy);
+    mouse(WM_MOUSEMOVE,cx+90,cy);
+    mouse(WM_LBUTTONUP,cx+90,cy);
+    if(!startPreview.point || !startPreview.aimed || startPreview.dragging ||
+       abs(wrap(startPreview.point->heading-v.c.yaw/rad-90))>4)
+        throw runtime_error("Start heading drag");
+    auto first=*startPreview.point;
+    auto across=first;across.lon=179.999;across.lat=0;
+    auto bearing=startBearing(across,Chart(-179.999,0).up*v.radius());
+    if(!bearing || abs(*bearing-90)>.01)throw runtime_error("Start bearing across date line");
+    startPreview.tip=POINT{cx+70,cy};
+    mouse(WM_LBUTTONDOWN,cx+70,cy);
+    mouse(WM_LBUTTONUP,cx,cy-80);
+    if(!startPreview.point || startPreview.point->lat!=first.lat || startPreview.point->lon!=first.lon ||
+       abs(wrap(startPreview.point->heading-v.c.yaw/rad))>4)
+        throw runtime_error("Re-aim changed the start point");
+    SendMessage(h,WM_KEYDOWN,VK_ESCAPE,0);
+    if(pickingStart || !v.focus)throw runtime_error("Visual start cancellation");
+    auto picked=pointStart(airport);
+    if(picked.clearance!=2 || picked.lat!=latitude(airport) || picked.lon!=longitude(airport))
+        throw runtime_error("Temporary surface start");
+    auto confirm=[](HWND win,UINT msg,WPARAM key,LPARAM arg)->INT_PTR{
+        auto result=entryDialog(win,msg,key,arg);
+        if(msg==WM_INITDIALOG)SendMessage(win,WM_COMMAND,IDOK,0);
+        return result;
+    };
+    EntryDialog dialog{picked,-1,true};
+    auto previous=entries::snapshot;
+    if(DialogBoxParamA(GetModuleHandle(nullptr),MAKEINTRESOURCEA(206),h,confirm,LPARAM(&dialog))!=IDOK ||
+       entries::snapshot!=previous || abs(dialog.row.lat-picked.lat)>1e-9 || abs(dialog.row.clearance-2)>1e-8)
+        throw runtime_error("Temporary start dialog changed the catalog or coordinates");
     v.c.translate(6200, -36800);
     v.c.alt = world->ground(v.c.lon, v.c.lat) + 1200;
     for (int pass = 0; pass < 2; ++pass)
@@ -1517,6 +1721,9 @@ void surfaceReview(bool mercury,bool grid=false)
 }
 int run(HINSTANCE instance, bool test, bool check, bool profile, int review, bool recordingTest)
 {
+    INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_BAR_CLASSES};
+    if(!InitCommonControlsEx(&controls))throw runtime_error("Cannot initialize dialog sliders");
+    entries::installed=airfield::destinations(airfield::definitions());
     entries::publish(entries::readText());
     if (test)
     {
@@ -1527,13 +1734,21 @@ int run(HINSTANCE instance, bool test, bool check, bool profile, int review, boo
             throw runtime_error("Entry round trip");
         auto groups=entriesByWorld();
         auto bar=menus();
+        for(int id:{12,13,14,25,26,40,41,42,43,44,67,68,81,82})
+            if(GetMenuState(bar,id,MF_BYCOMMAND)==UINT(-1))throw runtime_error("Missing editor command");
+        Launch preview;
+        preview.editor.active=true;
+        auto args=editorLaunch::encode(preview,placeIndex(sample.id),-7.5,{});
+        editorLaunch::decode(args,preview);
+        if(preview.location!=placeIndex(sample.id) || abs(preview.epochHours()+7.5)>.00001)
+            throw runtime_error("Custom entry launch handoff");
         int count=0;
         for(int body=0;body<worldCount;++body){
             if(groups[body].empty())throw runtime_error("Missing world entries");
             for(int index:groups[body]){
                 if(int(places[index].body)!=body || entryLabel(index).empty() ||
-                   GetMenuState(bar,100+index,MF_BYCOMMAND)==UINT(-1))
-                    throw runtime_error("World entry catalogue shortcut");
+                   GetMenuState(bar,100+index,MF_BYCOMMAND)!=UINT(-1))
+                    throw runtime_error("Destinations belong in Explorer only");
                 ++count;
             }
         }
@@ -1562,6 +1777,8 @@ int run(HINSTANCE instance, bool test, bool check, bool profile, int review, boo
     if (!h)
         throw runtime_error("Cannot open editor");
     ui::init(instance, h);
+    environment.loadDensity();
+    environment.scenarioClouds();
     if (!test)
         live::channel.open(false);
     if (!test && !check)
@@ -1575,11 +1792,10 @@ int run(HINSTANCE instance, bool test, bool check, bool profile, int review, boo
     gpu = make_unique<GPU>();
     gpu->init();
     gpu->freezeWaves=true;
-    environment.loadDensity();
-    environment.scenarioClouds();
     updateEnvironment(environment);
     readSimulatorDensity();
     gpu->density = {1, simulatorDensity, 1};
+    gpu->surfaceDetail=environment.surfaceDetail;
     applyBuildingPreview();
     gpu->pipeline();
     if(review){surfaceReview(review>=2,review==3);return 0;}
@@ -1869,7 +2085,7 @@ int run(HINSTANCE instance, bool test, bool check, bool profile, int review, boo
                 }
                 previewClouds=savedClouds;
                 previewFog=savedFog;
-                for(auto id:{"caloris","prokofiev","discoveryrupes","huygens","titandunes","titanshore","europaice","enceladusjets","orbitjupiter","tycho"}){
+                for(auto id:{"caloris","prokofiev","discoveryrupes","huygens","titandunes","titanshore","vidflumina","ligeia","vidfork","vidmouth","ligeiacape","europaice","enceladusjets","orbitjupiter","tycho"}){
                     int index=placeIndex(id);
                     ui::run(100+index);
                     if(pending!=index)throw runtime_error("World entry command");
@@ -1914,10 +2130,22 @@ int run(HINSTANCE instance, bool test, bool check, bool profile, int review, boo
                     v.c.hour = -235.25;
                     v.fly = true;
                     ui::run(77);ui::run(80);
+                    ostringstream expectedWeather;
+                    expectedWeather.precision(17);
+                    saveWeather(expectedWeather);
                     saveSession(ui::frame);
+                    previewFog=!previewFog;
+                    previewClouds=!previewClouds;
+                    previewOzone=!previewOzone;
+                    environment.weather.ground.wet=1-environment.weather.ground.wet;
+                    environment.weather.regions[3].valleys=!environment.weather.regions[3].valleys;
                     ui::run(73);ui::run(78);
                     for (auto &slot : history) slot = {};
                     int active = loadSession(nullptr);
+                    ostringstream restoredWeather;
+                    restoredWeather.precision(17);
+                    saveWeather(restoredWeather);
+                    if(restoredWeather.str()!=expectedWeather.str())throw runtime_error("Weather session round trip");
                     applyBuildingPreview();
                     if(gpu->density[1]!=3 || gpu->buildingDetail!=GPU::BuildingDetail::Full)
                         throw runtime_error("Building preview session round trip");

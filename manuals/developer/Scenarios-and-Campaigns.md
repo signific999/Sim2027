@@ -83,6 +83,31 @@ Extend fuel, initial conditions and environmental controls. Share one validated 
 
 Acceptance examples include a repeatable approach to a moving deck and a surface vehicle waiting on another body. Test existing scenarios, renamed instances, invalid loadouts and editor round trips.
 
+### Scenario-controlled terrain and settlements
+
+Let a scenario explicitly reference a versioned site package. Installing the package alone changes nothing. A campaign can reference the same site across missions or select successive authored construction stages. Keep fictional development separate from the shared geography catalog and source survey data. Use stable site and feature IDs for local navigation, editor selection and mission targets.
+
+**First example.** Build a fictional dry-land Titan outpost with a graded strip, lit thresholds, apron, hangar and arrivals building. Start outside the site, approach from the air, land, taxi, disembark, pass through an airlock and descend to an underground residence. Resume inside the residence. Launch ordinary exploration at the same coordinates and verify that the original terrain returns.
+
+#### Terrain and surface rules
+
+- Author a body ID, planet-fixed longitude and latitude, a surveyed or illustrative source label, and a local east/north/up frame in metres. Specify heading clockwise from north and tie the local origin to the simulator's body-specific elevation datum. Resolve the design elevation once. Account for curvature when converting a local engineering plane to planetary heights.
+- Author a runway centerline, grade, cross slope, width, shoulders and transition to natural ground. Preview cut and fill depths and approach obstructions. Cook the resulting heights, materials and exclusion masks offline for each required level of detail. No-data and zero coverage retain the underlying surface. Reject conflicting grades unless the author specifies precedence.
+- Compose the engineered surface over resolved regional relief before liquid classification. Preserve Titan's distinction between bed and liquid level. Reject a wet runway footprint in the initial implementation. Apply paving, markings and rock exclusions to matching footprints. Derive contact normals from the same final triangles used for rendering. Include shadows, landing surveys and distant terrain in verification.
+- Generate fixtures from runway geometry. Separate visible emissive markers from nearby illumination. Check both approach directions through Titan haze. Keep general airport navigation and landing guidance explicit opt-ins.
+
+#### Interiors and access
+
+Start with stairs inside an enclosed arrivals building. Use authored floors, ramps, walls, ceilings and portals for the lower level. Select support by elevation and connected space so a walker below the runway and an aircraft above can coexist. Keep exterior terrain intact over buried corridors. Test occlusion, light leaks, door states, blocked passages and player position across save and resume.
+
+Add exposed hillside entrances later using a local terrain opening, fitted lining and matching collision boundaries. Do not open a hole until the replacement geometry and collision are ready. Reserve arbitrary excavation or deformable volumes for a demonstrated need.
+
+#### Lifecycle and verification
+
+Resolve the active package set before terrain queries and spawning. Share it with the editor, navigation, physics and renderer. Keep installed assets immutable. Scope derived pages and asynchronous results to the active package versions and construction stage. Stream detail within existing budgets. Keep collision available around occupants. Missing decorative content may warn and fall back. Missing required ground or interior assets must block an unsafe start or resume with an actionable diagnostic.
+
+Test the same coordinates with the site off, on and off again, including distant starts, page transitions, boundaries, longitude wrapping, conflicting or malformed patches and a missing dependency. Compare editor, desktop and VR views against contact heights. Check that restart and resume restore the correct site revision and that changing the player entry never moves the settlement.
+
 ## 2. Evaluate standalone missions
 
 Use optional, declarative objectives backed by native measurements and events. Resolve references and units before simulation. Start with entry, continuous dwell, configuration, relative stop and arrested landing. Add sequences, simultaneous requirements, alternatives, continuous constraints and optional grading as exercises need them. Use simulation time. Save timers, event consumption, objective state and metrics in checkpoints.
@@ -96,7 +121,17 @@ Use the existing automatic Truman recovery as a regression fixture. Keep manual 
 
 ## 3. Teach and review
 
-Add briefings, instructional prompts, practice and qualification modes. Separate completion from proficiency. Explain measured deviations in the debrief and link each to recording markers. Later consider speech and branching from a recording once continuation fidelity is proven.
+Add briefings, instructional prompts, practice and qualification modes. Separate completion from proficiency. Explain measured deviations in the debrief and link each to recording markers. Consider branching from a recording once continuation fidelity is proven.
+
+### Spoken guidance from prerecorded phrases
+
+Develop alongside the first manually flown approach lesson. Mission rules select coaching from measured conditions. The scenario supplies runway or moving-deck references and may assign a speaker. Campaigns can vary assistance by lesson. Keep assistance independent of grading and distinguish instructor advice from aircraft alerts.
+
+- Author reusable voice packs with stable phrase IDs, transcripts, language, speaker, WAV assets and optional alternate takes. Generate speech offline or record it. Prefer 48 kHz mono 16-bit PCM for the existing mixer. Keep natural short clauses and allow whole-message takes for urgent calls or awkward joins. Localize complete sequences as well as phrases.
+- Let a lesson select phase, target, condition, minimum duration, clearing threshold, repeat interval, priority, expiry and an ordered phrase sequence. Configure corrections separately from observations. Being low alone is insufficient to prescribe power. Require a tested rule for the aircraft, energy state, trend and phase. Prefer the observation alone when uncertain.
+- Evaluate on simulation time. Keep a bounded queue, speak one coaching message at a time, suppress duplicates and clear stale cues at phase changes. Recheck eligibility before each clause. A wave-off cancels routine guidance immediately. Pause with the simulation. Resume with saved lesson progress and cooldowns, then recompute current advice. Log delivered cues for debrief rather than reevaluating a replay.
+- Implement timing, interruption and audio mixing in native code. Preload the active vocabulary within a memory budget. Provide independent speech volume, captions and mute. Validate missing clips, bad references and unsupported conditions before launch. Retain captions if audio is unavailable.
+- First test a runway approach with recorded flight traces. Cover brief deviations, correction during a phrase, repeated threshold crossings, conflicting advice and go-around. Then reuse the controller on a moving carrier with a deck-relative glide path, lineup, wave-off and bolter. Verify intelligibility over engines in desktop and VR.
 
 In World Editor, draw hover volumes, routes, search areas, runway zones and deck-relative corridors. Show live measurements, tolerances, trigger history and reasons an objective remains incomplete. Allow checkpoint starts and clearly separate author tests from scored attempts.
 

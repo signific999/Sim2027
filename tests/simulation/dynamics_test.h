@@ -22,8 +22,56 @@ inline void checkAltimeterDrum(Rig rig, Vehicle vehicle, string_view section)
         }
     throw runtime_error("Missing drum " + string(section));
 }
+inline void testRoadWeather()
+{
+    SkyWeather::Ground g;
+    g.wet=1;g.line=1800;g.cleared=1;
+    auto grip=[&](double h,double inset=1,double lon=180,double elapsed=0){
+        return g.roadContact(lon,40,h,inset,g.lineAt(0,elapsed,1),g.winter(0)).grip();
+    };
+    auto nearGrip=[](double a,double b){
+        if(!(abs(a-b)<1e-6))throw runtime_error("Weather tire force or snow coverage mismatch");
+    };
+    nearGrip(grip(1900),1);
+    g.mode=2;
+    double wet=grip(1700),snow=grip(1900,0);
+    nearGrip(wet,.70);nearGrip(snow,.35);
+    nearGrip(grip(1900),wet);nearGrip(grip(1900,.3),.525);
+    nearGrip(grip(1800,0),.525);
+    g.rise=300;
+    nearGrip(grip(1900,0,180,6),wet);
+    g.radius=20;g.fade=10;g.lat=40;g.lon=-180;
+    nearGrip(grip(1700),wet);nearGrip(grip(1700,1,150),1);
+    g.mode=1;g.radius=0;
+    nearGrip(g.roadContact(0,40,2020,0,5000,1).grip(),.525);
+    for(bool detailed:{false,true}){
+        auto sample=[&](double factor){
+            dyn::Spec spec;
+            spec.road.enabled=detailed;
+            spec.wheels.emplace_back();
+            Vehicle v(spec);
+            v.manualCar=true;
+            v.body.position.z=.27;
+            v.body.velocity={10,1,0};
+            v.spec.wheels[0].rate=8/.32;
+            Controls u;u.gear=1;u.brake=1;
+            Ground ground;ground.tireGrip=factor;
+            v.tick(u,Environment{},[&](V){return ground;});
+            return v.spec.wheels.front();
+        };
+        auto dry=sample(1);
+        if(!(dry.longitudinalN<0 && dry.lateralN<0))throw runtime_error("Missing wheel contact");
+        for(double factor:{wet,snow}){
+            auto wheel=sample(factor);
+            nearGrip(wheel.longitudinalN/dry.longitudinalN,factor);
+            nearGrip(wheel.lateralN/dry.lateralN,factor);
+            nearGrip(wheel.load,dry.load);
+        }
+    }
+}
 inline int test()
 {
+    testRoadWeather();
     auto check = [](bool ok, string msg) {
         if (!ok)
             throw runtime_error(msg);

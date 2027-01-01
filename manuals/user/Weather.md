@@ -1,5 +1,64 @@
 # Earth weather
 
+## Ground seasons and local snow
+
+Open **Weather & Environment > Ground**. Choose **Calendar snowline** and set a January date for a winter flight over the Wasatch. Choose **Fixed snowline** to place the middle of the snow transition at a particular elevation. In either mode, **Snow width (m)** sets the full vertical transition. At a fixed line of 1800 m and width of 200 m, snow starts at 1700 m and reaches the selected amount at 1900 m on flat ground. Use **Apply** before launching. **Off** is the default for existing installations. The World Editor offers the same settings under **Weather > Ground**.
+
+For a local winter drive near Salt Lake City, try a fixed line of 1800 m, snow 1, wetness 0.35, plowing 0.8, latitude 40.70, longitude -111.70, radius 55 km and fade 12 km. This leaves much of the valley clear and increases snow on the climb. For wet ground without snow, set snow to 0 and increase wetness. Clouds can be off.
+
+```powershell
+.\build\Release\Sim2027.exe --start --entry runway --surface-weather 2 1800 1 0.35 0.8 40.70 -111.70 55 12
+```
+
+### Wet pavement and road traction
+
+For an all-wet test, select **Fixed snowline**, **Snow 0**, **Wetness 1** and **Radius 0**, then **Apply**. Try the same road at wetness 0 and 1 with the sun low ahead. Damp asphalt darkens first. The effect builds faster at low wetness. At full wetness the shader reduces the diffuse color of asphalt by 70%, concrete by 45%, painted markings by 25%, gravel shoulders by 50% and compacted dirt roads by 55%. Reflections and exposure change the brightness you see on screen. As wetness increases, the road reflects more sky toward the horizon and shows a broken sun streak. Above 0.66, patches of the pavement texture develop a smoother, pooled appearance. Filtered aggregate, lane wear, the road crown and paint change the sheen. The reflection approximates daylight and haze. When local terrain data are available, three height samples along the reflected direction estimate how much sky nearby hills obscure. Trees, buildings and individual clouds do not appear in the reflection. The crown and drainage effects are visual and do not change the road mesh or tire forces. The pools are visual only. Clouds alone do not wet roads.
+
+On Earth, road vehicles sample each tire on pavement, including bridges and paved airport surfaces. At the same load and slip, the model uses 100% of dry tire force on dry pavement, 70% on fully wet pavement and 35% on full snow cover. These are illustrative tuning values. Wetness reduces grip on exposed pavement and remaining snow blends toward the snow limit. This affects acceleration, braking and cornering. The normal load and brake hardware settings stay unchanged.
+
+Snow follows contact elevation in metres MSL, snowline width, elapsed melt time and the geographic fade. Plowing clears the road interior and tapers over the outer 0.6 m of mapped pavement. Pavement without a mapped road edge uses the interior setting. A cleared lane remains wet if wetness is enabled. Melt does not set wetness automatically. Cosmetic tracks and texture grain do not change grip. Off preserves dry handling. Aircraft, off-road materials and moving carrier decks keep their existing physics.
+
+On paved roads, loaded tires produce more spray as wetness and wheel speed rise. Wet braking adds a brief skid sound. Crossing into snow or slush produces a short crunch or splash. Dry tire squeal fades with wetness and snow cover. These sounds use each tire’s contact conditions, including plowing and melt. They do not require rain or clouds.
+
+### Tire spray
+
+With Particles enabled, try an exterior chase view on wet pavement with Snow 0 and Wetness 1. Loaded road tires begin throwing water above 2 m/s (4.5 mph) even when rolling without slip. The spray builds with speed up to about 26 m/s (58 mph). Higher particle settings add individual droplets close to the camera. The effect fades at distance and uses the same particle pool as smoke and dust.
+
+Exposed wet pavement produces low spray. Increasing wetness suppresses dry skid smoke. Snow cover reduces both, and the visual pooling pattern does not trigger individual splashes. Wetness and snow are sampled per wheel.
+
+### A changing Wasatch snowline
+
+In calendar mode near 40.7° N the midwinter transition is centered around 1950 m (6400 ft), varying smoothly by up to 240 m over several days with the weather seed. The lower valley normally stays clear. Wetness is a separate setting. Leave it at zero for dry pavement below the snow.
+
+To start just after a storm, set **Fixed snowline** to 1200 m, **Melt rise** to 800 m and **Melt time** to 6 hours. The transition center climbs from 1200 m to 1600 m after three hours and reaches 2000 m after six hours. This clears the valley before the high slopes. Use the simulation hour controls to preview the retreat. The rise eases in and out, then holds. It applies to both modes, so the calendar baseline can keep changing underneath it. Elapsed time starts at session launch, includes clock adjustments and resumes from saved time. In the editor the reference time is the entry's starting hour. Zero rise disables this extra retreat.
+
+```powershell
+.\build\Release\Sim2027.exe --start --entry runway --surface-weather 2 1200 1 0 0.75 40.70 -111.70 55 12 --snow-width 200 --snowmelt 800 6
+```
+
+The nine `--surface-weather` arguments follow the first nine attributes below. Optional `--snow-width` sets the full vertical interval in metres. Optional `--snowmelt` takes rise in metres and duration in hours. Use one optional direct child of `scenario`. Explicit command-line surface settings take priority over the scenario, which takes priority over saved preferences unless scenario weather is ignored.
+
+```xml
+<surfaceWeather mode="2" line="1200" snow="1" wet="0" cleared="0.75"
+                lat="40.70" lon="-111.70" radius="55" fade="12" rise="800" meltHours="6" snowWidth="200"/>
+```
+
+| Field | Meaning and limits | XML default |
+|---|---|---|
+| mode | 0 off, 1 calendar, 2 fixed | 1 when element present |
+| line | Fixed snowline in metres above mean sea level, -1000 to 10000 | 1800 |
+| snow, wet, cleared | Independent fractions from 0 to 1. Plowing clears pavement interiors and leaves snowy shoulders. | 1, 0, 0.65 |
+| lat, lon | Geographic degrees, north and east positive, ±90 and ±180. Required for a local area. | Ignored globally |
+| radius | 0 for global, otherwise 0.1 to 10000 km | 0 |
+| snowWidth | Full elevation interval in metres, 1 to 10000 | 60 |
+| rise | Additional post-storm rise in metres, 0 to 3000 | 0 |
+| meltHours | Time for the full rise, 0.1 to 168 hours | 6 |
+| fade | Inner feather width in km, 0.1 to 10000, at most the local radius | 8 |
+
+The date controls vegetation in both enabled modes. Calendar mode estimates the snowline from latitude and date, reverses the cycle south of the equator and reduces seasonal variation in the tropics. At the default width, snow coverage increases from zero 30 m below the snowline to the selected amount 30 m above it, a total elevation change of about 197 ft. Steep slopes shed snow and pole-facing slopes retain more. The local area uses great-circle distance on a 6371 km sphere and wraps across the date line. Outside it, normal scenery remains visible.
+
+This is an illustrative visual model. It uses rendered terrain elevation and existing imagery, so photographed snow remains visible. It does not model precipitation history, regional moisture, physical snow depth or hydroplaning. Wheel paths are procedural. Water keeps its existing surface. Ground settings are independent of seasonal cloud distribution and cloud evolution. Relaunch to apply changed scenario XML in the simulator. Editor controls preview immediately.
+
 ## Surface wind
 
 In **Weather & Environment > Wind & Water**, check **Set wind manually**, enter speed in knots (0–200) and the bearing the wind comes from (0–360° true), then choose **Apply**. The setting is saved. Uncheck it to use scenario wind or the manual sea state again. Zero knots explicitly selects still air and cancels cloud drift.
@@ -69,6 +128,10 @@ Run these commands from the project root. The first leaves Salt Lake clear. The 
 .\build\Release\Sim2027.exe --weather global --cloud-layer 2000 3800 1 1.5 6 2
 ```
 
+To see your aircraft’s shadow, try the last example in bright daylight with **Cloud quality** set to **Balanced**. Fly at about 3,900 m above sea level, 100 m above the deck, and look down with the Sun behind you. Bank gently to see the silhouette change. The shadow softens with distance and fades out by 640 m measured along the sunlight. A low Sun can put the shadow out of range even when you are close to the cloud tops.
+
+This effect requires detailed vehicle shadows and direct sunlight on Earth’s main volumetric cloud layer. **Cloud quality** controls shadow sampling automatically. **Off** and **Low** disable vehicle shadows on clouds, **Balanced** uses four samples and **High** uses eight. The additional natural layers do not receive the vehicle shadow.
+
 A scenario may have one primary cloud element. The World Editor preserves this element when editing supported scenarios. The extra natural layers are generated from the weather field.
 
 ```xml
@@ -104,6 +167,8 @@ The main deck uses volumetric sampling. Natural areas also have approximate sphe
 ## Build and tests
 
 The offline pack contains `data/clouds.r8` and `data/climate.r8`. Run `python tools/terrain/weather_data.py` to rebuild from the cached observations in `build/weather`. Missing source files are downloaded only by this build step. The script uses Python, Pillow, NumPy and curl.exe. The bootstrap and package manifest include the two generated files.
+
+The ground portion of `--weather-test` writes 1440 × 900 RGBA8 captures under `build/weather-surface-*` and `build/weather-canyon-*`. It compares dry and snowy ground, clearing, wetness, calendar changes and region boundaries. The `build/weather-snowline-*` captures test the default 60 m width and a wider 200 m transition over the same runway. It times a clear daytime airport view with surface effects off and on, alternating order for 16 warmup pairs and 100 measured pairs. The enabled case uses a 900 m snowline, full snow, 0.4 wetness, 0.8 clearing and a 35 km region with 8 km fade. Desktop renders at 2560 × 1440. The simulated stereo result sums both 2160 × 2160 eyes and excludes headset presentation. The paired delta measures the cost of enabling the effect within the current build. It cannot measure the overhead of the new code when disabled.
 
 Run `--weather-test` for settings persistence, local versus global coverage, a 450 km translation, seeds, seasonal variation, freeze, extra layers and orbital views. Read [manuals/developer/Rendering.md](../developer/Rendering.md#clouds) for the stability tests and the headset-free stereo benchmarks.
 

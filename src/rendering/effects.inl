@@ -2,7 +2,7 @@
 // independent of the vehicle that emitted the particle and of either VR eye.
 struct Effects {
 #include "src/vehicles/animation/treads.inl"
-    enum Kind { Cloud=0,Fragment=1,Flame=2,Glow=3,Heat=5 };
+    enum Kind { Cloud=0,Fragment=1,Flame=2,Glow=3,Spray=4,Heat=5,Drop=10 };
     struct Particle {
         Kind kind;
         V p,v,color;
@@ -139,6 +139,7 @@ struct Effects {
                 }
             }
             double intensity=s.wash*clamp(1-s.clearanceM/16.,0.,1.);
+            treads.scour(id,s.origin,intensity);
             for(int j=count(dt*lod*intensity*320);j>0;--j){
                 double angle=random01()*6.283185;
                 V dir{cos(angle),sin(angle),0};
@@ -173,9 +174,41 @@ struct Effects {
                 }
                 continue;
             }
+            double smoke=1;
+            if(world.body==Body::Earth && w.surface==Surface::Pavement){
+                double wet=w.tireSurface.wetness, snow=w.tireSurface.snowCover;
+                smoke=(1-wet)*(1-snow);
+                // Water displacement needs rolling contact, not tire slip. Keep
+                // spray local and leave room in the shared pool for other effects.
+                double water=wet*(1-snow);
+                if(water>0 && distance<160 && pool.size()<budget()/2){
+                    double speed=clamp((w.groundSpeed-2)/24.,0.,1.);
+                    double load=clamp(w.load*v.spec.wheels.size()/(b.mass*9.81),0.,1.);
+                    double amount=water*sqrt(load)*speed;
+                    double sprayLod=clamp((160-distance)/110.,0.,1.);
+                    V center=point(w.steeredMount(w.roadAngle)+Z*w.compression);
+                    V at=center-Z*(w.radius-.055);
+                    V side=Z.cross(vel).unit();
+                    int n=count(dt*sprayLod*amount*118);
+                    for(int j=0;j<n && pool.size()<budget()/2;++j){
+                        bool drop=detail>1 && distance<38 && random01()<.18;
+                        double fan=random01()*2-1;
+                        double lift=(.9+random01()*2.2)*(.55+.65*speed);
+                        V pos=at-vel*((j+.2+.6*random01())*dt/n)+side*(fan*.095);
+                        V out=vel*(.22+.12*random01())+side*(fan*(.44+1.45*speed))+Z*lift;
+                        // Heavier droplets fall first. Fine mist is entrained
+                        // by the wake for a fraction of a second.
+                        if(drop)spawn({Drop,pos,out,{.85,.91,.98},.007+.009*random01(),0,.68,
+                                       .12+.14*random01(),1,1.6});
+                        else spawn({Spray,pos,out,{.67,.73,.79},.082+.035*random01(),.56+.36*speed,
+                                    (.115+.075*speed)*sqrt(water),.29+.25*random01(),.38,3.1});
+                    }
+                }
+                if(smoke<=0)continue;
+            }
             bool dirt=w.surface==Surface::Dirt||w.surface==Surface::Grass;
-            double level=clamp((dirt?w.groundSpeed*.4:w.slipSpeed-2.)/9.,0.,1.);
-            V p=point(w.steeredMount(.5*s.u.steer)+Z*w.compression)-Z*(w.radius-.09);
+            double level=smoke*clamp((dirt?w.groundSpeed*.4:w.slipSpeed-2.)/9.,0.,1.);
+            V p=point(w.steeredMount(w.roadAngle)+Z*w.compression)-Z*(w.radius-.09);
             for(int i=count(dt*lod*level*45);i>0;i--)
                 spawn({Cloud,p-vel*(random01()*dt),vel*.1+jitter()*.7+Z*.85,
                     dirt?V{.45,.305,.17}:V{.55,.56,.58},.13,dirt?1.1:.72,dirt?.32:.45,1+random01(),-.04,1.35});
@@ -212,7 +245,7 @@ struct Effects {
             p.p=p.p+shift+p.v*dt;
             // Drag moves airborne smoke, dust, spray and flames toward ambient flow.
             V impulse=Z*(-g*p.gravity*dt);
-            if(p.kind==Cloud || p.kind==Flame || p.kind==Heat){
+            if(p.kind==Cloud || p.kind==Flame || p.kind==Heat || p.kind==Spray || p.kind==Drop){
                 p.height+=p.v.z*dt;
                 bool attached=size_t(p.emitter)<sources.size();
                 auto &flow=attached?sources[p.emitter].flow:ambient;

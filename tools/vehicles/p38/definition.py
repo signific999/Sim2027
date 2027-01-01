@@ -138,5 +138,12 @@ for link in group('Gear').find('Sections'):
     for t in [0,*LEG_TIMES,2]:
         ET.SubElement(pts,'Point',Input=str(t),Output='0' if t<1 else s.findtext('Gain'))
 r.find(".//XMLActuator[Name='GearDoors']").set('Value','0')
+# Practice load included in the existing operating weight, as on the Mustang.
+profile=ET.Element('FixedGuns',RateHz='12',SpeedMps='838.2',TracerEvery='3',ExpendedKg='0.112')
+r.find('Weapons').insert(0,profile)
+for gun in ('NoseGun1','NoseGun2','NoseGun3','NoseGun4'):
+    ET.SubElement(profile,'Belt',Gun=gun,Rounds='500')
+ET.SubElement(profile,'Belt',Gun='NoseGun5',Rounds='150',Group='Cannon',
+              RateHz='10',SpeedMps='850',TracerEvery='2',ExpendedKg='0.255')
 ET.indent(doc,space='  ')
 doc.write(home/'P-38.veh',encoding='utf-8',xml_declaration=True)

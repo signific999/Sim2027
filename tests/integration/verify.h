@@ -111,6 +111,32 @@ int verifyTransforms(World &world)
 inline int verifySessions()
 {
     {
+        const auto defaults=surface_detail::load("build/absent-surface-profiles.txt");
+        static_assert(size(bodyNames)==tuple_size_v<surface_detail::Profiles>);
+        if (defaults[int(Body::Earth)].flora!=1 || defaults[int(Body::Moon)].material!=1 ||
+            defaults[int(Body::Mars)].material!=2 || defaults[int(Body::Europa)].material!=4 ||
+            defaults[int(Body::Jupiter)].material!=0)
+            throw runtime_error("Missing-file surface defaults");
+        istringstream fixture("# sparse override\n\n 2 5 3 0.75 1.25 -4 7 # alien crystal grove\n");
+        const auto profiles=surface_detail::read(fixture);
+        auto p=profiles[int(Body::Mars)];
+        if (p.material!=5 || p.flora!=3 || p.size!=1.25f || p.abundance!=.75f ||
+            p.windEast!=-4 || p.windNorth!=7 || profiles[int(Body::Moon)].material!=1)
+            throw runtime_error("Sparse surface population override");
+        for (auto invalid : {"2 5 3 1 1 0 0", "19 1 0 1 1 0 0", "5 1 0 1 1 0 0", "0 1 0 1 1 0 0",
+                             "1 11 0 1 1 0 0", "1 1 4 1 1 0 0", "1 1 1 1 1 0 0", "7 4 3 1 1 0 0",
+                             "1 1 0 -1 1 0 0", "1 1 0 1 0 0 0", "1 1 0 1 1 0 101", "1 1 0 1 nan 0 0",
+                             "1 1 0 1 1", "1 1 0 1 1 0 0 extra"}) {
+            istringstream bad(string("2 2 0 1 1 0 0\n# comment\n")+invalid);
+            try { surface_detail::read(bad); }
+            catch (const runtime_error &e) {
+                if (string(e.what()).find("row 3")==string::npos) throw;
+                continue;
+            }
+            throw runtime_error(string("Invalid surface population accepted: ")+invalid);
+        }
+    }
+    {
         using Panel=launcher::Panel;
         auto dir=filesystem::path("build/graphics-check")/to_string(chrono::steady_clock::now().time_since_epoch().count());
         if(!filesystem::create_directories(dir))throw runtime_error("Graphics test folder");
@@ -147,17 +173,36 @@ inline int verifySessions()
         launch.start = {2026, 1, 0, 15, 12, 0, 0, 0};
         const auto &place=places[i];
         bool utah=place.body==Body::Earth && place.lat>37 && place.lat<42 && place.lon> -114.1 && place.lon< -109;
+        bool centralEurope=string_view(place.zoneId)=="W. Europe Standard Time";
         int pacificNoon=string_view(places[i].id)=="midway" ? 23 : 22;
-        if (launch.utc().wHour != (place.body!=Body::Earth ? 12 : i<size(winter) ? winter[i] : utah ? 19 : pacificNoon))
+        if (launch.utc().wHour != (place.body!=Body::Earth ? 12 : i<size(winter) ? winter[i] : utah ? 19 : centralEurope ? 11 : pacificNoon))
             throw runtime_error(string("winter time zone mismatch at ")+place.id);
         launch.start.wMonth = 7;
-        if (launch.utc().wHour != (place.body!=Body::Earth ? 12 : i<size(summer) ? summer[i] : utah ? 18 : pacificNoon))
+        if (launch.utc().wHour != (place.body!=Body::Earth ? 12 : i<size(summer) ? summer[i] : utah ? 18 : centralEurope ? 10 : pacificNoon))
             throw runtime_error(string("summer time zone mismatch at ")+place.id);
     }
     char program[] = "sim", density[] = "--density", dense[] = "3";
-    char *sceneryArgs[] = {program, density, dense};
-    launch.arguments(3, sceneryArgs);
-    if (launch.density != array<int, 3>{3, 3, 3})
+    {
+        Launch grove;
+        char profile[]="--surface-profile", path[]="scenarios/CrystalGrove.txt";
+        char detail[]="--surface-detail", level[]="2", entry[]="--entry", site[]="jezbed";
+        char *args[]={program,entry,site,profile,path,detail,level,density,dense};
+        grove.arguments(9,args);
+        const auto populations=surface_detail::load(grove.surfaceProfile);
+        auto p=populations[int(places[grove.location].body)];
+        if (grove.location!=placeIndex(site) || grove.surfaceDetail!=2 ||
+            grove.density!=array<int,3>{3,3,3} || p.flora!=3 || p.material!=5 ||
+            p.abundance!=.85f || p.size!=1.15f || p.windEast!=-4 || p.windNorth!=7)
+            throw runtime_error("Crystal Grove launch profile");
+        char absent[]="build/absent-surface-profiles.txt";
+        char *missing[]={program,profile,absent};
+        try { grove.arguments(3,missing); return 1; }
+        catch (const runtime_error &) {}
+    }
+    char surfaceFlag[]="--surface-detail", light[]="1";
+    char *sceneryArgs[] = {program, density, dense, surfaceFlag, light};
+    launch.arguments(5, sceneryArgs);
+    if (launch.density != array<int, 3>{3, 3, 3} || launch.surfaceDetail!=1)
         return 1;
     char ao[] = "--ao", quality[] = "2", lighting[] = "--directional", off[] = "0";
     char normals[] = "--normals";
@@ -170,6 +215,9 @@ inline int verifySessions()
     launch.arguments(7,waterArgs);
     if (launch.seaState!=4 || launch.waterDetail!=0 || launch.whitecaps) return 1;
     dense[0] = '4';
+    char *badSurface[] = {program,surfaceFlag,dense};
+    try { launch.arguments(3,badSurface); return 1; }
+    catch (const runtime_error &) {}
     try
     {
         launch.arguments(3, sceneryArgs);

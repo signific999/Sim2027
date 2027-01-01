@@ -1,7 +1,7 @@
 # Shader includes are shared across entry points. Track new includes on reconfigure.
 file(GLOB_RECURSE shader_inputs CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/shaders/*.hlsl" "${CMAKE_SOURCE_DIR}/shaders/*.hlsli")
-foreach(entry vsParticle psParticle vsStar psStar vsField psField vsTerrain psTerrain vsSky psSky psCloud psCloudBlend psOcclusion psFilterAO vsPart psPart vsGlare psGlare vsMesh psMesh psShadow psPartShadow csMeter csValley csHighlight csScatter csVeil psTone csVolume csSkyAir csRidge csPopulate vsClutter psClutter psClutterShadow psClutterDepth)
+foreach(entry vsRiver psRiver vsParticle psParticle vsStar psStar vsField psField vsTerrain psTerrain vsSky psSky psCloud psCloudBlend psOcclusion psFilterAO vsPart psPart vsGlare psGlare vsMesh psMesh psShadow psPartShadow csMeter csValley csHighlight csScatter csVeil psTone csVolume csSkyAir csRidge csPopulate vsClutter psClutter psClutterShadow psClutterDepth)
  string(SUBSTRING ${entry} 0 2 type)
  add_custom_command(OUTPUT ${entry}.cso COMMAND "${DXC}" -T ${type}_6_0 -E ${entry} -Fo ${entry}.cso "${CMAKE_SOURCE_DIR}/shaders/world.hlsl" DEPENDS ${shader_inputs} VERBATIM)
  list(APPEND shaders ${entry}.cso)

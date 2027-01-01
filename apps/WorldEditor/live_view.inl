@@ -124,8 +124,11 @@ void select(int index)
         int index=firstWorldEntry(u.body);
         if(Body(u.body)==Body::Mercury)
             index=placeIndex(u.lat>65?"prokofiev":u.lat<0?"discoveryrupes":"caloris");
-        if(Body(u.body)==Body::Titan)
-            index=placeIndex(u.lat>50?"titanshore":u.lat>0?"titandunes":"huygens");
+        if(Body(u.body)==Body::Titan){
+            constexpr const char* entries[]={"huygens","titandunes","titanshore","vidflumina","ligeia"};
+            int slot=siteNumber(Body::Titan,u.lat);
+            index=placeIndex(slot<5?entries[slot]:titanLookouts[slot-5].id);
+        }
         if(!world||world->body!=Body(u.body)||!world->native||!world->native->surface||
            world->native->site!=siteNumber(Body(u.body),u.lat))go(index);
     }else if (int(v.c.planet) != u.body || !world)
@@ -275,6 +278,19 @@ void handles(HDC dc, POINT p, const DraftMarker &m)
 // Surface destinations are map pins. The saved camera can be kilometres
 // above the ground and coincides with the eye immediately after a jump.
 map<int,RECT> venusLabels;
+struct EntryTarget { int index; POINT pin; RECT label; };
+vector<EntryTarget> entryTargets;
+int entryHit(POINT mouse){
+    if(!showEntries && !pickingStart)return -1;
+    // Hit test the last painted rectangles, including labels shifted to
+    // make room for overlapping entries, in viewport coordinates.
+    for(auto it=entryTargets.rbegin();it!=entryTargets.rend();++it){
+        if(unsigned(it->index)>=places.size() || places[it->index].body!=v.c.planet)continue;
+        if(PtInRect(&it->label,mouse) ||
+           hypot(double(mouse.x-it->pin.x),double(mouse.y-it->pin.y))<=9)return it->index;
+    }
+    return -1;
+}
 int venusHit(POINT mouse)
 {
     if(showEntries && v.c.planet==Body::Venus)
@@ -285,7 +301,7 @@ int venusHit(POINT mouse)
 void drawVenusEntries(HDC dc,int width,int height,vector<RECT> &used)
 {
     venusLabels.clear();
-    if(!showEntries || !world || v.c.planet!=Body::Venus || width<100 || height<32)return;
+    if(!(showEntries||(pickingStart&&!startPreview.selected())) || !world || v.c.planet!=Body::Venus || width<100 || height<32)return;
     struct Pin { int index; POINT point; bool below; string text; };
     vector<Pin> pins;
     for(int i=0;i<int(places.size());++i){
@@ -344,6 +360,7 @@ void drawVenusEntries(HDC dc,int width,int height,vector<RECT> &used)
         if(!placed)continue;
         used.push_back(label);
         venusLabels[pin.index]=label;
+        entryTargets.push_back({pin.index,p,label});
         COLORREF color=isMaxwellPeak(entry)?RGB(255,215,99):RGB(255,159,222);
         SetDCPenColor(dc,color);
         SetDCBrushColor(dc,RGB(15,30,46));
@@ -376,6 +393,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     if (msg != WM_PAINT)
         return DefWindowProc(h, msg, wp, lp);
     draftLabels.clear();
+    entryTargets.clear();
     PAINTSTRUCT ps;
     HDC screen = BeginPaint(h, &ps);
     RECT rc;
@@ -392,7 +410,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     vector<RECT> used;
     unsigned liveCount = markers && connected() ? frame.count : 0;
     size_t firstEntry = liveCount + draft.size();
-    for (unsigned i = 0; i < firstEntry + (showEntries && world ? places.size() : 0); i++)
+    for (unsigned i = 0; i < firstEntry + ((showEntries||(pickingStart&&!startPreview.selected())) && world ? places.size() : 0); i++)
     {
         auto *entry = i >= firstEntry ? &places[i-firstEntry] : nullptr;
         bool editing = !entry && i >= liveCount;
@@ -457,6 +475,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             if (IntersectRect(&hit, &prev, &label))
                 OffsetRect(&label, 0, prev.bottom - label.top + 3);
         }
+        if(entry)entryTargets.push_back({int(i-firstEntry),p,label});
         if(editing && (labels || selected))draftLabels[draft[i-liveCount].index]=label;
         used.push_back(label);
         auto pen = CreatePen(PS_SOLID, 2, color);
@@ -465,7 +484,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         // Outline the full-strength terrain core, excluding its feather.
         if(entry && entry->body==Body::Titan && !orbitEntry(*entry)){
             auto spec=findSite(Body::Titan,siteNumber(Body::Titan,entry->lat));
-            if(abs(spec->latitude-entry->lat)<.01 && abs(spec->longitude-entry->lon)<.01){
+            if(spec->slot<3 && abs(spec->latitude-entry->lat)<.01 && abs(spec->longitude-entry->lon)<.01){
                 roaming::Chart chart{spec->longitude,spec->latitude,v.radius()};
                 bool visible=false;
                 for(int j=0;j<=64;++j){
@@ -500,6 +519,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                 handles(dc, p, m);
         }
     drawVenusEntries(dc,rc.right,rc.bottom,used);
+    if(pickingStart)drawStartPreview(dc,rc.right,rc.bottom);
     BitBlt(screen, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
     DeleteObject(image);
@@ -509,7 +529,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 }
 void draw(HWND parent)
 {
-    if (((!markers || !connected() || !frame.count) && draft.empty() && !layoutOverlay && !showEntries) || IsIconic(GetAncestor(parent, GA_ROOT)))
+    if (((!markers || !connected() || !frame.count) && draft.empty() && !layoutOverlay && !showEntries && !pickingStart) || IsIconic(GetAncestor(parent, GA_ROOT)))
     {
         if (overlay && IsWindowVisible(overlay))
             ShowWindow(overlay, SW_HIDE);

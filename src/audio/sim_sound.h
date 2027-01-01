@@ -86,6 +86,7 @@ struct State {
     array<MotorState,4> motors{};
     size_t count=0;
     double spin=0,slide=0,skid=0,scrub=0,gravel=0;
+    double spray=0,wetBrake=0,snowRoll=0,slushRoll=0;
     double airspeed=0,torque=0,overrun=0;
     double trueSpeed=0,crossFlow=0,brake=0,canopyTravel=0,gearExposure=0;
     double buffet=0,transonic=0,vortex=0;
@@ -124,6 +125,7 @@ struct V8Mix {
 struct Bank {
     V8Mix gains;
     Clip spinClip,slideClip,vortexClip;
+    Clip sprayClip,wetBrakeClip,wetScrubClip,snowClip,slushClip;
     Clip shutdown,shaftStart,exhaust,jetStarter;
     bool poweredCanopy=false;
     bool rocket=false;
@@ -134,6 +136,11 @@ struct Bank {
     void loadTires(){
         spinClip.read("sounds/Tires/spin.wav");
         slideClip.read("sounds/Tires/slide.wav");
+        sprayClip.read("sounds/Tires/spray.wav");
+        wetBrakeClip.read("sounds/Tires/wet-brake.wav",false);
+        wetScrubClip.read("sounds/Tires/wet-scrub.wav",false);
+        snowClip.read("sounds/Tires/snow.wav",false);
+        slushClip.read("sounds/Tires/slush.wav",false);
     }
     vector<Layer> layers;
     bool wind=false,motor=false,canopy=false;
@@ -278,15 +285,29 @@ struct Bank {
 };
 // Use the same normalized contact demand as the tire solver. A value
 // of one is the traction limit. Do not gate burnouts on vehicle speed.
-inline void tireContact(State &x,const Wheel &w,double staticLoad){
+inline void tireContact(State &x,const Wheel &w,double staticLoad,double share=1){
     if(w.load<=0||w.radius<=0)return;
     double longitudinal=abs(w.longSlip), lateral=abs(w.sideSlip);
     double raw=hypot(1.55*longitudinal,1.35*lateral);
     double demand=w.utilization>0?w.utilization:raw;
-    if(demand<.35)return;
     double motion=sat(max(w.groundSpeed,abs(w.rate*w.radius))/2.);
     double load=sqrt(sat(w.load/max(1.,staticLoad)));
     double strength=load*motion;
+    if(w.surface==Surface::Pavement){
+        // Use contact fractions before combining wheels. A dry tire next to
+        // a snowy one can still squeal. Hull immersion is unrelated.
+        double wet=w.tireSurface.wetness,snow=w.tireSurface.snowCover;
+        double speed=max(abs(w.groundSpeed),abs(w.rate*w.radius));
+        double rolling=share*load*sat(speed/3.);
+        x.spray+=rolling*wet*(1-snow)*sat(speed/24.);
+        x.snowRoll+=rolling*snow*(1-wet);
+        x.slushRoll+=rolling*snow*wet;
+        if(w.longSlip<0)
+            x.wetBrake=max(x.wetBrake,strength*wet*(1-snow)*sat((demand-.45)/.55)
+                *longitudinal/max(.001,w.slipSpeed));
+        strength*=(1-.82*wet)*(1-.96*snow);
+    }
+    if(demand<.35)return;
     if(w.surface!=Surface::Pavement&&w.surface!=Surface::Rock){
         x.gravel=max(x.gravel,strength*sat(demand*.6)*(w.surface==Surface::Ice?.12:.85));
         return;
@@ -434,7 +455,7 @@ State capture(fleet::Session &s){
     if(x.rotor&&!x.blade)x.blade=x.norm*14;
     for(auto &w:v.spec.wheels)if(w.load>0){
         x.roll=max(x.roll,sat(abs(w.groundSpeed)/45));
-        if(v.manualCar||v.spec.kind==Kind::Car)tireContact(x,w,b.mass*9.81/v.spec.wheels.size());
+        if(v.manualCar||v.spec.kind==Kind::Car)tireContact(x,w,b.mass*9.81/v.spec.wheels.size(),1./v.spec.wheels.size());
         else x.slip=max(x.slip,sat((w.slipSpeed-1)/9));
         x.compression=max(x.compression,w.compression);
     }
@@ -449,6 +470,8 @@ struct Emission {
     State x;
 };
 struct Target {
+    int roundsFired=0,cannonFired=0;
+    double rotarySpeed=0;
     State x;
     shared_ptr<Bank> bank;
     double gain=0,pan=0,doppler=1,rear=.5,filter=.9;
@@ -552,7 +575,32 @@ struct DockingPulse {
         return .094*min(sat(t/.005),sat((.07-t)/.015))*sin(2*pi*880*t);
     }
 };
+// Finite recordings fire once on entry, then rearm below a lower threshold.
+// Release the tail when the wheel unloads or the surface changes.
+struct TireEvent {
+    double cursor=-1,gain=0;
+    bool armed=true;
+    void update(double demand){
+        if(demand<.045)armed=true;
+        if(armed && demand>.14){
+            armed=false;
+            if(cursor<0)cursor=0;
+        }
+    }
+    double sample(const Clip &clip,double target,double pitch){
+        if(cursor<0)return 0;
+        if(clip.data.empty()){cursor=-1;return 0;}
+        gain+=(target-gain)*(target>gain?.003:.0007);
+        double pos=cursor;
+        double value=clip.sample(cursor,pitch);
+        if(cursor<pos || (target==0 && gain<.0001)){cursor=-1;gain=0;}
+        return value*gain;
+    }
+};
 struct Voice {
+    int lastRounds=0,lastCannon=0;
+    double cannonAge=1,rotaryPhase=0,rotarySpeed=0,rotaryBurst=0;
+    double reportAge=1,reportLevel=0;
     DockingPulse parking;
     RocketVoice rocket;
     JetAccessories accessories;
@@ -566,6 +614,9 @@ struct Voice {
            hit=0,hydraulic=0,splash=0,ignite=0,shock=5,roar=0;
     double spinLevel=0,slideLevel=0,skidLevel=0,scrubLevel=0,grit=0;
     double spinPos=0,slidePos=0,slidePitch=1;
+    double sprayLevel=0,sprayPos=0;
+    TireEvent braking,snowEntry,slushEntry;
+    bool hardStop=false;
     double cutoff=.9,deep=0,rumble=0,crackle=0;
     double rush=0,drag=0,leak=0,leakPhase=0,side=0,eddy=0,flutter=0;
     double latch=0,travel=0;
@@ -583,6 +634,16 @@ struct Voice {
         if(bank!=t.bank){auto rng=seed;*this=Voice{};seed=rng;bank=t.bank;loops.assign(bank->layers.size(),{});}
         if(first){prev=x;first=false;rev=x.rpm;gas=x.power;}
         if(!t.gain&&left+right<1e-6){prev=x;return;}
+        if(t.roundsFired>lastRounds&&t.roundsFired-lastRounds<=48){
+            reportAge=0;
+            reportLevel=min(1.,.42+.1*(t.roundsFired-lastRounds));
+        }
+        lastRounds=t.roundsFired;
+        if(t.cannonFired>lastCannon&&t.cannonFired-lastCannon<=16){
+            if(t.rotarySpeed>0)rotaryBurst=1;
+            else cannonAge=0;
+        }
+        lastCannon=t.cannonFired;
         if(serial!=t.boom){serial=t.boom;shock=0;}
         hit=max(hit,sat((x.compression-prev.compression-.004)*18));
         if(prev.shift!=x.shift)hit=max(hit,.35);
@@ -767,6 +828,13 @@ struct Voice {
             accessories.render(prev,t,mono,running);
         if(bank->rocket)rocket.render(prev.rocket,t,mono);
         if(bank->r44)pistonRotor.render(prev,t,mono);
+        if(braking.armed && braking.cursor<0 && x.wetBrake>.14)
+            hardStop=x.roll>.32;
+        braking.update(x.wetBrake);
+        snowEntry.update(x.snowRoll);
+        slushEntry.update(x.slushRoll);
+        bool weatherAudio=x.spray>0 || sprayLevel>.00001 || braking.cursor>=0 ||
+                          snowEntry.cursor>=0 || slushEntry.cursor>=0;
         prev=x;
         for(int i=0;i<block;i++){
             seed=1664525*seed+1013904223;
@@ -926,6 +994,17 @@ struct Voice {
                    +drag*(bass-eddy)*3*(1+12*flutter)+leak*sin(2*pi*leakPhase);
             }
             y+=x.slip*(.105*sin(2*pi*tire)+.25*noise);
+            if(weatherAudio){
+                sprayLevel+=(x.spray-sprayLevel)*.00065;
+                double pitch=t.doppler*(.78+.38*x.roll);
+                double road=0;
+                if(sprayLevel>.00001 && !bank->sprayClip.data.empty())
+                    road=.52*sprayLevel*bank->sprayClip.sample(sprayPos,pitch);
+                road+=.83*braking.sample(hardStop?bank->wetBrakeClip:bank->wetScrubClip,x.wetBrake,t.doppler);
+                road+=.53*snowEntry.sample(bank->snowClip,x.snowRoll,pitch);
+                road+=.56*slushEntry.sample(bank->slushClip,x.slushRoll,pitch);
+                y+=road*(t.cabin?.72:1.);
+            }
             // Fast attack for tire chirps, longer release to bridge contact jitter.
             if(x.scrub+x.gravel+scrubLevel+grit+spinLevel+slideLevel+skidLevel>.00001){
                 auto follow=[](double &level,double target){
@@ -980,6 +1059,29 @@ struct Voice {
                 for(double delay:{0.,.115})if(shock>=delay)
                     y+=4*exp(-7*(shock-delay))*(sin(2*pi*46*(shock-delay))*.55+bass);
                 shock+=1./rate;
+            }
+            // Short broadband crack, low structural thump and mechanical return.
+            // Six pulses per revolution, with the drive audible during run-down.
+            if(t.rotarySpeed>0||rotarySpeed>.0001){
+                rotarySpeed+=.004*(t.rotarySpeed-rotarySpeed);
+                rotaryPhase+=rotarySpeed*100.*t.doppler/rate;
+                if(rotaryPhase>=1)rotaryPhase-=1;
+                double pulse=exp(-6*rotaryPhase);
+                y+=rotarySpeed*(.085*sin(2*pi*rotaryPhase*4)+.12*noise+
+                   rotaryBurst*(1.9*pulse*noise+.53*sin(2*pi*rotaryPhase)+.38*pulse));
+                rotaryBurst*=.99945;
+            }
+            if(cannonAge<.24){
+                double a=cannonAge;
+                y+=exp(-76*a)*1.35*noise+exp(-23*a)*.85*sin(2*pi*(78-114*a)*a);
+                cannonAge+=1./rate;
+            }
+            if(reportAge<.19){
+                double a=reportAge;
+                y+=reportLevel*(exp(-110*a)*1.7*noise+
+                    exp(-28*a)*.75*sin(2*pi*(106-230*a)*a)+
+                    (a>.036?.32*exp(-95*(a-.036))*noise:0));
+                reportAge+=1./rate;
             }
             cutoff+=.002*(t.filter-cutoff);
             low+=cutoff*(y-low);
@@ -1117,6 +1219,12 @@ struct System {
                     if(vacuumSurface(s.origin.planet))t.gain=0;
                     if(s.origin.planet==Body::Mars)t.gain*=.15;
                 }
+                if(s.rig)for(size_t j=0;j<s.rig->guns.size();j++)
+                    if(s.rig->guns[j].cannon){
+                        t.cannonFired+=s.guns[j].fired;
+                        if(s.rig->guns[j].rotary)t.rotarySpeed=s.guns[j].spin;
+                    }
+                t.roundsFired=s.roundsFired-t.cannonFired;
                 t.bank=bank;frame.push_back(t);
             }
         }

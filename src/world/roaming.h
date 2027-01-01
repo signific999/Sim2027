@@ -2,6 +2,7 @@
 #include <optional>
 #include "src/planetary/mapped_asset.h"
 #include "src/world/venus_survey.h"
+#include "src/world/titan_hydro.h"
 // Rolling tangent pages. All samples use body-fixed coordinates. Mapping the
 // source read-only lets Windows page in only the strips that a route touches.
 namespace roaming {
@@ -28,6 +29,7 @@ struct Source {
 
  std::optional<planet::MappedAsset> globalAsset;
  std::optional<planet::GlobalGrid> grid;
+ TitanHydro hydro;
  unique_ptr<VenusSurvey> magellan;
  int width=0,offset=0;
  vector<geography::Basin> basins;
@@ -39,7 +41,7 @@ struct Source {
     bool venus=b==Body::Venus;
     if(venus)magellan=make_unique<VenusSurvey>();
     width=venus?8192:23040; offset=venus?0:92981;
-    if(titan){width=4096;offset=0;}
+    if(titan){width=4096;offset=0;hydro.load();}
     globalAsset.emplace(titan?"data/orbit/Titan.global":venus?"data/orbit/Venus.global":"data/orbit/MercuryDEM.tif");
     auto file=reinterpret_cast<const unsigned char*>(globalAsset->data());
     if(globalAsset->size()!=size_t(offset)+size_t(width)*width||(!titan&&!venus&&(file[0]!='I'||file[1]!='I')))
@@ -135,7 +137,10 @@ struct Source {
             double t=clamp((sqrt(dx*dx+dy*dy)-2700)/4300,0.,1.);
             h+=(max(0.,25-h))*(1-t*t*(3-2*t));
         }
-        return h+(fine?3.1*n(64)+.65*n(20):0);
+        double grain=fine?3.1*n(64)+.65*n(20):0;
+        double bank=hydro.distance(lon,lat);
+        if(bank<24100)return TitanHydro::relief(bank,lat,h+grain,branch,warp,detail,grain);
+        return h+grain;
     }
     if(!grid){
         for(auto &basin:basins)h+=basin.height(x,y,z,r);
@@ -171,10 +176,12 @@ struct Source {
 struct Page {
  static constexpr int N=512;
  Chart chart;
+ unsigned hydroMask=0;
  float ox=0,oz=0;
  vector<float> nearGrid,farGrid;
  Page(const Source& src,Chart c,float datum,const Page* previous=nullptr):chart(c),nearGrid(N*N),farGrid(4*N*N){
     auto [lon0,lat0]=c.ll(0,0);
+    hydroMask=src.hydro.coverage(c);
     if(!src.regional.empty()){
         auto [e,n]=src.origin.xy(lon0,lat0);
         ox=roundf(e);oz=roundf(n);

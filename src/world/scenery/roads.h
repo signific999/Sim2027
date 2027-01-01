@@ -2,11 +2,13 @@
 // Sparse 4x4 pages of the near terrain lattice. Each directory offset
 // addresses a float4 header, four grade rows and pairs of segment records.
 namespace roads {
-enum class Region {Utah,Maui,Oahu,BigIsland,Kauai,MolokaiLanai};
+enum class Region {Utah,Maui,Oahu,BigIsland,Kauai,MolokaiLanai,FirstCity};
+enum class Divider : unsigned {DoubleYellow,White};
 struct Layout {
     int width,height;
     double west,south,eastScale,northScale;
     const char *folder;
+    Divider divider=Divider::DoubleYellow;
     bool contains(double x,double y,double margin=0) const{
         return x>=west-margin&&x<west+width/4096.+margin&&y>=south-margin&&y<south+height/4096.+margin;
     }
@@ -17,20 +19,32 @@ inline constexpr Layout layouts[]={
     {3328,3328,-158.375,21.125,103700,110800,"data/hawaii/oahu/"},
     {4608,2304,-156.0625,19.5,104850,110800,"data/hawaii/big/"},
     {2560,2560,-159.875,21.75,103200,110800,"data/hawaii/kauai/"},
-    {2560,2560,-157.34375,20.625,104100,110800,"data/hawaii/molokai-lanai/"}
+    {2560,2560,-157.34375,20.625,104100,110800,"data/hawaii/molokai-lanai/"},
+#include "city_layouts.inl"
 };
 inline const Layout& layout(Region id){return layouts[size_t(id)];}
 inline bool available(Region id){
     static const auto installed=[]{
         array<bool,size(layouts)> result{};
         if(filesystem::exists("data/hawaii/index.bin"))
-            for(size_t i=1;i<result.size();++i)
+            for(size_t i=1;i<size_t(Region::FirstCity);++i)
                 result[i]=filesystem::exists(string(layouts[i].folder)+"roads.bin");
+        for(size_t i=size_t(Region::FirstCity);i<result.size();++i){
+            string root=layouts[i].folder;
+            result[i]=filesystem::exists(root+"roads.bin") && filesystem::exists(root+"roadside.bin")
+                && filesystem::exists(root+"buildings.bin") && filesystem::exists(root+"building-mask.bin");
+        }
         return result;
     }();
     return installed[size_t(id)];
 }
-inline Region islandAt(double lon,double lat,bool preload=false,Region current=Region::Utah){
+inline Region regionAt(double lon,double lat,bool preload=false,Region current=Region::Utah){
+    if(planet::earth::shared){
+        for(size_t i=size_t(Region::FirstCity);i<size(layouts);++i)
+            if(layouts[i].contains(lon,lat) && available(Region(i)))return Region(i);
+        if(preload)for(size_t i=size_t(Region::FirstCity);i<size(layouts);++i)
+            if(layouts[i].contains(lon,lat,current==Region(i)?.07:.04) && available(Region(i)))return Region(i);
+    }
     if(lon> -154||lon< -161||lat<19||lat>23)return Region::Utah;
     // Split the overlapping preload margins offshore, east of Halawa and west of Maui.
     constexpr auto pair=Region::MolokaiLanai;
@@ -61,8 +75,11 @@ struct Sample {
     double height=0, east=0, north=0; // metres and metres per lattice interval
     bool complete=false;
 };
+#include "road_regions.h"
 struct Atlas {
-    bool island;
+    bool regional,cityPack;
+    bool hasDryBanks=false;
+    Divider divider;
     int side,rows;
     double west,south,eastScale,northScale;
     string folder;
@@ -176,7 +193,7 @@ struct Atlas {
             }
         }
     }
-    explicit Atlas(Region id=Region::Utah):island(id!=Region::Utah),
+    explicit Atlas(Region id=Region::Utah):regional(id!=Region::Utah),cityPack(id>=Region::FirstCity),divider(layout(id).divider),
         side(layout(id).width),rows(layout(id).height),west(layout(id).west),south(layout(id).south),
         eastScale(layout(id).eastScale),northScale(layout(id).northScale),folder(layout(id).folder){
         const size_t directory=size_t(side)*rows*4;
@@ -198,9 +215,29 @@ struct Atlas {
         for(size_t offset:index)if(offset){
             size_t j=offset*4;
             if(j+20>records.size() || !(records[j]>=0 && records[j]<1024) ||
-               j+20+8*records[j]>records.size())throw runtime_error("Invalid road page");
+                j+20+8*records[j]>records.size())throw runtime_error("Invalid road page");
+            if(cityPack && records[j+3]!=0){
+                float mask=records[j+3];
+                if(!(mask>=1 && mask<=65535 && floor(mask)==mask))
+                    throw runtime_error("Invalid dry road mask");
+                for(unsigned bit=0;bit<16;++bit)if(unsigned(mask)&(1u<<bit)){
+                    float h=records[j+4+bit];
+                    if(!isfinite(h)||!h)throw runtime_error("Missing dry road height");
+                }
+                hasDryBanks=true;
+            }
         }
         loadScenery();
+        if(!regional && planet::earth::shared){
+            for(auto &t:extensions().tiles)for(auto &block:t.blocks)
+                for(unsigned i=0;i<block.railVertices;i+=3){
+                    auto a=block.vertices[i],b=block.vertices[i+1],c=block.vertices[i+2];
+                    if(a.w!=22 || c.w!=0 || c.z-b.z<=.25f)continue;
+                    for(int x=int((min(a.x,b.x)-1)/16);x<=int((max(a.x,b.x)+1)/16);x++)
+                        for(int y=int((min(a.y,b.y)-1)/16);y<=int((max(a.y,b.y)+1)/16);y++)
+                            barriers[{x,y}].push_back({{a.x,a.y,a.z+c.z-b.z},{b.x,b.y,c.z}});
+                }
+        }
         // Mark lifted segment copies on every atlas page that references
         // them. Transverse lanes retain independent pavement and markings.
         if(!spans.empty())for(auto key:index)if(key){
@@ -224,24 +261,66 @@ struct Atlas {
             gpu.airfieldBatches.push_back({{x,y,x,y},start,UINT(data.size()/3),0,0,false,true});
         }
     }
+    // One word per 8x8 block followed by only the occupied blocks. Keep
+    // original float4 offsets so deck, cut and stripe links remain valid.
+    vector<unsigned> compactIndex() const{
+        size_t prefix=cityPack?5:0;
+        vector<unsigned> packed(prefix+size_t(side/8)*(rows/8));
+        if(cityPack){
+            packed[0]=unsigned(eastScale);
+            packed[1]=unsigned(northScale);
+            packed[2]=unsigned(side);
+            packed[3]=unsigned(rows);
+            packed[4]=unsigned(divider);
+        }
+        for(int y=0;y<rows;y++)for(int x=0;x<side;x++){
+            auto key=index[y*side+x];
+            if(!key)continue;
+            auto block=prefix+(y/8)*(side/8)+x/8;
+            if(!packed[block]){
+                packed[block]=unsigned(packed.size());
+                packed.resize(packed.size()+64);
+            }
+            packed[packed[block]+(y&7)*8+(x&7)]=key;
+        }
+        packed.resize((packed.size()+1023)/1024*1024);
+        return packed;
+    }
     void upload(GPU &gpu) const{
-        gpu.texture(49,side,rows,index.data(),index.size()*4,false,1,false,false,1,DXGI_FORMAT_R32_UINT);
+        bool compact=regional && planet::earth::shared;
+        if(compact){
+            auto packed=compactIndex();
+            gpu.texture(49,1024,int(packed.size()/1024),packed.data(),packed.size()*4,false,1,false,false,1,DXGI_FORMAT_R32_UINT);
+        }else gpu.texture(49,side,rows,index.data(),index.size()*4,false,1,false,false,1,DXGI_FORMAT_R32_UINT);
         auto data=records;
-        data[0]=float(gpu.roadDetail);
+        data[0]=cityPack?-1.f-float(gpu.roadDetail):float(gpu.roadDetail);
         data[1]=float(west);
         data[2]=float(south);
-        data[3]=float(side)/4096;
+        data[3]=float(compact?-side:side)/4096;
         // First record of every page starts at index 1. Scale is selected
         // in the shader from the same georeferenced region as the CPU.
         gpu.texture(50,4096,int(data.size()/16384),data.data(),data.size()*4,false,1,false,false,1,DXGI_FORMAT_R32G32B32A32_FLOAT);
     }
-    unsigned page(int x,int y) const{
-        if(unsigned(x)>=side*4 || unsigned(y)>=rows*4)return 0;
-        return index[(y/4)*side+x/4]*4;
+    const float* page(int x,int y) const{
+        if(!regional && planet::earth::shared){
+            if(auto tile=extensions().at(x>>11,y>>11))
+                if(auto p=tile->page(x>>2,y>>2))return p;
+        }
+        if(unsigned(x)>=side*4 || unsigned(y)>=rows*4)return nullptr;
+        unsigned key=index[(y/4)*side+x/4];
+        return key?records.data()+key*4:nullptr;
+    }
+    // Header w is a numeric 16-bit mask for reviewed dry shoreline posts.
+    // Same nearest-post convention as dryRoadBank in roads.hlsli.
+    bool dryBank(double lon,double lat) const{
+        if(!hasDryBanks)return false;
+        int x=int(floor((lon-west)*16384+.5)),y=int(floor((lat-south)*16384+.5));
+        auto j=page(x,y);
+        return j && (unsigned(j[3]) & (1u<<((x&3)+4*(y&3))));
     }
     double vertex(int x,int y) const{
         auto j=page(x,y);
-        return j?records[j+4+(y&3)*4+(x&3)]:0;
+        return j?j[4+(y&3)*4+(x&3)]:0;
     }
     Sample surface(double lon,double lat,double raw) const{
         double u=(lon-west)*16384,v=(lat-south)*16384;
@@ -281,8 +360,8 @@ struct Atlas {
     }
     double cut(int x,int y) const{
         auto j=page(x,y);
-        if(!j||!records[j+1])return 0;
-        return records[4*unsigned(records[j+1])+4*(y&3)+(x&3)];
+        if(!j||!j[1])return 0;
+        return records[4*unsigned(j[1])+4*(y&3)+(x&3)];
     }
     double recess(double lon,double lat) const{
         double u=(lon-west)*16384,v=(lat-south)*16384;
@@ -301,14 +380,14 @@ struct Atlas {
     }
     enum class Material {None,Paved,Compacted};
     bool paved(double lon,double lat) const{return material(lon,lat)==Material::Paved;}
-    Material material(double lon,double lat,bool lower=false) const{
+    Material material(double lon,double lat,bool lower=false,double *inset=nullptr) const{
         double u=lon-west,v=lat-south;
         auto j=page(int(floor(u*16384)),int(floor(v*16384)));
         if(!j)return Material::None;
         double best=0;
         Material result=Material::None;
-        auto s=records.data()+j+20;
-        for(int i=0;i<records[j];++i,s+=8){
+        auto s=j+20;
+        for(int i=0;i<j[0];++i,s+=8){
             if(lower && s[7]>=4)continue;
             double x=u*eastScale-s[0],y=v*northScale-s[1];
             double t=clamp((x*s[2]+y*s[3])/(s[2]*s[2]+s[3]*s[3]),0.,1.);
@@ -317,6 +396,7 @@ struct Atlas {
             double d=sqrt(x*x+y*y)-s[4];
             if(result==Material::None||d<best){
                 best=d;
+                if(inset)*inset=-d;
                 result=s[7]==2?Material::Compacted:Material::Paved;
             }
         }
@@ -324,9 +404,18 @@ struct Atlas {
     }
 };
 inline bool region(double lon,double lat){
-    return layout(Region::Utah).contains(lon,lat)||islandAt(lon,lat)!=Region::Utah;
+    auto &base=layout(Region::Utah);
+    return base.contains(lon,lat)||regionAt(lon,lat)!=Region::Utah ||
+           (planet::earth::shared && extensions().at(int(floor((lon-base.west)*8)),int(floor((lat-base.south)*8))));
 }
 inline const Atlas& atlas(Region id){
+    if(id>=Region::FirstCity){
+        static array<once_flag,size(layouts)> once;
+        static array<unique_ptr<Atlas>,size(layouts)> packs;
+        auto i=size_t(id);
+        call_once(once.at(i),[i,id]{packs[i]=make_unique<Atlas>(id);});
+        return *packs[i];
+    }
     switch(id){
     case Region::MolokaiLanai:{static const Atlas pack(Region::MolokaiLanai);return pack;}
     case Region::Kauai:{static const Atlas pack(Region::Kauai);return pack;}
@@ -336,5 +425,5 @@ inline const Atlas& atlas(Region id){
     default:{static const Atlas utah;return utah;}
     }
 }
-inline const Atlas& atlas(double lon=-112,double lat=40.5){return atlas(islandAt(lon,lat));}
+inline const Atlas& atlas(double lon=-112,double lat=40.5){return atlas(regionAt(lon,lat));}
 }

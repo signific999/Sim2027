@@ -66,6 +66,9 @@ add_executable(Sim2027
     apps/Sim2027/launcher.rc
 )
 target_compile_options(Sim2027 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc> $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:/O2>)
+# The simulator translation unit includes offscreen diagnostics and can
+# exceed the standard COFF section count in optimized MSVC builds.
+set_property(SOURCE apps/Sim2027/Application.cpp APPEND PROPERTY COMPILE_OPTIONS /bigobj)
 target_link_libraries(Sim2027 PRIVATE VehicleRendering "${XR}/lib/openxr_loader.lib")
 # The launcher runs driver callbacks inside runSimulator, whose Release frame
 # alone approaches the default 1 MiB stack. Reserve address space, commit on demand.

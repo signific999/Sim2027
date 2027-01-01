@@ -361,6 +361,7 @@ struct Panel
 {
     Launch &config;
     bool canResume=false;
+    filesystem::path editorSelection=input::profile().parent_path() / "editor-vehicle.txt";
     bool explicitEntry = false;
     fleet::StartInfo info;
     void profiles(HWND w, string id)
@@ -374,21 +375,21 @@ struct Panel
         EnableWindow(GetDlgItem(w, 1015), !info.names.empty());
     }
 #include "weather_ui.inl"
-    using Graphics = array<int, 18>;
+    using Graphics = array<int, 19>;
     static constexpr int graphicsIds[] = {1200, 1201, 1202, 1203, 1205, 1207, 1209, 1210, 1211,
-                                          1212, 1912, 1204, 1208, 1913, 1914, 1915, 1916, 1217};
+                                          1212, 1912, 1204, 1208, 1913, 1914, 1915, 1916, 1217, 1220};
     static constexpr const char *qualityNames[] = {"Low", "Balanced", "High", "Ultra", "Custom"};
     static Graphics graphicsValues(const Launch &c)
     {
         auto &a = c.weather;
         return {c.density[0],   c.density[1],    c.density[2],  c.ao,     c.normals,         c.waterDetail,
                 c.runwayDetail, c.effectDetail,  c.roadDetail,  c.clouds, a.lightingQuality, c.directional,
-                c.whitecaps,    a.terrainShafts, a.cloudShafts, a.beams,  a.cityGlow, c.imageryQuality};
+                c.whitecaps,    a.terrainShafts, a.cloudShafts, a.beams,  a.cityGlow, c.imageryQuality, c.surfaceDetail};
     }
-    static constexpr Graphics profilesGfx[] = {{1, 1, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0},
-                                               {2, 2, 2, 1, 2, 1, 1, 2, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1},
-                                               {2, 2, 2, 2, 2, 2, 2, 3, 2, 3, 3, 1, 1, 1, 1, 1, 1, 2},
-                                               {3, 3, 3, 2, 2, 2, 2, 3, 2, 3, 3, 1, 1, 1, 1, 1, 1, 3}};
+    static constexpr Graphics profilesGfx[] = {{1, 1, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1},
+                                               {2, 2, 2, 1, 2, 1, 1, 2, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 2},
+                                               {2, 2, 2, 2, 2, 2, 2, 3, 2, 3, 3, 1, 1, 1, 1, 1, 1, 2, 3},
+                                               {3, 3, 3, 2, 2, 2, 2, 3, 2, 3, 3, 1, 1, 1, 1, 1, 1, 3, 3}};
     static Graphics recommended(bool vr,const filesystem::path& seed="initial-graphics.txt"){
         ifstream file(seed);
         int tier,image,stereo;
@@ -427,6 +428,7 @@ struct Panel
         a.beams = v[15];
         a.cityGlow = v[16];
         c.imageryQuality = v[17];
+        c.surfaceDetail = v[18];
     }
     static void initialGraphics(Launch& c,bool headset,const filesystem::path& personal,
                                 const filesystem::path& seed="initial-graphics.txt"){
@@ -443,7 +445,7 @@ struct Panel
         auto showValues = [&](const Graphics &v) {
             for (int i = 0; i < size(graphicsIds); ++i)
             {
-                if ((i < 11 || graphicsIds[i] == 1217))
+                if ((i < 11 || i >= 17))
                     choose(w, graphicsIds[i], v[i]);
                 else
                     CheckDlgButton(w, graphicsIds[i], v[i]);
@@ -468,7 +470,8 @@ struct Panel
             "Shows sunlight streaming through gaps in clouds.",
             "Shows beams from nearby lights in the atmosphere.",
             "Adds diffuse light over populated areas at night.",
-            "Regional satellite imagery resolution. Lower levels save graphics memory without changing terrain heights."};
+            "Regional satellite imagery resolution. Lower levels save graphics memory without changing terrain heights.",
+            "Nearby trees, plants and geological detail on solid worlds. Off preserves classic scenery."};
         if (msg == WM_INITDIALOG)
         {
             auto tips = CreateWindowExA(WS_EX_TOPMOST, TOOLTIPS_CLASSA, nullptr,
@@ -505,6 +508,7 @@ struct Panel
             for (auto n : {"Off", "Low", "Balanced", "High + heat shimmer"})
                 append(w, 1210, n);
             for(auto n : {"1/8", "1/4", "1/2", "Full"})append(w,1217,n);
+            for(auto n : {"Off", "Light", "Standard", "High"})append(w,1220,n);
             append(w,1218,"Classic");append(w,1218,"Shared (default)");
             choose(w,1218,planet::earth::shared?1:0);
             EnableWindow(GetDlgItem(w,1218),planet::earth::forced<0);
@@ -536,14 +540,14 @@ struct Panel
         for (int i = 0; i < size(graphicsIds); ++i)
         {
             int k = graphicsIds[i];
-            v[i] = (i < 11 || graphicsIds[i] == 1217) ? sel(w, k) : IsDlgButtonChecked(w, k) == BST_CHECKED;
+            v[i] = (i < 11 || i >= 17) ? sel(w, k) : IsDlgButtonChecked(w, k) == BST_CHECKED;
         }
         for (int i = 0; i < size(graphicsIds); ++i)
         {
             if (graphicsIds[i] == id)
             {
                 SetDlgItemTextA(w, 1215, help[i]);
-                if (HIWORD(wp) == ((i < 11 || graphicsIds[i] == 1217) ? CBN_SELCHANGE : BN_CLICKED))
+                if (HIWORD(wp) == ((i < 11 || i >= 17) ? CBN_SELCHANGE : BN_CLICKED))
                     choose(w, 1214, qualityIndex(v));
                 return TRUE;
             }
@@ -556,7 +560,7 @@ struct Panel
         EndDialog(w, 1);
         return TRUE;
     }
-    bool scenarioCloud = false, scenarioAir = false, scenarioWater = false;
+    bool scenarioCloud = false, scenarioAir = false, scenarioGround = false, scenarioWater = false;
     void settingsSummary(HWND w)
     {
         auto &a = config.weather;
@@ -579,6 +583,10 @@ struct Panel
         }
         if (scenarioAir && !config.ignoreScenarioWeather)
             line += " + regions";
+        if (scenarioGround && !config.ignoreScenarioWeather)
+            line += "  |  Scenario ground";
+        else if (a.ground.mode)
+            line += a.ground.mode==1 ? "  |  Seasons" : "  |  Fixed snowline";
         if (a.windKts >= 0)
             line += "  |  " + to_string(int(a.windKts + .5f)) + " kt from " + to_string(int(a.windFrom + .5f)) + " deg";
         else if (scenarioWater)
@@ -875,6 +883,7 @@ struct Panel
                 if (trail.size() > 1 && trail.back().entries.size() != 1)
                     descend(places[ids.front()].name, ids);
                 sites(w, ids.front());
+                frameRunways();
                 refreshPreview(w);
                 return;
             }
@@ -916,7 +925,7 @@ struct Panel
         }
     }
 
-    void globe()
+    void globe(const planet::earth::TileCatalog *catalog = nullptr)
     {
 
         pixels.resize(side * side);
@@ -958,6 +967,8 @@ struct Panel
             }
             loaded = body;
         }
+        if(place.body==Body::Earth && zoom>2)
+            atlas.regional.prepare(catalog ? *catalog : planet::earth::tiles(),lon/rad,lat/rad,.45*side*zoom,side);
         for (int j = 0; j < side; j++)
             for (int i = 0; i < side; i++)
             {
@@ -1160,7 +1171,8 @@ struct Panel
         DateTime_GetSystemtime(GetDlgItem(w, 1005), &t);
         config.start.wHour = t.wHour;
         config.start.wMinute = t.wMinute;
-        config.start.wSecond = config.start.wMilliseconds = 0;
+        config.start.wSecond = config.editor.active ? t.wSecond : 0;
+        config.start.wMilliseconds = 0;
         offset = day(config.start) - day(today);
         SendDlgItemMessage(w, 1017, TBM_SETPOS, TRUE, offset);
         SendDlgItemMessage(w, 1018, TBM_SETPOS, TRUE, t.wHour * 60 + t.wMinute);
@@ -1176,6 +1188,37 @@ struct Panel
         lat = p.lat * rad;
         lon = p.lon * rad;
         dirty = true;
+    }
+    // A pin can separate from its neighbours at regional scale. On an
+    // explicit runway selection, fit the airport unless already closer.
+    void frameRunways()
+    {
+        auto &p=places[config.location];
+        if(p.body!=Body::Earth || !surface(p))return;
+        for(auto &airport:airfield::definitions()){
+            bool onStrip=false;
+            double west=0,east=0,south=0,north=0;
+            for(auto &strip:airport.strips){
+                auto [x,s]=strip.local(p.lon,p.lat);
+                if(strip.edge(x,s)<=.001)onStrip=true;
+                for(double end:{0.,strip.length()}){
+                    auto [u,v]=strip.point(0,end);
+                    double dx=remainder(u-p.lon,360.);
+                    west=min(west,dx); east=max(east,dx);
+                    south=min(south,v-p.lat); north=max(north,v-p.lat);
+                }
+            }
+            if(!onStrip)continue;
+            double span=max(north-south,(east-west)*cos(p.lat*rad))*rad;
+            double fit=min(maxZoom,1.65/max(span,.00001));
+            if(zoom<fit){
+                zoom=fit;
+                lon=wrap(p.lon+.5*(west+east))*rad;
+                lat=(p.lat+.5*(south+north))*rad;
+                dirty=true;
+            }
+            return;
+        }
     }
     string region(const Destination &p)
     {
@@ -1287,6 +1330,7 @@ struct Panel
     }
     void refreshPreview(HWND w)
     {
+        KillTimer(w,3);
         preview.reset();
         status = config.scenario.empty() ? "Free camera" : "Scenario controls vehicles";
         if (config.scenario.empty() && !config.vehicle.empty())
@@ -1363,7 +1407,7 @@ struct Panel
     int freeSite = -1;
     void scenario(HWND w)
     {
-        scenarioCloud=scenarioAir=scenarioWater=false;
+        scenarioCloud=scenarioAir=scenarioGround=scenarioWater=false;
         int i = sel(w, 1019);
         if (i > 0)
         {
@@ -1376,6 +1420,7 @@ struct Panel
             for(auto &e:root.children){
                 scenarioCloud|=e.tag=="cloudLayer";
                 scenarioAir|=e.tag=="airRegion";
+                scenarioGround|=e.tag=="surfaceWeather";
                 scenarioWater|=e.tag=="Water";
             }
             SetDlgItemTextA(w, 1020, root.attr("description", "Scenario defines the entry and vehicles.").c_str());
@@ -1484,7 +1529,7 @@ struct Panel
         for (auto &z : config.zones)
             append(w, 1006, z.name);
         DateTime_SetFormat(GetDlgItem(w, 1004), "ddd, MMM d, yyyy");
-        DateTime_SetFormat(GetDlgItem(w, 1005), "HH':'mm");
+        DateTime_SetFormat(GetDlgItem(w, 1005), config.editor.active ? "HH':'mm':'ss" : "HH':'mm");
         SendDlgItemMessage(w, 1017, TBM_SETRANGE, TRUE, MAKELONG(-365, 365));
         SendDlgItemMessage(w, 1018, TBM_SETRANGE, TRUE, MAKELONG(0, 1439));
         append(w, 1019, "Free exploration");
@@ -1549,6 +1594,28 @@ struct Panel
             full = false;
             id = scene = cat = zone = "";
         }
+        if(config.editor.active){
+            // sites() normally resets the date and the saved vehicle can
+            // choose a different entry. Pin the editor selection first.
+            site=config.location;
+            explicitEntry=true;
+            scene.clear();
+            ifstream saved(editorSelection);
+            if(orbitEntry(places[site]) ||
+               !(saved>>quoted(id)>>quoted(cat)>>quoted(profile)>>quoted(livery)) ||
+               (!id.empty() && indexOf(config.vehicles,id)<0)){
+                id.clear();profile.clear();cat.clear();livery.clear();
+            }else if(!id.empty() && cat!=categories.front() && groups.at(id)!=cat){
+                cat=groups.at(id);
+            }
+            zone=config.zones.at(config.zone).name;
+            SYSTEMTIME date=config.start;
+            config.today();
+            offset=day(date)-day(config.start);
+            config.start=date;
+            minutes=date.wHour*60+date.wMinute;
+            SetWindowTextA(w,"Sim2027 - World Editor start");
+        }
         choose(w, 1009, full);
         display(w);
         SetDlgItemInt(w, 1010, config.width, FALSE);
@@ -1585,11 +1652,29 @@ struct Panel
         config.fullscreen = sel(w, 1009) == 1;
         config.vr = vr;
         // The interactive launcher learns the display mode only at launch.
-        if(vr && !filesystem::exists(input::profile().parent_path()/"scenery.txt") &&
+        if(vr && !config.editor.active && !filesystem::exists(input::profile().parent_path()/"scenery.txt") &&
            filesystem::exists("initial-graphics.txt"))applyGraphics(config,recommended(true));
         config.width = GetDlgItemInt(w, 1010, nullptr, FALSE);
         config.height = GetDlgItemInt(w, 1011, nullptr, FALSE);
         config.validate();
+        // An editor launch should leave the normal startup selection intact.
+        if(config.editor.active){
+            if(!config.scenario.empty()){
+                config.vehicle.clear();config.livery.clear();config.startupProfile.clear();
+                config.editor={};
+            }else if(!orbitEntry(places[config.location])){
+                // Keep editor launches independent of the normal launcher's
+                // entry, clock, scenario and vehicle. Cancel never gets here.
+                filesystem::create_directories(editorSelection.parent_path());
+                ofstream saved(editorSelection);
+                saved<<quoted(config.vehicle)<<' '<<quoted(categories.at(sel(w,1021)))<<' '
+                     <<quoted(config.startupProfile)<<' '<<quoted(config.livery);
+                saved.close();
+                if(!saved)throw runtime_error("Cannot save World Editor vehicle selection");
+            }
+            EndDialog(w,1);
+            return;
+        }
         auto dir = input::profile().parent_path();
         filesystem::create_directories(dir);
         ofstream out(dir / "launcher.txt");
@@ -1856,7 +1941,7 @@ struct Panel
                 DialogBoxParamA(GetModuleHandle(nullptr), MAKEINTRESOURCEA(103), w, scenery, (LPARAM)&self->config);
             if (result == -1)
                 throw runtime_error("Cannot open scenery settings");
-            if (result == 1)
+            if (result == 1 && !self->config.editor.active)
                 self->config.saveDensity();
             self->settingsSummary(w);
             return TRUE;
@@ -1889,6 +1974,7 @@ struct Panel
                 int dest = id == 1003 ? int(SendDlgItemMessage(w, 1003, CB_GETITEMDATA, sel(w, 1003), 0)) : -1;
                 self->sites(w, dest, id == 1016 || id == 1027 ? sel(w, 1016) : -1,
                             id == 1027 ? int(SendDlgItemMessage(w, 1027, CB_GETITEMDATA, sel(w, 1027), 0)) : -1);
+                if(id==1003)self->frameRunways();
                 self->refreshPreview(w);
             }
             if (id == 1006)
@@ -1909,8 +1995,9 @@ struct Panel
             {
                 self->page = 0;
                 self->tiles(w);
-                if (indexOf(self->filtered, self->config.vehicle) < 0)
-                    self->vehicle(w, self->filtered.front());
+                // Changing a filter must never request a new model preview.
+                if (!self->config.vehicle.empty() && indexOf(self->filtered, self->config.vehicle) < 0)
+                    self->vehicle(w, "");
             }
             if (id == 1009)
                 self->display(w);

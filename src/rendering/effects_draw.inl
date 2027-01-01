@@ -39,9 +39,14 @@ void draw(GPU &gpu,const Camera &camera){
     for(auto &p:pool){
         double t=p.age/p.life;
         V axis=p.kind==Fragment||p.kind==Glow?p.v*.012:p.kind==Flame?Z*.36:V{};
+        // Stretch mist along the wake as drag slows it. Keep the
+        // elongated axis low enough to meet the trailing contact patch.
+        if(p.kind==Spray)axis=V{p.v.x,p.v.y,-.45}*min(.24,.092+.31*p.age);
+        if(p.kind==Drop)axis=p.v*.005;
         double a=p.alpha*(1-t*t);
+        if(p.kind==Spray || p.kind==Drop)a*=1-t;
         if(p.kind==Cloud)a*=min(1.,t*14)*(1-t);
-        double phase=(p.kind==Cloud||p.kind==Flame)?fmod(p.life*.7123+p.radius*.027,1.)*.5:0.;
+        double phase=(p.kind==Cloud||p.kind==Flame||p.kind==Spray)?fmod(p.life*.7123+p.radius*.027,1.)*.5:0.;
         sprite(p.kind,p.p,axis,p.radius+p.growth*p.age,p.color,a,phase);
     }
     // Heat distorts only opaque background, then blend unlit and lit effects together.

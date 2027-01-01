@@ -41,6 +41,49 @@ double nextRaise=0;
 static bool complete(future<SurfaceBatch>& task){
     return task.valid() && task.wait_for(chrono::seconds(0))==future_status::ready;
 }
+#include "road_stream.inl"
+using Pavement=airfield::Catalog::Pavement;
+Pavement pavement,wantedPavement,buildingPavement;
+future<SurfaceBatch> pavementWork;
+ComPtr<ID3D12CommandQueue> pavementQueue;
+double pavementLon=1000,pavementLat=1000;
+void streamPavement(GPU& gpu,double lon,double lat,bool settle=false){
+    auto &catalog=airfield::catalog();
+    // Hysteresis is several kilometres wider than this planning step.
+    auto site=catalog.at(lon,lat);
+    bool missing=site && !site->network.mask.empty() && !pavement.find(int(site-catalog.sites.data()));
+    if(missing || abs(lat-pavementLat)>.005 || abs(lon-pavementLon)>.005){
+        wantedPavement=catalog.select(lon,lat,pavement);
+        pavementLon=lon;
+        pavementLat=lat;
+    }
+    // A teleport onto a field must have matching taxi grades before the
+    // first frame. Ordinary arrivals start uploading well outside the field.
+    bool wait=missing || settle;
+    for(;;){
+        if(pavementWork.valid()){
+            if(!wait && (!complete(pavementWork) || !mayPublish()))return;
+            if(wait && retiring.valid())retiring.get();
+            auto ready=pavementWork.get();
+            pavementQueue=ready.transfers->queue;
+            if(buildingPavement==wantedPavement){
+                gpu.publishEarth(*ready.transfers);
+                pavement=move(buildingPavement);
+            }
+            retire(move(ready));
+        }
+        if(wantedPavement==pavement)return;
+        buildingPavement=wantedPavement;
+        pavementWork=async(launch::async,[device=gpu.dev,queue=pavementQueue,detail=gpu.runwayDetail,plan=buildingPavement]{
+            SurfaceBatch b;
+            b.transfers=make_unique<GPU>();
+            b.transfers->openEarthWorker(device,queue);
+            airfield::catalog().uploadPavement(*b.transfers,detail,plan);
+            return b;
+        });
+        if(!wait)return;
+    }
+}
 static double patchDistance(const Patch& p,double lon,double lat){
     return max(abs(wrap(lon+180-p.x/240.)*240),abs(clamp((90-lat)*240,1024.,42176.)-p.y));
 }
@@ -70,6 +113,7 @@ void streamShared(GPU& gpu,double lon,double lat,double altitude,double zoom){
     // A nadir orbital pass must not pull in an entire regional dataset.
     // Forecast the descent and account for optical magnification.
     const double h=motion.planningHeight(zoom);
+    streamExtraRoads(gpu,lon,lat,h);
     // Avoid demoting a finer resident level midway through a descent
     // just because the vertical rate is easing off.
     const bool closing=motion.descending>=3 && !pressure;
@@ -89,10 +133,10 @@ void streamShared(GPU& gpu,double lon,double lat,double altitude,double zoom){
         // A long fixed lookahead can skip over an island entirely on an
         // accelerated approach. Limit it to the remaining descent time.
         double roadLead=closing && motion.vz<0?clamp(altitude/-motion.vz,0.,lead):lead;
-        auto intended=roads::islandAt(lon,lat,true,residentRoads);
+        auto intended=roads::regionAt(lon,lat,true,residentRoads);
         if(intended!=R::Utah || region.utah)road=intended;
         else if(hi>=0){
-            auto aheadRoad=roads::islandAt(motion.aheadX(roadLead),motion.aheadY(roadLead),true,residentRoads);
+            auto aheadRoad=roads::regionAt(motion.aheadX(roadLead),motion.aheadY(roadLead),true,residentRoads);
             if(aheadRoad!=R::Utah)road=aheadRoad;
         }
     }
@@ -232,7 +276,8 @@ void streamElevation(GPU& gpu,double lon,double lat,double altitude,double zoom,
         }else ++discarded;
         retire(move(ready));
     }
-    if(!patchWork.valid() && h<250000 && (!patch.active || patchDistance(patch,lon,lat)>400)){
+    if(!patchWork.valid() && h<250000 && (!patch.active || patchDistance(patch,lon,lat)>400 ||
+            (body==Body::Earth && scenery::RegionalDEM::refresh(patch.x,patch.y,lon,lat)))){
         double x=motion.aheadX(.5),y=motion.aheadY(.5);
         if(max(abs(wrap(x-lon)),abs(y-lat))>1){x=lon;y=lat;}
         patchWork=async(launch::async,[device=gpu.dev,prepared=patchQueue,x,y,planetBody=body,weather=gpu.weather,wx=gpu.weatherLon,wy=gpu.weatherLat]{

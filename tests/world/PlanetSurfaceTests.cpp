@@ -6,12 +6,43 @@
 #include "src/planetary/earth_tiles.h"
 #include <iostream>
 #include "src/planetary/regions.h"
+#include "src/world/titan_hydro.h"
 
 using namespace planet;
 static void check(bool ok,const char* what){
     if(!ok)throw std::runtime_error(what);
 }
 int main() try {
+    {
+        roaming::TitanHydro hydro;
+        hydro.load("missing-test-directory/TitanHydro.bin");
+        check(hydro.distance(116,74.9)==hydro.outside,"absent Titan overlay");
+        constexpr int n=roaming::TitanHydro::side;
+        std::vector<short> data(8+n*n);
+        auto raw=reinterpret_cast<char*>(data.data());
+        size_t bytes=data.size()*sizeof(short);
+        auto rejected=[&](size_t length){
+            try{hydro.decode(raw,length);}catch(const std::runtime_error&){return true;}
+            return false;
+        };
+        check(rejected(bytes),"invalid Titan hydrographic header");
+        memcpy(raw,"THYDRO01",8);
+        unsigned header[]={n,128};
+        memcpy(raw+8,header,sizeof header);
+        check(rejected(bytes-1),"truncated Titan hydrographic field");
+        data[8+n/2*n+n/2]=-300;
+        hydro.samples=hydro.decode(raw,bytes);
+        check(hydro.coverage({116,74.9,2574730})==0x1ffffff &&
+              hydro.coverage({-110,77,2574730})==0,"Titan hydrographic page mask");
+        check(hydro.distance(116,74.9)==-300 && hydro.distance(-244,74.9)==-300 &&
+              hydro.distance(476,74.9)==-300,"Titan east longitude and wrapping");
+        check(hydro.distance(-110,77)==hydro.outside,"independent northern shore");
+        check(hydro.relief(0,73.5,200,0,0,0,0)==0 &&
+              hydro.relief(400,73.5,200,0,0,0,0)>300 &&
+              hydro.relief(-250,73.5,200,0,0,0,0)<0,"Titan canyon profile");
+        check(hydro.relief(21000,74.5,-50,0,0,0,0)>0 &&
+              hydro.relief(24000,74.5,-50,0,0,0,0)==-50,"Titan dry collar and fallback");
+    }
     {
         check(earth::shared && earth::forced<0,"Shared default, launcher selection available");
         check(!earth::balancedStereoClouds && !earth::prewarm,"Earth VR experiment defaults");
@@ -57,6 +88,34 @@ int main() try {
         check(select(400000,24000).empty(),"orbital tile demotion");
         check(catalog.select(30,20,1000,24000,3).empty(),"outside region");
         check(catalog.select(-111.5,40.5,1000,24000,0).empty(),"detail disabled");
+        earth::TileCatalog pyramid("missing-test-directory");
+        pyramid.layers.push_back({30,19,12,5.75,47.95,5.,2.25,false,{},true});
+        pyramid.layers.push_back({17,29,13,7.45,47.60,1.51,1.71,false,{},true});
+        pyramid.layers.push_back({16,24,15,8.415,47.54,.355,.36,false,{},true});
+        pyramid.layers.push_back({15,19,17,8.511,47.502,.081,.069,false,{},true});
+        for(auto [memory,cap]:{std::pair{4096,16},std::pair{6000,36},std::pair{8000,64},std::pair{24000,144}}){
+            auto windows=pyramid.select(8.557,47.451,100,memory,3);
+            check(windows.size()==4,"all imagery tiers at the terminal");
+            check(windows==pyramid.select(368.557,47.451,100,memory,3),"wrapped optical longitude");
+            int total=0,layer=0;
+            for(auto &w:windows){
+                auto &a=pyramid.layers[w.layer];
+                double u=(8.557-a.west)*a.columns/a.spanX,v=(a.north-47.451)*a.rows/a.spanY;
+                check(w.layer==layer++ && w.width>=2 && w.height>=2 &&
+                      u>=w.x && u<w.x+w.width && v>=w.y && v<w.y+w.height,"nested imagery order and coverage");
+                total+=w.width*w.height;
+            }
+            check(total<=cap,"nested optical budget");
+        }
+        auto cruise=pyramid.select(8.557,47.451,8000,4096,3);
+        check(cruise.size()==2 && cruise[0].layer==0 && cruise[1].layer==1,"demote fine optical tiers at altitude");
+        for(int budget:{4096,24000}){
+            auto climb=[&](double metres){return pyramid.select(8.60283268,47.53758975,metres,budget,3);};
+            auto below=climb(32001*.3048);
+            check(below.size()==2 && below==climb(33000*.3048),"continuous Zurich cruise imagery");
+            check(climb(30000).size()==1 && climb(60000).empty(),"release optical levels by resolution");
+        }
+        check(select(10001,24000).empty(),"legacy optical residency cap");
         check(earth::mip(3,3000,24000)==0,"high memory close view");
         check(earth::mip(3,3000,4096)==1,"low memory cap");
         check(earth::mip(3,400000,24000)==5,"orbital overview");

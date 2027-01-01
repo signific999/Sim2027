@@ -18,6 +18,7 @@ Texture2D<float4> aerial:register(t6);
 Texture2D<float4> provo:register(t30);
 Texture2D<float4> west:register(t7);
 SamplerState linearS:register(s0);
+SamplerState anisotropicS:register(s3);
 Buffer<float4> lighting:register(t33);
 Texture2D<float> hydro:register(t8);
 Texture2D<uint2> lakePatch:register(t9);
@@ -74,11 +75,16 @@ float2 reliefUV(float2 ll){
 }
 // Slots 6 and 7 carry normalized FP32 survey heights on planets. One-pixel placeholders
 // keep installations without the optional packs on the regional terrain.
-float explorationHeight(float2 ll,float h){
- float2 uv=reliefUV(ll);
+float explorationHeight(float2 ll,float h,float2 residual=0){
+ // The outer chart sphere slot carries the two survey origin corrections
+ // on Moon and Mars. Retain the low bits after subtracting longitudes.
+ float4 correction=lighting[237+3*4096+33+32];
+ precise float2 localDegrees=(ll-aerialOrigin)+(correction.xy+residual);
+ float2 uv=.5+radians(localDegrees)*radius*float2(cos(radians(aerialOrigin.y)),-1)/6144;
  [branch] if(max(abs(uv.x-.5),abs(uv.y-.5))<.499)
     h+=surveyLayer(aerial,uv)*32767/128;
- uv=deltaSurveyUV(ll);
+ precise float2 deltaDegrees=(ll-float2(77.45,18.44))+(correction.zw+residual);
+ uv=.5+radians(deltaDegrees)*3396190*float2(cos(radians(18.4663)),-1)/16384;
  float t=smoothstep(0,.12,.495-max(abs(uv.x-.5),abs(uv.y-.5)));
  [branch] if(patch.z==3 && t>0){
     uint w,rows;
@@ -87,9 +93,10 @@ float explorationHeight(float2 ll,float h){
  }
  return h;
 }
-float planetHeight(float2 ll,bool geometry=false){
+float planetHeight(float2 ll,bool geometry=false,float2 residual=0){
  if(aerialOrigin.x==0)return baseDEM.SampleLevel(linearS,(ll+float2(180,-90))/float2(360,-180),0);
- float2 l=siteUV(ll), d=planetUV(ll);
+ precise float2 siteDegrees=(ll-aerialOrigin)+(lighting[237+3*4096+33+32].xy+residual);
+ float2 l=siteDegrees*float2(1,-1)*(sitePPD()/1536.)+.5, d=planetUV(ll);
  float a=weight(l), b=weight(d);
  [branch] if(a==1)return surveyHeight(saltDEM,l,1536,geometry);
  float h=surveyHeight(detail,d,2048,geometry);
@@ -147,6 +154,16 @@ bool saltShore(float2 local,float h,bool inAtlas){
  }
  return shore>0 && margin>0;
 }
+#include "terrain/regional_dem.hlsli"
+// Use the same anchor in the bed, distant fallback and water passes.
+float channelWeight(float2 delta,float4 river){
+ float2 posts=delta*riverGrid.zw;
+ float range=max(max(abs(posts.x),abs(posts.y))*2.,abs(geo.z-river.x));
+ // Hand broad, deep water back to the lake waves before the grid ends.
+ // Terrain bed, water coverage and the independent surface use one fade.
+ float sheltered=1-smoothstep(48.,112.,river.y);
+ return river.w*sheltered*(1-smoothstep(2200.,3800.,range));
+}
 float3 waterColumn(float2 ll,float2 uv,float2 d,float h,out uint id){
  int2 cell=int2(frac(uv.x)*5400,min(2699.,saturate(uv.y)*2700));
  float coarse=round(hydro.Load(int3(cell,0))*32767);
@@ -156,6 +173,8 @@ float3 waterColumn(float2 ll,float2 uv,float2 d,float h,out uint id){
    uint2 sampleLake=lakePatch.Load(int3(int2(d*2048),0));
    id=sampleLake.y; code=id?sampleLake.x:0;
  }
+ float3 surveyed;
+ if(regionalWater(ll,h,id,surveyed))return surveyed;
  // At orbital range the overview carries the level code only.
  bool saltAtlas=id==67 || (!id && code==9114 && ll.x>-113.2 && ll.x<-111.88 &&
                            ll.y>40.64 && ll.y<41.25);
@@ -280,6 +299,7 @@ float3 islandPaint(float3 page,float lod){
  islandColor.GetDimensions(w,h,s);
  return islandColor.SampleLevel(linearS,float3((page.xy*1000+12)/1024,page.z-1),max(0.,lod+log2(float(w)/1024))).rgb;
 }
+#include "terrain/seasons.hlsli"
 #include "terrain/airport.hlsli"
 #include "terrain/roads.hlsli"
 // Reversed horizontal bounds encode an overhead view. y,w carry half extents in metres.
@@ -334,6 +354,26 @@ float iceHeight(float2 xz){
    return lerp(local,globalH,smoothstep(1100,1800,cellFraction==2 && lighting[224].w<0?length(at):extent))-bend;
  }
  return 250*nightMap.SampleLevel(linearS,(clamp(xz,-2048,2047)+2048.5)/4096,0);
+}
+// TitanHydro::coverage supplies 25 flags over the full rolling grid.
+// Retain the independent, authored northern shore elsewhere.
+bool titanBasin(float2 p){
+ if(cellFraction!=0){
+   uint2 tile=(uint2)clamp(p*(5./65536.)+2.5,0.,4.);
+   return (cellFraction & (1u<<(tile.y*5+tile.x)))!=0;
+ }
+ float2 at=abs(siteCoord(p));
+ return lighting[224].w==3 && aerialOrigin.x==44 && max(at.x,at.y)<1800;
+}
+float titanPlane(float2 p){
+ float2 d=p-lighting[225].xz;
+ return -smoothstep(850,2100,max(abs(d.x),abs(d.y)))*dot(d,d)/(2*aerialOrigin.y);
+}
+bool titanLiquid(float2 p,float bed){
+ return titanBasin(p) && bed<titanPlane(p);
+}
+float titanContact(float2 p,float bed){
+ return titanBasin(p)?max(bed,titanPlane(p)):bed;
 }
 float mercuryShadow(float2 p,float h,float footprint){
  if(sun.y<=0)return 0;
@@ -400,19 +440,24 @@ float stoneOcclusion(float2 p,float3 n,Stone s,bool rounded,bool gravel){
  // Project the exposed height onto the local slope. Cap grazing shadows
  // within the neighbour search and retain contact in diffuse light.
  float incidence=dot(n,sun.xyz);
- float2 tail=-sun.xz*min(gravel?.35:2.4,(rounded?.62:.49)*n.y/max(.04,incidence));
+ uint material=(uint)lighting[2].z;
+ float exposed=rounded?.62:material==5?1.25:material==4?.72:.49;
+ float2 tail=-sun.xz*min(gravel?.35:rounded?1.5:2.4,exposed*n.y/max(.04,incidence));
  float t=saturate(dot(v,tail)/max(.00001,dot(tail,tail)));
  float width=lerp(.91,.52,t);
  float cast=1-smoothstep(.42*width,width+(rounded?.46:.2),length(v-t*tail));
  float beam=sun.w<0?0:smoothstep(0,.22,incidence);
- return max(.52*contact,cast*beam*(rounded?.46:.78));
+ return max(.52*contact,cast*beam*(rounded?.34:.78));
 }
 float stoneLight(float2 p,float3 n,bool rounded){
  float d=length(p-lighting[225].xz);
  if(d>(rounded?16.9:31.))return 1;
- int2 cell=int2(floor(stoneGrid(p,stoneSpacing(rounded,false))));
+ // In diffuse Titan light the outermost shadow is at most
+ // (1.5+.52+.46)*.204 m < (.5+.23)*.73 m to the next omitted centre.
+ // The four closest grid cells cover that support, even at maximum jitter.
+ int2 cell=int2(floor(stoneGrid(p,stoneSpacing(rounded,false))-(rounded?.5:1.)));
  float dark=0;
- [unroll]for(int y=-1;y<=1;y++)[unroll]for(int x=-1;x<=1;x++){
+ [unroll]for(int y=0;y<(rounded?2:3);y++)[unroll]for(int x=0;x<(rounded?2:3);x++){
     Stone s=stoneAt(cell+int2(x,y),rounded,false);
     dark=max(dark,stoneOcclusion(p,n,s,rounded,false));
  }
@@ -466,6 +511,16 @@ Vertex scree(uint id,float3 cam){
     float rot=top*15+seed*4;
     offset=mul(float2x2(cos(rot),-sin(rot),sin(rot),cos(rot)),offset);
  }
+ // Retain the existing centres, fade radii and buried skirts. The same
+ // master grid drives contact shading, including across page boundaries.
+ uint material=(uint)lighting[2].z;
+ bool prism=material==5 || material==10;
+ bool slab=material==4 || material==9;
+ if(!cobble && (slab || prism)){
+    float2 flank=float2(cos(a),sin(a))*(.85+.25*noise);
+    offset=index==4?float2(.04,-.07):flank*(index<2?1:.88);
+    if(prism)offset=offset*.59+float2(.26*(top-.5),.16*(seed-.5))*(index<2?0:1);
+ }
  float2 xz=center+r*offset;
  float h=base+r*(index<2?-.65:index==4?.45+.39*top:.21+.25*top+.26*noise);
  if(lighting[224].w==4 && !gravel){
@@ -473,6 +528,11 @@ Vertex scree(uint id,float3 cam){
     h=base+r*(index<2?-.37:thickness*(index==4?1.06:.81+.32*noise));
  }
  if(cobble)h=base+r*(.03+elevation);
+ else if(index>=2 && (prism || slab)){
+    float level=prism?(index==4?1.12+.49*top:.79+.33*top):
+                      (index==4?.55+.39*top:.43+.34*top+.11*noise);
+    h=base+r*level;
+ }
  h+=r*dot(grade,offset);
  float3 p=float3(xz.x,h,xz.y)-cam-float3(rightAxis.w,upAxis.w,forwardAxis.w);
  Vertex o=(Vertex)0;
@@ -485,6 +545,7 @@ Vertex scree(uint id,float3 cam){
 float2 ringCollapse(int2 cell,float edgeDist,bool rear){
  return float2(cell&1)*smoothstep(rear?52:210,rear?62:254,edgeDist);
 }
+static const uint airBase=237+3*4096+33+37+1+4096+512*320/4;
 float mercuryMeshHeight(float2 p);
 Vertex vsTerrain(uint id:SV_VertexID){
  if(lighting[228].w==44){
@@ -506,7 +567,17 @@ Vertex vsTerrain(uint id:SV_VertexID){
       float t=saturate((edge-21000.)/11768.);
       xz+=offset*(225000.*t*t*t/max(edge,1.));
    }
-   float h=mercury?mercuryMeshHeight(xz):iceHeight(xz);if(lighting[224].w==3&&max(abs(siteCoord(xz).x),abs(siteCoord(xz).y))<1800)h=max(h,0);
+   // Keep the metre mesh and page handoff unchanged. Expand after
+   // collapse so both sides of the 8/16 m join map to identical points.
+   // Clear-air inspection uses the original full eight rings.
+   if(lighting[224].w>=1 && lighting[224].w<=3 && lighting[airBase+12].y==0 && level>=3){
+      float2 offset=xz-cam.xz;
+      float edge=max(abs(offset.x),abs(offset.y));
+      float u=saturate((edge-1664.)/2432.);
+      xz+=offset*(23700.*u*u/max(edge,1.));
+   }
+   float h=mercury?mercuryMeshHeight(xz):iceHeight(xz);
+   if(lighting[224].w>=1 && lighting[224].w<=3)h=titanContact(xz,h);
    float3 p=float3(xz.x,h,xz.y)-cam-float3(rightAxis.w,upAxis.w,forwardAxis.w);
    Vertex o=(Vertex)0;
    o.clip=worldProjection(float3(dot(p,rightAxis.xyz),dot(p,upAxis.xyz),dot(p,forwardAxis.xyz)));
@@ -593,11 +664,18 @@ Vertex vsTerrain(uint id:SV_VertexID){
  h=lerp(h,saltDEM.SampleLevel(linearS,l,0)*4095.875,weight(l));
  float2 wrappedLL=float2(frac(uv.x)*360-180,ll.y);
  if(ll.x>=-180 && ll.x<180)wrappedLL=ll;
+ h=regionalHeight(wrappedLL,h);
  h=roadHeight(wrappedLL,islandHeight(islandPage(wrappedLL),h),recess);
  h+=recess;
  h=gradedHeight(wrappedLL,h);
  uint lakeId;
  float3 column=waterColumn(wrappedLL,uv,d,h,lakeId);
+ [branch]if(riverGrid.z>0){
+    float4 channel=riverSample(wrappedLL,0);
+    float nearWater=channelWeight(deltaLL,channel);
+    column.x=lerp(column.x,riverBedHeight(h,channel),nearWater);
+    column.yz*=1-nearWater;
+ }
  water.xy=column.yz;
  // Continuous visual coverage for the regional reservoirs. Do not move
  // dry vertices or change the discrete water queries used by simulation.
@@ -681,7 +759,6 @@ float3 solarDisc(float3 ray,float air){
  if(patch.z==3)tint=lerp(float3(1,.97,.91),float3(.72,.86,1),low);
  return disc*tint*(lerp(12.,5.,air)-.65*saturate(x*x))*(1-.47*low);
 }
-static const uint airBase=237+3*4096+33+37+1+4096+512*320/4;
 #include "atmosphere/orbital.hlsli"
 #include "atmosphere/sky_air.hlsli"
 #include "atmosphere/mars.hlsli"
@@ -817,6 +894,7 @@ float3 earthNormal(float2 ll,float2 uv,float2 l,float3 unit,float3 page){
  [branch] if(localBlend>0)
    slope=lerp(slope,gradientDEM(saltDEM,l,float2(12288,10240),float2(1.25,.95),4095.875),localBlend);
 
+ slope=regionalSlope(ll,slope);
  // WGS84 spacing and tangent basis in the camera's east/up/north frame.
  unit=normalize(unit);
  float q=sqrt(1-.00669438*unit.z*unit.z);
@@ -952,6 +1030,7 @@ float beamTerrain(float3 p,float3 source){
              detail.SampleLevel(linearS,d,0),weight(d))*32767;
       float2 l=localUV(ll);
       h=lerp(h,saltDEM.SampleLevel(linearS,l,0)*4095.875,weight(l));
+      h=regionalHeight(ll,h);
    }else h=planetHeight(ll,true)*32767;
    clear=min(clear,smoothstep(-1.6,.05,geo.z+a.y-h+.38));
  }
@@ -1085,13 +1164,17 @@ float orbitalSun(float height){
  return smoothstep(-angular,angular,limbClearance(height));
 }
 #include "space/planetshine.hlsli"
-float3 surfaceLight(float3 p,float3 n,float3 albedo,out float direct,float3 receiver){
+float3 surfaceLight(float3 p,float3 n,float3 albedo,out float direct,float3 receiver,float crownLight=-1){
  direct=0;
  if(patch.z<0)return albedo;
  float day=patch.z>1?planetDay(sun.y):smoothstep(-.12,.16,sun.y);
  float space=smoothstep(12000,50000,geo.z+p.y);
  float disc=orbitalSun(geo.z+p.y);
- float incidence=visibility(p,receiver)*saturate(dot(n,sun.xyz));
+ // A leafy volume transmits light. Limit hard self-shadow from the
+ // crossed card proxy or hull while retaining ridge and weather occlusion.
+ float local=objectVisibility(p,receiver);
+ if(crownLight>=0)local=lerp(crownLight,local,.14);
+ float incidence=local*cloudShadow(p)*ridgeVisibility(p)*saturate(dot(n,sun.xyz));
  if(patch.z==1){
    float3 beam=lerp(solarBeam(sun.y,p.y+geo.z),1.47*disc,space)*incidence;
    direct=dot(beam,float3(.2126,.7152,.0722));
@@ -1129,7 +1212,11 @@ float3 illuminate(float3 p,float3 n,float3 albedo){
  float direct;
  return surfaceLight(p,n,albedo,direct);
 }
+#include "terrain/ground_cover.hlsli"
 float soilDetail(float2 meters,float distance);
+float3 floraFloor(float3 c,float2 deltaLL,float d,float pixelSize);
+float3 geologicalGround(float3 base,float2 meters,float distance,uint material);
+float3 geologyColor(float seed,uint material,float2 uv,float3 normal,float distance);
 // Preserve orbital color while adding the finer monochrome survey as reflectance detail.
 float surveyBand(Texture2D<float4> map,float2 uv,float parent,inout float coverage){
  float2 edge=min(uv,1-uv);
@@ -1281,21 +1368,51 @@ float3 weatheredStone(Vertex i,float3 face){
  float rough=frost(uv*34)-.5;
  float wear=frost(uv*9)+.22*rough;
  float3 tint=lerp(float3(.74,.68,.61),float3(1.09,1.05,.99),saturate(.62*(i.recess-1)+.38*wear));
+ uint material=(uint)lighting[2].z;
+ if(material!=0){
+    float3 mineral=geologyColor(i.recess-1,material,uv,face,length(i.pos));
+    // Keep the authored site palette as the prevailing colour.
+    tint*=lerp(1.,.65+min(1.,mineral*1.5),.54);
+ }
  return tint*(.91+.13*saturate(face.y)+.16*rough);
 }
-float3 titanGround(Vertex i){
- float3 ray=normalize(i.pos);
- float d=length(i.pos);
+// Sky reflection and the dark silhouette of the opposite bank. This runs
+// instead of the terrain material and orbital atlas on flooded pixels.
+float3 titanSea(float2 p,float2 st,float3 ray,float d,float daylight){
+ float time=lighting[225].w;
+ // Advect irregular wavelets along two oblique directions. The broad
+ // swell bends both fields without tying their crests to the DEM axes.
+ float2 wind=float2(.8,.6),crosswind=float2(-.6,.8);
+ float2 uv=float2(dot(st,crosswind),dot(st,wind));
+ float swell=(frost(uv*float2(.064,.139)-float2(.014,.063)*time)-.5)*(1-smoothstep(450,1700,d));
+ float2 slope=wind*(.026*swell);
+ [branch]if(d<360){
+    float2 q=uv+float2(.94,-1.38)*swell;
+    float a=frost(q*float2(.63,2.17)-float2(.019,.47)*time)-.5;
+    float2 tilted=float2(dot(q,float2(.84,-.54)),dot(q,float2(.54,.84)));
+    float b=frost(tilted*float2(1.27,3.31)-float2(.047,.58)*time+.46*a)-.5;
+    slope+=(wind*(.041*a+.016*b)+crosswind*(.034*b-.009*a))*(1-smoothstep(55,360,d));
+ }
+ float3 normal=normalize(float3(slope.x,1,slope.y));
+ float3 refl=reflect(ray,normal);
+ float2 march=normalize(refl.xz+1e-6);
+ float rim=-1;
+ float level=titanPlane(p);
+ [unroll]for(int k=0;k<5;k++){
+    float s=24*exp2(k*1.62);
+    rim=max(rim,(iceHeight(p+march*s)-level)/s);
+ }
+ float fres=.025+.86*pow(1-saturate(dot(normal,-ray)),4);
+ float3 reflection=lerp(titanDiffuse(refl),float3(.185,.103,.061)*daylight,smoothstep(-.018,.018,rim-refl.y));
+ return lerp(float3(.021,.014,.011)*daylight,reflection,fres)*(1+.085*swell)
+        +float3(.42,.28,.15)*pow(saturate(dot(refl,sun.xyz)),320)*daylight;
+}
+float3 titanSediment(Vertex i,float2 st,float d,float bed,float daylight,float3 light){
  float2 p=i.local;
  float site=lighting[224].w;
- float3 haze=titanDiffuse(ray);
- float skyWeight=smoothstep(620,1550,d);
- if(lighting[airBase+12].y>0)skyWeight=0;
- if(skyWeight>=1)return titanSky(ray);
- float2 st=siteCoord(p);
+ float3 ray=i.pos/max(.001,d);
  float extent=max(abs(st.x),abs(st.y));
- float authored=1-smoothstep(1100,1800,extent);
- float bed=iceHeight(p);
+ float authored=aerialOrigin.x==45?0:1-smoothstep(1100,1800,extent);
  float stain=.5;
  [branch]if(authored>0)stain=lerp(.5,roadLight.SampleLevel(linearS,(st+2048.5)/4096,0),authored);
  // Differencing inside one bilinear cell exposes constant slope bands.
@@ -1306,17 +1423,25 @@ float3 titanGround(Vertex i){
  float footprint=lerp(spacing,1.,authored);
  float2 e=float2(max(footprint,clamp(d*.0025,1,64)),0);
  float3 n=normalize(float3(iceHeight(p-e)-iceHeight(p+e),2*e.x,iceHeight(p-e.yx)-iceHeight(p+e.yx)));
- float grain=.52*frost(st*2)+.29*frost(st*13)+.19*frost(st*54);
- grain=lerp(grain,.5,smoothstep(12,100,d));
- float3 sand=lerp(float3(.128,.059,.026),float3(.63,.348,.151),stain);
+ // Long streaks of organic fines collect between pale bars of ice
+ // gravel. Fade the two finer scales before they alias in motion.
+ float2 along=float2(st.x+.25*st.y,st.y-.25*st.x);
+ float deposit=(frost(along*float2(.44,.12))-.5)*(1-smoothstep(240,930,d));
+ float grain=.5;
+ [branch]if(d<96){
+   grain+=.65*(frost(st*2)-.5)*(1-smoothstep(20,96,d))
+         +.35*(frost(st*21)-.5)*(1-smoothstep(4,16,d));
+ }
+ float exposure=saturate(stain+.23*deposit+.53*(1-n.y));
+ float3 sand=lerp(float3(.102,.049,.029),float3(.67,.422,.225),exposure);
  if(site==2&&authored>0){
    float ripple=sin(43*(st.y+.18*st.x)+4*frost(st*.8));
    sand*=lerp(1,.53+.38*stain+.085*ripple*(1-smoothstep(4,17,d)),authored);
  }
- if(site==3)sand*=lerp(1,.48+.64*smoothstep(0,2.5,bed),authored);
- float daylight=.034+.966*smoothstep(-.18,.32,sun.y);
- float3 light=normalize(sun.xyz+float3(0,.28,0));
- float3 color=sand*(.69+.6*grain)*(.33+.84*saturate(dot(n,light))*objectVisibility(i.pos+eyeOffset(),n)*siteVisibility(p,i.height))*daylight;
+ float3 sandDetail=1;
+ siteGrain(i,sandDetail,n,.62);
+ float visible=siteVisibility(p,i.height);
+ float3 color=sand*(.69+.6*grain)*(.38+.17*n.y+.57*saturate(dot(n,light))*objectVisibility(i.pos+eyeOffset(),n)*visible)*daylight;
  if(site==2){
    float slope=dot(n,normalize(float3(.14,.16,.96)));
    color*=lerp(1,.72+.7*smoothstep(-.12,.52,slope),authored);
@@ -1328,39 +1453,81 @@ float3 titanGround(Vertex i){
     float2 q=p-lighting[225].xz;
     float3 radial=normalize(float3(q.x,sphere.x+i.height,q.y));
     float3 mapped=bodySurface(radial,ray,d,sphere,sphere.x);
-    float slope=clamp(1+2.6*dot(n.xz,light.xz),.42,1.65);
-    color=lerp(color,mapped*slope*(.69+.62*grain)*lerp(.48,1,siteVisibility(p,i.height)),mapMix);
+    float slope=clamp(.86+.14*n.y+1.8*dot(n.xz,light.xz),.54,1.46);
+    color=lerp(color,mapped*slope*(.69+.62*grain+.19*deposit)*lerp(.62,1,visible),mapMix);
  }
- if(site==3 && bed<0 && authored>0){
-   float time=lighting[225].w;
-   float wave=frost(st*float2(1.7,4)+time*.23)-.5;
-   float3 normal=normalize(float3(.013*sin(st.x*2+time),1,.027*wave+.012*sin(p.y*3+time)));
-   float3 refl=reflect(ray,normal);
-   float2 march=normalize(refl.xz+1e-6);
-   float rim=-1;
-   [unroll]for(int k=0;k<10;k++){
-     float s=10*exp2(k*.75);
-     rim=max(rim,iceHeight(p+march*s)/s);
-   }
-   float fres=.025+.86*pow(1-saturate(dot(normal,-ray)),4);
-   float3 reflection=lerp(titanDiffuse(refl),float3(.24,.126,.057)*daylight,smoothstep(-.014,.014,rim-refl.y));
-   color=lerp(color,lerp(float3(.029,.015,.007)*daylight,reflection,fres),authored);
-   color+=float3(1,.68,.35)*pow(saturate(dot(refl,sun.xyz)),650)*daylight*authored;
+ // Pale beds and dark sediment seams follow the canyon walls.
+ if(site==3 && cellFraction!=0){
+    float2 cliff=float2(st.x+.37*st.y,st.y-.28*st.x);
+    float fault=frost(cliff*.017)+.42*frost(cliff*.064);
+    float strata=i.height*.164+5.8*frost(st*.009)+1.4*fault;
+    float lens=frost(float2(cliff.x*.009+cliff.y*.007,strata*.32));
+    float face=smoothstep(.07,.48,1-n.y)*(1-smoothstep(850,2650,d));
+    float band=smoothstep(.48,.91,lens+.12*sin(strata));
+    color*=lerp(1.,.76+.27*fault+.24*band,face);
  }
- if(site==1&&d<24){
-   if(i.recess>0){
-     float3 face=normalize(i.unit);
-     color=float3(.52,.329,.17)*weatheredStone(i,face)*
-       (.24+.9*saturate(dot(face,light))*siteVisibility(p,i.height)*objectVisibility(i.pos+eyeOffset(),face))*daylight;
-   }else{
-     color*=stoneLight(p,n,true);
-   }
+ color*=sandDetail;
+ if(titanBasin(p)){
+   float bank=bed-titanPlane(p)+.34*deposit;
+   float wet=1-smoothstep(.08,1.42,bank);
+   float crust=1-smoothstep(.03,.53,abs(bank-1.74));
+   color*=1-.53*wet+.27*crust;
+ }
+ if(site==1&&d<24)color*=stoneLight(p,n,true);
+ return color;
+}
+float3 titanGround(Vertex i){
+ float3 ray=normalize(i.pos);
+ float d=length(i.pos);
+ float2 p=i.local;
+ float site=lighting[224].w;
+ float3 haze=titanDiffuse(ray);
+ float altitude=max(0.,lighting[225].y-lighting[ridgeBase+2].w);
+ bool air=lighting[airBase+12].y==0;
+ float2 st=siteCoord(p);
+ float bed=titanBasin(p)?iceHeight(p):i.height;
+ float daylight=titanDaylight();
+ float3 light=normalize(sun.xyz+float3(0,.28,0));
+ float3 color;
+ // Beyond the fine page use the rasterized face and Fresnel sky.
+ // Blend before dropping the five reflection taps and local shadow work.
+ bool liquid=titanLiquid(p,bed);
+ float distant=air?smoothstep(2200,3600,d):0;
+ float3 farColor=0;
+ float3 faceCross=cross(ddx(i.pos),ddy(i.pos));
+ [branch]if(distant>0){
+    float3 slope=faceCross*rsqrt(max(1e-14,dot(faceCross,faceCross)));
+    slope*=sign(slope.y);
+    float3 bank=float3(.40,.245,.135)*daylight*(.47+.5*saturate(dot(slope,light)));
+    float fres=.025+.80*pow(saturate(1+ray.y),4);
+    float3 sea=lerp(float3(.021,.014,.011)*daylight,titanDiffuse(float3(ray.x,-ray.y,ray.z)),fres);
+    farColor=liquid?sea:bank;
+ }
+ [branch]if(distant>=1){
+   color=farColor;
+ }else if(liquid){
+   color=titanSea(p,st,ray,d,daylight);
+ }else if(site==1&&i.recess>0){
+   // Sediment coats buried flanks. Exposed ice catches diffuse light
+   // from the whole sky, with a broad sheen along grazing edges.
+   float3 face=normalize(i.unit);
+   float top=saturate(face.y);
+   float3 ice=lerp(float3(.235,.119,.061),float3(.64,.443,.257),smoothstep(.02,.68,top));
+   float sheen=1-saturate(dot(face,-ray));
+   float visible=siteVisibility(p,i.height)*objectVisibility(i.pos+eyeOffset(),face);
+   color=daylight*(ice*weatheredStone(i,face)*(.37+.28*top+.45*saturate(dot(face,light))*visible)
+                  +float3(.12,.082,.046)*sheen*sheen*top);
+ }else{
+   color=titanSediment(i,st,d,bed,daylight,light);
  }
  if(lighting[airBase+12].y>0)return color;
- color*=titanCloudLight(i.pos+eyeOffset(),lighting[ridgeBase+2].yz);
- // Match the sky at the edge of the local terrain fog band.
- [branch]if(skyWeight>0)haze=titanCloudSky(haze,ray,max(0.,lighting[225].y-lighting[ridgeBase+2].w),lighting[ridgeBase+2].yz);
- return lerp(titanLocalAir(color,ray,d,lighting[225].y-lighting[ridgeBase+2].w),haze,skyWeight);
+ [branch]if(distant<1)color=lerp(color*titanCloudLight(i.pos+eyeOffset(),lighting[ridgeBase+2].yz),farColor,distant);
+ // Only the outer margin of the streamed mesh meets the sky. At
+ // ground level less than 0.5% red transmission remains there.
+ float extent=max(abs(i.pos.x),abs(i.pos.z));
+ float margin=max(smoothstep(20500,26500,extent),smoothstep(8500,26000,altitude));
+ [branch]if(margin>0)haze=lerp(haze,titanSky(ray),margin);
+ return titanLocalAirFromHaze(color,ray,d,altitude,haze);
 }
 #include "space/regional_material.hlsli"
 #include "space/mercury.hlsli"
@@ -1433,9 +1600,11 @@ float3 mercuryGround(Vertex i){
         mat*=weatheredStone(i,n)*(.52+.23*(i.recess-1));
     }else if(d<34)mat*=stoneLight(p,n,false);
     if(lighting[221].z==1)return mat;
+    siteGrain(i,mat,n,.84);
     return mat*(mercuryLight(n,ray,shade)+artificial(i.pos+eyeOffset(),n));
  }
  n=geoNormal(n,geo,.68);
+ siteGrain(i,albedo,n,.84);
  float3 bounce=lerp(float3(.009,.009,.012),float3(.085,.087,.104),smoothstep(-.04,.04,sun.y));
  float3 lit=albedo*(bounce*(.5+.5*n.y)+shade*1.8*saturate(dot(n,sun.xyz)));
  if(i.recess>0){
@@ -1476,7 +1645,8 @@ float3 bodySurface(float3 n,float3 ray,float d,float4 site,float R){
       float3 grade=ew*east/parallel+ns*cross(n,east);
       float slope=clamp(1-12*3060*dot(grade,sun.xyz)/(12.56637*R*t.x),.52,1.55);
       albedo=lerp(float3(.115,.059,.031),float3(.61,.365,.184),saturate(1.45*albedo.r))*slope;
-      lit=sun.w<0?0:pow(saturate(mu),.65);
+      float distantLit=sun.w<0?0:pow(saturate(mu),.65);
+      lit=lerp(max(0.,(titanDaylight()-.018)/1.45),distantLit,smoothstep(12000,65000,d));
    }
    float3 indirect=.018;
    [branch]if(kind==0||kind==5||kind==6)indirect=satelliteFill(ray*d+eyeOffset(),n,n,.018);
@@ -1543,6 +1713,13 @@ float3 iceColor(Vertex i){
  float fresh=smoothstep(.77,1,n.y+.32*geo.province-.19*stain);
  albedo=lerp(albedo,float3(.81,.91,1.),.22*fresh);
  albedo*=(.91+.23*geo.province+.24*geo.chips+.39*geo.grain)*(1-.34*cracks);
+ if(lighting[2].z>0 && range<34){
+    if(i.recess>0){
+       n=normalize(i.unit);
+       albedo*=weatheredStone(i,n)*(.69+.23*(i.recess-1));
+    }else albedo*=stoneLight(p,n,false);
+ }
+ siteGrain(i,albedo,n,lerp(.46,.21,fresh)*(1-.65*cracks));
  float shadow=sun.y>0 && sun.w>=0?lerp(siteVisibility(p,i.height),1,smoothstep(1400,2000,range)):0;
  float3 halfDir=normalize(sun.xyz-normalize(i.pos));
  float spec=pow(saturate(dot(halfDir,n)),lerp(78.,28.,fresh))*lerp(.32,.075,fresh);
@@ -1610,6 +1787,13 @@ float3 ioGround(Vertex i){
  float basalt=1-smoothstep(.1,.49,stain+.13*geo.province);
  albedo*=.87+.26*geo.province+.30*geo.chips+.43*geo.grain+.10*bands;
  albedo*=lerp(float3(1.03,.96,.86),float3(.91,.84,.93),basalt);
+ if(lighting[2].z>0 && d<34){
+    if(i.recess>0){
+       n=normalize(i.unit);
+       albedo*=weatheredStone(i,n)*(.62+.36*(i.recess-1));
+    }else albedo*=stoneLight(p,n,false);
+ }
+ siteGrain(i,albedo,n,.56+.29*basalt);
  float direct=sun.w<0||sun.y<=0?0:saturate(dot(n,sun.xyz))*siteVisibility(p,i.height)*objectVisibility(i.pos+eyeOffset(),n);
  float3 fill=satelliteFill(i.pos+eyeOffset(),float3(0,1,0),n,.047);
  float3 color=albedo*(fill+1.57*direct);
@@ -1659,6 +1843,7 @@ float3 siteGround(Vertex i){
    Geology geo=geology(st,span);
    regolith=frostDeposit(bodyId,regolith,n,geo,st,span);
    if(i.recess==0)n=geoNormal(n,geo,.84);
+   siteGrain(i,regolith,n,.45);
    if(i.recess==0&&d<34){
       regolith*=stoneLight(p,n,false);
    }
@@ -1723,6 +1908,7 @@ float4 psTerrain(Vertex i):SV_Target{
    // Stable surface variation over the graded pads, filtered out with distance.
    float range=length(i.pos);
    [branch] if(range<4200)albedo*=1+.32*soilDetail(mul(float2x2(.8,-.6,.6,.8),i.local)*.07,range*.075)+.45*soilDetail(i.local,range);
+   albedo=geologicalGround(albedo,i.local,range,(uint)lighting[2].z);
    // Thin bedding exposed on steep Martian slopes. Filter in height space.
    float bedWidth=fwidth(i.height);
    float exposed=smoothstep(.012,.064,1-dot(n,surface));
@@ -1745,6 +1931,27 @@ float4 psTerrain(Vertex i):SV_Target{
    }
    // Resolve stony regolith only when the projected footprint supports it.
    float footprint=max(length(ddx(i.local)),length(ddy(i.local)));
+   [branch] if(influence>0 && range<35 && footprint<.08 && (lighting[2].z==1 || lighting[2].z==2) && hasGroundScans()){
+      float amount=(1-smoothstep(12.,35.,range))*(1-smoothstep(.016,.08,footprint))*influence;
+      scannedFloor(albedo,n,east,north,i.local/3.1,ddx(i.local)/3.1,ddy(i.local)/3.1,2,amount);
+   }
+   // Outside survey coverage the fixed tangent origin can be thousands of
+   // kilometres away. Use the split global chart for sub-metre precision.
+   [branch]if(range<36 && lighting[2].z>0){
+      float fill=lighting[2].z<=2?1-influence:.6;
+      float polar=smoothstep(60.,65.,abs(geo.y));
+      // Integer repeats per 64 cells, approximately 2.7 m per texture.
+      float2 period=patch.z==2?float2(1.5,44./24.):float2(3.,87./24.);
+      if(polar<1 && fill>0)
+         mineralGrain(albedo,n,floorCells(i.deltaLL)*period,range,fill*(1-polar),east,north);
+      if(polar>0 && fill>0){
+         float4 chart=bodies[4];
+         float2x2 axes=float2x2(chart.z,-chart.w*sign(geo.y),chart.w,chart.z*sign(geo.y));
+         float2 metres=(i.pos+eyeOffset()).xz*(radius/(radius+i.height));
+         mineralGrain(albedo,n,chart.xy+mul(axes,metres),range,fill*polar,
+                      east*axes[0].x+north*axes[0].y,east*axes[1].x+north*axes[1].y);
+      }
+   }
    [branch] if(range<65 && footprint<.14){
      float2 uv=mul(float2x2(.8,-.6,.6,.8),i.local);
      float3 variation=0;
@@ -1856,14 +2063,92 @@ float4 psTerrain(Vertex i):SV_Target{
  c=earthTileColor(c,ll,high,airportFeather);
 #endif
  n=earthNormal(ll,uv,l,i.unit,page);
- if(i.recess<.04){
+ // Forest litter is below paving and street decals. Use the same wet
+ // surface, airport and latitude exclusions as close vegetation.
+ [branch]if(lighting[2].z>=2 && i.recess<.04 && i.water.x<.01 &&
+            length(i.pos)<44 && !airportSite(ll))
+ {
+    float range=length(i.pos);
+    // Filter the vegetation classification too. Tiny changes in the aerial
+    // colour must not switch the entire ground scan and its normal per pixel.
+    float green=c.g-max(c.r*1.18,c.b*1.35);
+    float band=max(.002,c.g*.09);
+    float leafy=smoothstep(-band,band,green)*smoothstep(.004,.008,c.g)*
+                (1-smoothstep(.33,.39,c.g))*(1-smoothstep(3050,3150,i.height))*
+                (1-smoothstep(59.5,60.5,abs(ll.y)));
+    // Unknown land keeps its local colour. Reduce relief on bright snow/ice.
+    float strength=lerp(.84,.4,smoothstep(.38,.76,min(c.r,min(c.g,c.b))));
+    strength=lerp(strength,1.,smoothstep(.015,.17,(c.r-c.b)/max(.015,c.g)));
+    float polar=smoothstep(60.,65.,abs(geo.y));
+    float amount=(1-smoothstep(13.,44.,range))*(1-smoothstep(.02,.13,footprint*111320.));
+    if(hasGroundScans()){
+        bool tropical=abs(ll.y)<24 && i.height<1200;
+        [branch]if(amount>0 && polar<1){
+            float3 litter=c,leafNormal=n;
+            float2 scale=float2(3.75,5.);
+            [branch]if(leafy<1)scannedFloor(c,n,float3(1,0,0),float3(0,0,1),floorCells(i.deltaLL)*scale,
+                     groundDx*16384.*scale,groundDy*16384.*scale,2,amount*strength*(1-polar));
+            [branch]if(leafy>0){
+                scale=tropical?float2(2.,2.25):float2(2.75,3.5);
+                scannedFloor(litter,leafNormal,float3(1,0,0),float3(0,0,1),floorCells(i.deltaLL)*scale,
+                     groundDx*16384.*scale,groundDy*16384.*scale,tropical?1:0,amount*(1-polar));
+                c=lerp(c,litter,leafy);
+                n=normalize(lerp(n,leafNormal,leafy));
+            }
+        }
+        [branch]if(polar>0 && amount>0){
+           float4 chart=bodies[4];
+           float2x2 axes=float2x2(chart.z,-chart.w*sign(geo.y),chart.w,chart.z*sign(geo.y));
+           float2 metres=(i.pos+eyeOffset()).xz*(radius/(radius+i.height));
+           float2 p=(chart.xy+mul(axes,metres))*.375;
+           scannedFloor(c,n,float3(axes[0].x,0,axes[0].y),float3(axes[1].x,0,axes[1].y),
+                        p,mul(axes,groundDx*111320.)*.375,mul(axes,groundDy*111320.)*.375,2,amount*strength*polar);
+        }
+    }else{
+        float3 soil=c,litter=c;
+        [branch]if(leafy<1)soil*=1+amount*soilDetail(floorCells(i.deltaLL)*6.8,range);
+        [branch]if(leafy>0)litter=floraFloor(c,i.deltaLL,range,footprint*111320.);
+        c=lerp(soil,litter,leafy);
+    }
+ }
+ // Survey imagery can contain the old waterline under trees. Transition
+ // through a vegetated upper bank into gravel at the actual water level.
+ float4 river=riverSample(geo.xy,i.deltaLL);
+ float channel=channelWeight(i.deltaLL,river);
+ float riverWeight=river.w*(1-smoothstep(12000.,18000.,length(i.pos)));
+ [branch]if(riverWeight>0 && river.y>-18.){
+    float2 anchor=floorCells(i.deltaLL);
+    precise float2 bankOffset=(geo.xy-riverGrid.xy)+i.deltaLL;
+    bankOffset.x-=360*round(bankOffset.x/360);
+    float grain=soilDetail(bankOffset*riverGrid.zw*2.,length(i.pos));
+    float rise=i.height-river.x;
+    float upper=smoothstep(.5,3.8,rise+grain*1.45);
+    float3 gravel=lerp(float3(.225,.196,.157),float3(.102,.119,.054),upper);
+    gravel*=(.61+.39*smoothstep(.02,.85,rise))*(1+grain);
+    float bank=riverWeight*smoothstep(-18.,-5.,river.y);
+    float3 rockNormal=n;
+    [branch]if(hasGroundScans() && length(i.pos)<190 && lighting[2].z>=1){
+        float2 scale=float2(.75,1.);
+        scannedFloor(gravel,rockNormal,float3(1,0,0),float3(0,0,1),anchor*scale,
+                     groundDx*16384.*scale,groundDy*16384.*scale,2,1-smoothstep(55.,190.,length(i.pos)));
+    }
+    c=lerp(c,gravel,bank);
+    n=normalize(lerp(n,rockNormal,bank));
+ }
+ // Snow below the separate pavement finishes. Water is composited above
+ // lit ground using the resolved shoreline coverage below.
+ float2 groundConditions=0;
+ [branch]if(lighting[seasonBase+2].y>0 && i.recess<.04)
+   groundConditions=seasonGround(ll,i.height,surface,n,footprint*111320.,c);
+ float4 pavementWet=0;
+ if(i.recess<.04 && !(channel>.5 && river.y>0)){
    float streetDistance=length(i.pos);
    if(day>.01 && i.water.x<.99 && streetDistance<12500)
-     visualStreet(i.deltaLL,groundDx,groundDy,streetDistance,day,c);
-   roadMaterial(i.deltaLL,groundDx,groundDy,streetDistance,0,c,n);
+     visualStreet(i.deltaLL,groundDx,groundDy,streetDistance,day,c,groundConditions,pavementWet);
+   roadMaterial(i.deltaLL,groundDx,groundDy,streetDistance,0,c,n,groundConditions,pavementWet);
  }
  else c=lerp(c,float3(.124,.108,.082),smoothstep(.04,1,i.recess));
- float pavementSpec=runwayMaterial(i.deltaLL,groundDx,groundDy,length(i.pos),-ray,c,n);
+ float pavementSpec=runwayMaterial(i.deltaLL,groundDx,groundDy,length(i.pos),-ray,c,n,groundConditions,pavementWet);
  float diffuse=saturate(dot(n,sun.xyz));
  // Anchor the fine texture to the same split coordinates as the aerial imagery.
  if(lighting[2].z>0 && weight(l)>.99 && length(i.pos)<400 &&
@@ -1909,6 +2194,7 @@ float4 psTerrain(Vertex i):SV_Target{
      float h=baseDEM.SampleLevel(linearS,sampleUV,0)*32767;
      h=lerp(h,detail.SampleLevel(linearS,sd,0)*32767,weight(sd));
      h=lerp(h,saltDEM.SampleLevel(linearS,sl,0)*4095.875,weight(sl));
+     h=regionalHeight(sampleLL,h);
      uint sampleId;
      resolvedLake+=weights.x*weights.y*waterColumn(sampleLL,sampleUV,sd,h,sampleId).z;
      if(sampleId && sampleId!=67)otherLake=true;
@@ -1921,10 +2207,26 @@ float4 psTerrain(Vertex i):SV_Target{
      i.water.z=state*i.water.x;
    }
  }
- float2 clouds=cloudTransmission(receiver,i.water.x>0,dot(reflect(ray,surface),sun.xyz));
+ [branch]if(riverWeight>0){
+   float width=clamp(footprint*65000.,.18,4.);
+   float coverage=smoothstep(-width,width,river.y);
+   float state=i.water.z/max(.001,i.water.x);
+   i.water.xy=lerp(i.water.xy,coverage.xx,riverWeight);
+   // Fully cover the bed with lake water before the overlay fades out.
+   // Fading both layers together would reveal a band of gravel offshore.
+   i.water.xy*=1-channel*(1-smoothstep(26.,48.,river.y));
+   i.water.z=state*i.water.x;
+ }
+ // Share one cloud column. Wet films need the same direct beam as water,
+ // including low sun where the diffuse terrain shadow fades out.
+ bool wetFilmVisible=pavementWet.x>0;
+ float3 filmNormal=wetFilmVisible?wetPavementNormal(n,pavementWet):surface;
+ float2 clouds=cloudTransmission(receiver,i.water.x>0||wetFilmVisible,dot(reflect(ray,filmNormal),sun.xyz));
  float ridge=ridgeVisibility(receiver);
- float3 directSun=solarBeam(solarAngle,i.height)*(objectVisibility(receiver,n)*clouds.x*ridge);
+ float3 groundBeam=solarBeam(solarAngle,i.height)*(objectVisibility(receiver,n)*ridge);
+ float3 directSun=groundBeam*clouds.x;
  c=c*(indirect+artificial(receiver,n)+directSun*diffuse)+directSun*pavementSpec;
+ c+=wetPavementLight(receiver,filmNormal,-ray,pavementWet,groundBeam*clouds.y,day,clouds.y);
  [branch]if(i.water.x>0){
    float2 location=(i.pos+eyeOffset()).xz;
    float range=length(i.pos);
@@ -1972,6 +2274,21 @@ float4 psTerrain(Vertex i):SV_Target{
    }
    wind*=lerp(1.,.76,lake)*(.053+.26*state);
    slope+=wind;
+   // Advect small ripples along mapped channels. Crossfade two staggered
+   // phases so varying directions never stretch the texture indefinitely.
+   [branch]if(riverWeight>0 && riverMotion.x>0 && range<800){
+      float2 drift=riverDrift(i.deltaLL);
+      float strength=saturate(length(drift)*1.5)*riverWeight*
+                     smoothstep(0.,.7,river.y)*(1-smoothstep(180.,800.,range));
+      [branch]if(strength>0){
+         float2 phase=frac(riverMotion.y+float2(0,.5));
+         float4 ripple=lighting[206];
+         float2 advection=drift*metric*6.;
+         float2 a=waveField(ripple,metres-advection*phase.x,dxM,dyM,windBend);
+         float2 b=waveField(ripple,metres-advection*phase.y,dxM,dyM,windBend);
+         slope+=lerp(a,b,abs(2*phase.x-1))*.12*strength;
+      }
+   }
    float3 waterN=normalize(surface-float3(slope.x,0,slope.y));
    float3 reflected=reflect(ray,waterN);
    float cosine=saturate(dot(waterN,-ray));
@@ -1996,6 +2313,10 @@ float4 psTerrain(Vertex i):SV_Target{
      skyLight+=solarDisc(skyRay,exp(-max(geo.z,0)/10500.))*beam*smoothstep(-.005,.005,solarAngle);
    }
    float3 deep=lerp(float3(.003,.034,.063),float3(.012,.066,.068),lake);
+   [branch]if(riverWeight>0){
+     float3 shallows=lerp(float3(.145,.164,.122),float3(.024,.155,.146),smoothstep(0.,1.4,river.z));
+     deep=lerp(deep,shallows,riverWeight*(1-smoothstep(1.4,6.,river.z)));
+   }
    if(lake>0 && weight(l)>.99){
      // Fade the regional depth tint before its rectangular DEM boundary is visible.
      float shore=(1-saturate(i.water.w))*(1-lakeBlend);
@@ -2537,6 +2858,14 @@ float4 psPart(PartV i):SV_Target{
     float range=length(i.pos);
     c*=1+.56*soilDetail(plane*4,range*2)+.32*soilDetail(plane*29,range*6);
     c*=.76+.24*saturate(local.y/max(.01,length(bodies[3].xyz)));
+    // Colour the original collidable survey boulders with the same material
+    // as the adjacent fragments. Leave the collision silhouette unchanged.
+    uint material=(uint)lighting[2].z;
+    if(material!=0){
+       float seed=frac(length(bodies[1].xyz)*17+length(bodies[3].xyz)*13);
+       float2 bed=float2(local.x+.54*local.z,local.y+.12*local.z);
+       c=lerp(c,geologyColor(seed,material,bed,n,range),.42);
+    }
  }
  if(bodies[4].a==1)clip(tex.a-.25);
  if(bodies[0].w<0 && bodies[3].w!=0)n=bumpNormal(i.pos,n,dot(tex.rgb,float3(.2126,.7152,.0722))*bodies[3].w);
@@ -3332,6 +3661,7 @@ float4 psMesh(MeshV i):SV_Target{
 }
 
 #include "terrain/clutter.hlsli"
+#include "water/river.hlsli"
 
 #include "terrain/airfield_lights.hlsli"
 

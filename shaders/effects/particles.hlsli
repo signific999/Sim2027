@@ -38,7 +38,7 @@ ParticleV vsParticle(uint id:SV_VertexID,uint instance:SV_InstanceID){
  if(axis.w==6)tint.a*=lerp(1.,.055,day);
  if(axis.w==8)tint.a*=lerp(1.,.48,day);
  if(axis.w==9)tint.a*=lerp(1.,.065,day);
- if(axis.w==0||axis.w==1){
+ if(axis.w==0||axis.w==1||axis.w==4||axis.w==10){
    float3 ambient=diffuseEnvironment(float3(0,1,0),day,.05+.24*day);
    float direct=day*(.28+.28*pow(saturate(dot(sun.xyz,ray/d)),3))*nearbyVisibility(p,float3(0,1,0));
    float3 local=artificial(p,-ray/d);
@@ -96,6 +96,11 @@ float4 psParticle(ParticleV i):SV_Target{
    float depth=sceneDepth.Load(int3(src/bodies[0].xy,0));
    a*=saturate(1-r2)*step(depth,i.clip.z);
    return float4(heatScene.SampleLevel(linearS,src,0).rgb*a,a);
+ }
+ if(kind==4 || kind==10){ // fine road mist and heavier droplets
+   float grain=kind==4 ? .32+.66*fxNoise(q*1.7)+.48*fxNoise(q*8) : 1;
+   a*=grain*(1-r2)*(1-r2);
+   return float4(i.color.rgb*a,a);
  }
  if(kind==1){ // fragments
    a*=1-smoothstep(.55,.93,abs(uv.x)+.71*abs(uv.y));

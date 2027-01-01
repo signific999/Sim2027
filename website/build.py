@@ -4,7 +4,7 @@ from html import escape
 from worlds import systems, giants
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
-release=repo+'-Content/releases/tag/scout-001'
+release=repo+'-Content/releases/tag/rc8-001'
 # Slug, category, title, type, description, second paragraph, field exercise, screenshots
 fleet=[
 ('f14b','Air','F-14B Tomcat','Variable-sweep fighter',
@@ -93,6 +93,11 @@ fleet=[
 'Start Run-Cargo-Exchange.cmd. Open CARGO with Ctrl+Shift+9, release the freight pod and confirm within five seconds. Wait for POD RELEASED before lifting clear. Target the Scout pod for pickup.',
 'raceta:Hover departure|raceta-seat:Flight deck|raceta-ground:Aft view|scout-freight:Freight exchange|scout-parked:Scout and freight pods')]
 gallery=[
+('ch-aletsch','Switzerland','Aletsch Glacier','Follow the dark bands of debris down the ice between the peaks of the Bernese Alps. Start at aletsch.'),
+('ch-kloten','Switzerland','Crossing runways at Kloten','Look northwest across the terminals and taxiways of Z\u00fcrich Airport. Start at zurichfield.'),
+('ch-eiger','Switzerland','North face of the Eiger','The last patches of snow trace ledges above the green slopes of the valley. Start at eiger.'),
+('tomcat-range','Flight','Tomcat on the range','A brief flash below the cockpit marks a cannon burst over Great Salt Lake in F14BRange.'),
+('lightning-range','Flight','Between the propellers','The P-38 fires from the nose during LightningRange. The machine guns and cannon have separate ammunition counters.'),
 ('scout-solo-titan','Space','Six wheels on Titan','Kestrel Scout on the equatorial dunes. The solo start puts you in the rover at ground level.'),
 ('scout-rollout','Space','Scout rolls out','The lift lowers Scout beneath Raceta. The six-wheel rover rolls down the ramp to port.'),
 ('lightning','Flight','Silver over Salt Lake','Sunlight runs along the polished wing and engine nacelles as the P-38 Lightning banks over the valley.'),
@@ -152,7 +157,7 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/scout-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
+<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/rc8-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
 <main>{content}</main>
 <footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose vehicles, scenery and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>
@@ -160,9 +165,14 @@ def page(file,title,content,active):
 </body></html>"""
     (root/file).write_text(html,encoding='utf8')
 cards=''
+ranges={'f14b':'F14BRange','f15d':'F15DRange','f16':'F16Range','p51':'MustangRange','p38':'LightningRange'}
 for i,(slug,group,name,kind,lead,detail,exercise,views) in enumerate(fleet):
     shots=[pair.split(':') for pair in views.split('|')]
     cards+=f'<a class="card" data-group="{group}" href="{slug}.html">{image(shots[0][0],name)}<div><small>{kind}</small><h3>{name} ↗</h3></div></a>\n'
+    if slug in ranges:
+        exercise+=f' RC8 includes a practice range with this aircraft. Choose {ranges[slug]} in the launcher or run <code>Run-Sim2027.cmd --scenario {ranges[slug]}.xml</code>.'
+    if slug in ('f14b','p38'):
+        shots.append(('tomcat-range' if slug=='f14b' else 'lightning-range','Practice over Great Salt Lake'))
     photos=''.join(picture(key,label,name) for key,label in shots)
     after=fleet[(i+1)%len(fleet)]
     page(slug+'.html',name,f"""
@@ -175,7 +185,19 @@ page('index.html','Overview',f"""
 <p>Bank over Utah in the P-38 Lightning, take the helm off Oʻahu or land on the Moon. Explore Sim2027 from pavement level to orbit.</p>
 <div class="buttons"><a class="primary" href="tour.html">Start the tour →</a><a class="secondary" href="#fleet">Explore vehicles</a></div></div></div>
 <div class="wrap">
-<div class="overview-links"><a href="#technology">Technical overview</a><a href="#hardware">Hardware requirements</a><a href="#content">Installation</a></div>
+<div class="overview-links"><a href="#switzerland">New in RC8</a><a href="#technology">Technical overview</a><a href="#hardware">Hardware requirements</a><a href="#content">Installation</a></div>
+<section id="switzerland"><small>New in RC8 &middot; Optional scenery</small><h2>Z&uuml;rich and the Swiss Alps</h2>
+<div class="features">
+<article>{picture('ch-kloten','Zurich Airport','The crossing runways at Kloten.')}<h3>Depart from Kloten</h3><p>Start on runway 16 at <code>lszh</code> or fly the approach from <code>kloten</code>. Eight layers of aerial photography cover Switzerland, reaching about 80 cm per pixel at the airport.</p></article>
+<article>{picture('ch-eiger','North face of the Eiger','The valley below the north face.')}<h3>Follow the valleys</h3><p>Trace the river through Interlaken between Lake Thun and Lake Brienz. Turn toward the Eiger or switch to a car for the tight bends of the old Tremola road. Five local packs add roads and more than 94,000 buildings.</p></article>
+<article>{picture('ch-aletsch','Aletsch Glacier','Ice and cloud in the Bernese Alps.')}<h3>Climb above the ice</h3><p>Choose <code>aletsch</code> to look down the glacier, or <code>matterhorn</code> to see the summit above Zermatt. The simulator streams terrain and imagery from disk as you travel.</p></article>
+</div>
+<p>In Content Manager, select <strong>Zurich and the Swiss Alps</strong> (3.28 GiB download, 5.06 GiB installed). Restart Sim2027 and select the Shared Earth renderer. For a first look, run <code>Run-Sim2027.cmd --earth-renderer shared --entry zurichfield</code>.</p>
+<p>Imagery by swisstopo, with modified Copernicus Sentinel data (2023). Terrain from Copernicus WorldDEM-30. Map data &copy; OpenStreetMap contributors and HydroLAKES. <a class="textlink" href="{repo}/blob/main/manuals/user/Switzerland.md">Destinations and credits</a></p>
+<a class="textlink" href="gallery.html#switzerland">Open the Swiss gallery &rarr;</a>
+<h3>Five aircraft practice ranges</h3>
+<p>Install the <a href="p38.html">P-38</a>, <a href="p51.html">P-51</a>, <a href="f14b.html">F-14B</a>, <a href="f15d.html">F-15D</a> or <a href="f16.html">F-16</a> to add its range scenario. Try the fixed sight against practice panels, then follow the uncrewed aircraft to review hits. <a class="textlink" href="gallery.html#flight">See the range flights &rarr;</a></p>
+<h3>At ground level</h3><p>Look for broadleaf trees, ferns and new forest-floor textures. Hawaii also gains updated street lighting and revised roads on O&#699;ahu.</p></section>
 <section><small>Inside the simulator</small><h2>From runway to orbit</h2>
 <div class="features">
 <article>{image('oahu-sunbreak','Sunlight breaks through clouds above O\u02bbahu')}<h3>Weather and light</h3><p>Fly through low fog, watch haze soften the distant peaks and climb above a valley inversion. <a class="textlink" href="gallery.html#atmosphere">Compare four skies over Provo →</a></p></article>
@@ -200,7 +222,7 @@ page('index.html','Overview',f"""
 </div></section>
 <section id="hardware"><small>Before you install</small><h2>Hardware requirements</h2>
 <div class="hardware-grid">
-<div><h3>Desktop</h3><p>Use 64-bit Windows and a GPU with a Direct3D 12 driver supporting Shader Model 6.0. Allow <strong>36 GiB free</strong> for a full install, plus space for upgrade backups. Select fewer regions and vehicles to save space.</p>
+<div><h3>Desktop</h3><p>Use 64-bit Windows and a GPU with a Direct3D 12 driver supporting Shader Model 6.0. Allow <strong>42 GiB free</strong> for a full install, plus space for upgrade backups. Select fewer regions and vehicles to save space.</p>
 <h3>Optional VR</h3><p>Connect a compatible headset and activate its OpenXR runtime. Press <kbd>Ctrl+Tab</kbd> to switch between desktop and VR during a session. If the headset uses a different GPU, launch with <code>--vr</code>.</p>
 <h3>Tested PC</h3><p>Intel Core i9, 64 GB RAM and GeForce RTX 4090. Minimum CPU and memory requirements have yet to be benchmarked.</p></div>
 <div class="presets"><h3>Which preset will I get?</h3>
@@ -213,7 +235,7 @@ page('index.html','Overview',f"""
 <tr><th scope="row">Low</th><td colspan="3">Below Balanced</td></tr></tbody></table>
 <p>Satellite imagery depends on memory alone. For example, 8 CPU threads, 16 GiB RAM and 12 GiB VRAM start at High with Ultra imagery. Lower imagery resolution in the launcher to save VRAM.</p></div>
 </div><a class="textlink" href="#content">Choose what to install &darr;</a></section>
-<section id="content"><small>Content and tools</small><h2>What comes with RC7?</h2>
+<section id="content"><small>Content and tools</small><h2>What comes with RC8?</h2>
 <p><strong>Content Manager 2</strong> adds the standalone Scout option. If you have the original manager, open it and check for updates. For a first installation, download setup and choose an installation folder. Confirm your packs and select Install / verify. Open Sim2027-Content.exe to see new packs and manage updates. Run-Sim2027.cmd checks daily. Only the manager updates automatically.</p>
 <p>The installers use a self-signed certificate. Windows may show an untrusted publisher warning. <a class="textlink" href="{release}">Check the installer SHA-256 and release notes →</a></p>
 <p>Choose <a href="scout.html">Kestrel Scout 6×6</a> under Cars and Trucks to drive it independently. Add Surfaces for Titan. The <a href="scout-carrier.html">Raceta Scout Expedition</a> includes the rover automatically. For Mercury, choose Mercury surveys to add regional terrain and orbital imagery.</p>
@@ -225,13 +247,15 @@ page('index.html','Overview',f"""
 <p>Press <kbd>Ctrl+Tab</kbd> to switch between desktop and OpenXR during a session. RC4.2 also updates desktop mirroring in VR.</p>
 <p>Choose <a href="kestrel.html">Kestrel 6×6 Expedition Rover</a> under Cars and Trucks for a 362 KiB download. Drive it on Earth in Free exploration.</p>
 <p>RC4 adds Bavaria Sport, Armored Car with its electric variant, and Raceta. Choose Bavaria Sport, Hawaii and Truman together for the TrumanElevator scenario. Earth Starter pairs the Trainer with Utah scenery and global elevation data. Choose Marine / USS Harry S. Truman in setup and start TrumanPacific to command the carrier. Demo Vehicles groups Trainer and six optional samples. Choose F-14B, F-15D, F-16, P-38, P-51 or R44 individually. Select both F-14B and Truman for the TomcatPacific catapult start. Select Scenery / Hawaii together with Truman and the F-14B for four carrier scenarios off Oahu and Maui. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
-<p>Download the Windows installer and allow 36 GiB free for a full installation. Choose Install / verify, then open Run-Sim2027.cmd. Select the tools pack to run FlightLab experiments with these five aircraft.</p>
+<p>Download the Windows installer and allow 42 GiB free for a full installation. Choose Install / verify, then open Run-Sim2027.cmd. Select the tools pack to run FlightLab experiments with these five aircraft.</p>
 <a class="textlink" href="{release}">Read the release notes ↗</a></section></div>""",'Overview')
 page('gallery.html','Gallery',f"""
 <div class="wrap"><section><small>{len(gallery)} simulator captures</small><h1>Screenshot gallery</h1>
 <p>Visit <a class="textlink" href="worlds.html">Planets and moons</a> for paired views. Open a frame to see the full view. Use the arrow keys to move between images and Escape to return.</p>
 <div class="shortcuts"><a href="#roads">Explore the road network →</a><a href="#atmosphere">Compare visibility →</a></div>
-{filters(['Roads','Atmosphere','Flight','Water','Space'])}
+{filters(['Switzerland','Roads','Atmosphere','Flight','Water','Space'])}
+<div id="switzerland" class="road-guide" hidden><small>RC8 &middot; Swiss scenery</small><p>Source imagery by swisstopo. Contains modified Copernicus Sentinel data (2023). Map data &copy; OpenStreetMap contributors. <a class="textlink" href="index.html#switzerland">Install the region and find each view &rarr;</a></p></div>
+<div id="flight" class="road-guide" hidden><small>Aircraft practice</small><p>Choose F14BRange for the Tomcat or LightningRange for the P-38. Each scenario comes with its aircraft.</p></div>
 <div id="roads" class="road-guide" hidden>
 <small>Utah &amp; Hawaii</small><h2>From interchange to canyon</h2>
 <p>Trace the ramps from the air, then drop to the driver’s seat. On modeled two-level crossings, the tires follow the upper or lower road surface. In the canyons, watch the grade, centerline and guardrails change through each turn.</p>

@@ -1,6 +1,6 @@
 # Rendering objects
 
-Use Apron.xml as a working example. A scenario can include several areas. Each area is anchored to terrain at an east/north offset from the entry, or at lat/lon in degrees. Use small areas to approximate slopes and segment long roads. Place the centre of each box with offset in east, north, up metres from that anchor. Size is full width, depth and height. Heading rotates clockwise in degrees. Combine boxes for building shells, bridge decks, piers and road segments.
+Use [Apron.xml](../../scenarios/Apron.xml) as a working example. A scenario can include several areas. Each area is anchored to terrain at an east/north offset from the entry, or at lat/lon in degrees. Use small areas to approximate slopes and segment long roads. Place the centre of each box with offset in east, north, up metres from that anchor. Size is full width, depth and height. Heading rotates clockwise in degrees. Combine boxes for building shells, bridge decks, piers and road segments.
 
 The area range bounds its entire group. Items are active from near (inclusive) to far (exclusive), in metres from the area anchor. Near defaults to zero, far to the area range. Use adjacent bands to substitute simpler geometry. Optical magnification extends effective range on desktop. Geometry changes discretely. Area definitions stay in memory and textures load on first use.
 
@@ -52,15 +52,49 @@ Run `build/Release/Sim2027.exe --cloud-test --iris` for fixed Wasatch dawn and d
 
 Run `--scene-render` for a 720p SaltLake comparison of shared-only and dedicated vehicle shadows (32 measured frames per path after warmup), daytime and night apron images and multi-vehicle checks. Run `--vehicle-test` for open and closed aircraft views and simulated headset poses. Dumps under build are 1280 by 720 RGBA8. GPU timestamps cover individual draws of the scene and exclude presentation and headset runtime costs.
 
-## Procedural Earth scenery
+## Planetary surface detail
 
-The launcher saves independent levels for trees, city buildings, and brush and rocks. This does not change authored scenario objects. For a single desktop session use `build\Release\Sim2027.exe --entry wasatch --density 3`. Use `--entry downtown` for buildings or `--entry desert` for sagebrush.
+The launcher saves Surface detail independently of density as `SURFACE1` after imagery settings. Older settings start at Standard. World Editor reads this setting at startup. Use `--surface-detail 0` for legacy detail, 1 for Light, 2 for Standard and 3 for High. Use Trees and forests for tree density, Brush and rocks for ground scatter and City buildings for urban scenery. Physical boulders and authored objects remain at every level.
 
-Placement uses a repeatable geographic grid. Color and elevation from the loaded imagery and terrain guide the selection. Utah uses the local satellite mosaic where available. Elsewhere the global color map is a coarse approximation. The system runs on Earth below 65 degrees absolute latitude. It excludes the Salt Lake airport rectangle. The Utah valley city mask approximates built areas, with taller towers concentrated near downtown. Buildings, trees and rocks are visual only. Their locations are estimates and may overlap mapped streets or other content. Future road and runway data can supply additional exclusion masks in csPopulate.
+Try these commands with the appropriate terrain packs installed.
 
-The GPU filters candidates, writes bounded instance lists and records indirect draw counts. The grid stays fixed as the camera moves. Trees use one upright, camera-facing textured billboard at every distance, with a sparser outer band extending to roughly 2.3 km. Shrubs are 0.16 to 0.56 m tall before understory scaling. Brush and rocks fade over 34 to 95 m of viewing distance and 10 to 50 m of camera height above ground. Buildings thin with distance up to about 8 km. Some transitions can be visible, especially from above. Close scenery casts into the shared sun cascades and both eyes share placement and shadow work.
+```powershell
+.\build\Release\Sim2027.exe --entry wasatch --density 2 --surface-detail 2
+.\build\Release\Sim2027.exe --entry coprim --density 2 --surface-detail 2
+.\build\Release\Sim2027.exe --entry jezbed --density 2 --surface-detail 2
+.\build\Release\Sim2027.exe --entry jezbed --density 2 --surface-detail 2 --surface-profile scenarios/CrystalGrove.txt
+.\build\Release\Sim2027.exe --entry jezbed --density 2 --surface-detail 2 --surface-profile scenarios/SaltFlats.txt
+```
 
-The instance buffer is capped at nine lists of 320 x 320 entries of 24 bytes each, about 21.1 MiB total. The two foliage atlases add about 5.3 MiB. Normal rendering avoids CPU per-instance traversal and readback. Disabling all three layers at launch skips allocating these resources.
+The last two examples are fictional treatments of Martian terrain. The Moon and Mars are barren by default. These examples leave gravity, atmosphere, geography, contact, saves and survey data unchanged.
+
+### Population definitions
+
+The renderer reads optional `scenarios/surface-populations.txt` during initialization. An explicit `--surface-profile FILE` selects a different file for one run. Restart to reload. The loader ignores blank lines and comments after `#`. Each remaining line has seven whitespace-separated numbers. Duplicate IDs, extra tokens, malformed values and unsupported combinations raise a line-numbered error. An absent default file and omitted bodies use built-in settings.
+
+| Field in order | Meaning |
+| --- | --- |
+| Body | Stable numeric ID from `src/world/session.h`. Only existing solid bodies are supported. |
+| Material | 0 unchanged, 1 regolith, 2 dusty rock, 3 basalt, 4 ice, 5 crystal, 6 sediment, 7 wood, 8 sulfur, 9 salt, 10 obsidian. Use 0 on Earth. |
+| Flora | 0 none, 1 Earth imagery and climate rule, 2 tropical, 3 alien fan. Only Earth accepts 1. Only Earth, Moon and Mars accept 2 or 3. |
+| Abundance | Candidate probability multiplier from 0 to 2, default 1. |
+| Size | Height multiplier from 0.25 to 2, default 1. |
+| East wind | Signed m/s from -100 to 100, default 0. |
+| North wind | Signed m/s from -100 to 100, default 0. |
+
+The last four values describe new scatter populations. Earth uses live weather for wind and retains dry scrub, street, water and paving filters. Outer sites use their native scree lattice and the material selector only. Titan liquid sites retain previous exclusions. These definitions cannot add astronomical bodies.
+
+### Placement and interaction
+
+Earth vegetation follows imagery and elevation. Global imagery only approximates cover. Existing latitude limits remain in effect. See [Close vegetation](CloseVegetation.md) for tree and understory distances, lighting and motion. Buildings retain their previous distribution and about 8 km of reach.
+
+Moon and Mars share three visual size bands and up to two optional plant layers. Each uses an 80 x 80 candidate grid. Coordinates are east longitude and north latitude in sixteenths of a 1/16384 degree cell. Longitude stride increases by powers of two at high latitudes. Keys wrap while offsets stay local. A stride cap limits coverage very close to the poles. Elevation is in metres relative to the body sphere. Anchors follow the regional DEM, local survey, additive relief and blended delta where available. Missing optional layers fall back to underlying surveys or the global DEM. The objects are illustrative. The station exclusion extends 350 m east and west and 290 m north and south. [Boulder fields](Boulder-Fields.md) covers the separate physical distribution.
+
+The existing lunar and Martian 5 cm wheel tread page also records alternating 64 cm walking strides and radial scouring from powered landing wash. Marks affect shading only. They share the bounded 16,384-mark session history and reset on a chart change. Particle detail must be enabled. There is no disk persistence or terrain deformation.
+
+### GPU resources
+
+The GPU has 15 lists of 320 x 320 entries at 24 bytes each, about 35.2 MiB total, up from 25.8 MiB. The existing atlases add about 5.3 MiB. All three density controls off at startup skip allocation. Eyes share placement and shadow work. Normal frames avoid CPU instance readback. The controller uses smoothed GPU load once per stereo pair or desktop frame. Above 83% it contracts near range by 32 percentage points per second to a minimum 58%. Below 65% it restores 10 points per second. In between it holds the current range. See [GPU budget measurements](Surface-GPU-Budget.md) for paired tests. After `--surface-budget --supersample`, run `python tools/diagnostics/surface_report.py` with Pillow installed to write an offline comparison slider to `build/surface-report.html`.
 
 Run `--clutter-test` for offscreen comparisons with fixed cameras. The diagnostic cycles through Off, Light, Standard and Dense for 32 warmup frames and 64 measured frames per view. It reports median GPU milliseconds and CPU command recording microseconds by level. Counts exclude shadow copies and are taken before depth rejection. The last view includes the F-15D when its local assets are available. Timing excludes simulation, presentation and headset runtime costs. Dense images in build are 2560 x 1440 RGBA8.
 
@@ -102,7 +136,7 @@ The lighting is a visual estimate, including the spacing, intensity and color of
 
 ## Stars
 
-The simulator loads catalog/hyg.bin once. It contains 119,625 magnitude-sorted records derived from [David Nash's HYG v4.1](https://github.com/astronexus/HYG-Database/tree/main/hyg/CURRENT). The transformed catalog is [CC BY-SA 4.0](../../licenses/catalog-NOTICE.md). Rebuild with `python tools/scenery/stars.py` using the Python standard library. The script checks the source checksum and writes two float4 values per star. The Sun is rendered separately.
+The simulator loads catalog/hyg.bin once. It contains 119,625 magnitude-sorted records derived from [David Nash's HYG v4.1](https://github.com/astronexus/HYG-Database/tree/main/hyg/CURRENT). The transformed catalog is [CC BY-SA 4.0](../../catalog/NOTICE.md). Rebuild with `python tools/scenery/stars.py` using the Python standard library. The script checks the source checksum and writes two float4 values per star. The Sun is rendered separately.
 
 Stars use J2000 positions with linear proper motion and the same rotating observer frame as the planets. Color is an approximate display mapping of B-V. For the 1,891 entries without that measurement, the converter estimates color from spectral class when available and otherwise uses a neutral fallback. Brightness compresses the magnitude scale for SDR. The shader models twilight dimming, extra extinction toward the horizon and occultation by the Sun and textured worlds. It omits stellar variability, atmospheric refraction and parallax.
 

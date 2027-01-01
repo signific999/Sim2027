@@ -38,6 +38,7 @@ inline V position(const E &e)
 {
     return V{num(e, "Z"), -num(e, "X"), num(e, "Y")} * .3048;
 }
+#include "fixed_guns.inl"
 #include "prop_loader.inl"
 #include "panel_loader.inl"
 inline map<string,double*> flightParameters(Aero &a){
@@ -576,6 +577,7 @@ inline Model assembleResolved(const fs::path &file,const E &root,const string &l
     model.pcfs = true;
     model.native = make_shared<Rig>();
     auto &r = *model.native;
+    loadFixedGuns(root.child("Weapons"),r);
     if(root.attr("FlyByWire")=="F16"){
         auto &c=r.flcs;
         c.installed=c.active=true;
@@ -653,6 +655,9 @@ inline Model assembleResolved(const fs::path &file,const E &root,const string &l
     if(!drag.child("FrontalAreaM2").text.empty())s.area=num(drag,"FrontalAreaM2");
     if(!drag.child("DragCoefficient").text.empty())s.aero.drag=num(drag,"DragCoefficient");
     s.dry = attr(props, "Mass_Empty") * .45359237;
+    double beltMass=0;
+    for(auto &gun:r.guns)beltMass+=gun.mass*gun.rounds;
+    if(beltMass>=s.dry)throw runtime_error("FixedGuns exceed operating mass");
     s.inertia = V{num(inertia, "Z"), num(inertia, "X"), num(inertia, "Y")} * 1.35581795;
     if(s.hull.gm>0){
         double radius=s.hull.beam*s.hull.rollRadius;

@@ -58,7 +58,7 @@ if(mode=="--journey-test"){
         do{
             draw("settle",count++,0);
             if(ms(settle)>60000)throw runtime_error("Journey surface timeout");
-        }while(world.job.valid()||world.tileWork.valid()||world.patchWork.valid()||world.detailWork.valid()||
+        }while(world.roadWork.valid()||world.pavementWork.valid()||world.job.valid()||world.tileWork.valid()||world.patchWork.valid()||world.detailWork.valid()||
                (world.native&&world.native->pending.valid()&&count<30));
         for(int i=0;i<12;i++)draw("surface",i,0);
         if(world.body==Body::Earth){

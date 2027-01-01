@@ -13,6 +13,7 @@ oahu='--oahu' in sys.argv
 island=pair or kauai or big or oahu or '--maui' in sys.argv
 root=Path('data/hawaii/molokai-lanai' if pair else 'data/hawaii/kauai' if kauai else 'data/hawaii/big' if big else 'data/hawaii/oahu' if oahu else 'data/hawaii' if island else 'data')
 if '--stage-utah' in sys.argv and not island:root=Path('build/utah-stage')
+if '--stage-oahu' in sys.argv and oahu:root=Path('build/oahu-stage')
 root.mkdir(exist_ok=True)
 region='hawaii' if island else 'utah'
 size=2560 if pair or kauai else 4608 if big else 3328 if island else 2816
@@ -22,7 +23,7 @@ def inside(x,y):
     if pair:return -157.34<x< -156.723 and 20.69<y<21.24
     if kauai:return -159.84<x< -159.28 and 21.84<y<22.25
     if big:return -156.055<x< -154.96 and 19.53<y<20.04
-    if oahu:return -157.974<x< -157.71 and 21.246<y<21.45
+    if oahu:return origin[0]<=x<origin[0]+size/4096 and origin[1]<=y<origin[1]+size/4096
     return (-156.72<x< -155.95 and 20.55<y<21.06) if island else (-112.02<x< -111.39 and 40.19<y<40.867)
 # Split shared freeway prefixes once. Keep curvature and sign placement
 # local to each branch rather than differentiating through a geographic jump.
@@ -50,7 +51,7 @@ if not island:
     mountain[starts[4]:]=False
     mountain[starts[-2]:]=track[starts[-2]:,0]>(-111.747-origin[0])*scale[0]
 for k in starts:mountain[max(0,k-70):k+70]=False
-cache=Path('build/'+('molokai-lanai' if pair else 'kauai' if kauai else 'big' if big else 'oahu' if oahu else region)+'-roadside.json')
+cache=Path('build/'+('molokai-lanai' if pair else 'kauai' if kauai else 'big' if big else 'oahu-full' if oahu else region)+'-roadside.json')
 features=[]
 class Detail(osmium.SimpleHandler):
     def node(self,n):
@@ -162,9 +163,25 @@ if not island:
 raised=cKDTree(np.vstack([f[0] for f in flyovers])) if flyovers else None
 speeds=[]
 rails=[]
+localSpeeds=[]
 for tags,pts in features:
     p=(np.array(pts)-origin)*scale
     distance,station=tree.query(p)
+    if oahu and distance.min()>40:
+        # The island network has no through-route stations outside Honolulu.
+        # Use mapped surface features only and leave stacked ways alone.
+        if (len(p)<2 or tags.get('layer','0')!='0' or 'bridge' in tags or 'tunnel' in tags
+                or np.any(p<20) or np.any(p>(size/4096)*scale-20)):continue
+        p=p[np.r_[True,np.linalg.norm(np.diff(p,axis=0),axis=1)>.1]]
+        if len(p)<2:continue
+        if tags.get('barrier')=='guard_rail':
+            rails.append(p)
+        speed=tags.get('maxspeed','').split()
+        if (tags.get('highway') in ('motorway','trunk','primary','secondary','tertiary')
+                and len(speed)==2 and speed[1]=='mph' and speed[0].isdigit()
+                and 5<=int(speed[0])<=75):
+            localSpeeds.append((p[::-1] if tags.get('oneway')=='-1' else p,int(speed[0])))
+        continue
     if not island and tags.get('highway')=='motorway' and tags.get('bridge')=='yes' and tags.get('ref','').split(';')[0] in ('I 15','I 215'):
         # Match the two directions before applying length and proximity limits.
         if distance.max()<145 and 12<np.linalg.norm(p[-1]-p[0])<260 and raised.query(p)[0].min()>15:
@@ -374,20 +391,23 @@ for line,width,flat in flyovers:
                 post(q,1.15,-.8,9,24)
     for group in tree.query_ball_point(line[::4],25):blocked[group]=True
 # Use actual rail alignments outside the pavement, augment tight highway bends.
-def clear(p):
+def clearance(p):
     x,y=(p/cell/4).astype(int)
     j=4*int(pages[y,x])
-    if not j:return False
+    if not j:return -np.inf
     s=data[j+20:j+20+8*int(data[j])].reshape(-1,8)
     d=p-s[:,:2];v=s[:,2:4]
     t=np.clip((v*d).sum(1)/(v*v).sum(1),0,1)
-    return np.all(np.linalg.norm(d-v*t[:,None],axis=1)>s[:,4]+.3)
+    return np.min(np.linalg.norm(d-v*t[:,None],axis=1)-s[:,4],initial=np.inf)
+def clear(p):
+    return clearance(p)>.3
 railpoints=[]
 def addrail(line):
     z=height(line)
     good=[clear(q) and h>(0 if island else 1279) for q,h in zip(line,z)]
     for a,b,ok in zip(np.c_[line,z],np.c_[line,z][1:],np.logical_and(good[1:],good[:-1])):
-        if ok and abs(a[2]-b[2])<.8 and not blocked[tree.query(a[:2])[1]]:
+        distance,j=tree.query(a[:2])
+        if ok and abs(a[2]-b[2])<.8 and (not blocked[j] or (oahu and distance>40)):
             rail([a,b])
             railpoints.append(a[:2])
 for p in rails:addrail(samples(p))
@@ -422,6 +442,29 @@ for side in (-1,1):
         line=track[j]+right(tangent[j])*side*5.4
         if mapped is None or mapped.query(line)[0].min()>5:addrail(line)
 print('rail segments',len(railpoints),'signs',len(signs),'crosswalk pages',len(walks),'cuts',len(cuts))
+if localSpeeds:
+    # Estimate a speed sign just beyond the beginning of long mapped sections.
+    # Skip junctions, unsupported posts and roads omitted by the grade cook.
+    placed=[]
+    for p,speed in localSpeeds:
+        s=np.r_[0,np.cumsum(np.linalg.norm(np.diff(p,axis=0),axis=1))]
+        if s[-1]<100:continue
+        a,c,b=np.column_stack([np.interp([31,36,41],s,axis) for axis in p.T])
+        if np.linalg.norm(b-a)<9.8 or tree.query(c)[0]<40:continue
+        if placed and np.min(np.linalg.norm(np.asarray(placed)-c,axis=1))<240:continue
+        if not -16<clearance(c)<-1:continue
+        r=right(unit(b-a))
+        for offset in np.arange(5.,17):
+            q=c+r*offset
+            if not 1<clearance(q)<3:continue
+            h=height(q)
+            if h<1 or abs(h-height(c))>1.6:continue
+            if mapped is not None and mapped.query(q)[0]<1:continue
+            post(np.r_[q,h],.05,2.2,.6)
+            wall(25,np.r_[q-r*.61,h],np.r_[q+r*.61,h],3.22,-1.66,speed)
+            placed.append(q)
+            break
+    print('off-route speed signs',len(placed))
 with open(root/'roadside.bin','wb') as out:
     out.write(struct.pack('<4sIII',b'RDS1',len(cuts),len(walks),len(tiles)))
     for table in (cuts,walks):

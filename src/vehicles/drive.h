@@ -49,6 +49,10 @@ inline V delta(const Camera &a, const Camera &b)
 struct Session
 {
     shared_ptr<Rig> rig;
+    struct GunState {int fired=0; double cooldown=0,flash=0,spin=0,phase=0;};
+    array<GunState,16> guns{};
+    bool gunsArmed=false, safetyHeld=false;
+    int roundsFired=0,rangeHits=0;
     array<bool, input::Count> held{};
     double hangarOpening=0;
     string type;
@@ -159,13 +163,13 @@ struct Session
             rig->evaluate(u, vehicle, origin, environment(), 0);
         }
     }
-    Session(string id, const Camera &entry, World &w,string profile="",bool inFlight=false,const string &livery={})
+    Session(string id, const Camera &entry, World &w,string profile="",bool inFlight=false,const string &livery={},bool roadDeck=false)
         : type(id), model(load(fs::path("vehicles") / id,livery)), vehicle(model.spec), origin(entry)
     {
         auto &b = vehicle.body;
         heading = origin.yaw;
         b.attitude = Q::rotation(Z * (.5 * pi - heading));
-        double ground = w.ground(origin.lon, origin.lat);
+        double ground = w.startSurface(origin.lon,origin.lat,roadDeck);
         windSurface=ground;
         windTime=w.waterTime;
         if(model.raceta){
@@ -197,7 +201,7 @@ struct Session
             env=environment();
             const auto &hull=model.spec.hull;
             auto column=w.water(origin.lon,origin.lat);
-            if (column.wet() && hull.volume)
+            if (column.wet() && hull.volume && ground<=column.level)
                 origin.alt=ground-hull.bottom-hull.height*min(1.,b.mass/(densityOf(column)*hull.volume));
         }
         else if (kind == Kind::Wing && density>=.1)
@@ -280,13 +284,13 @@ struct Session
             rig->evaluate(u, vehicle, origin, env, 0);
         }
     }
-    Surface material(double lon, double lat) const
+    Surface material(double lon, double lat,double *inset=nullptr) const
     {
         if (origin.planet != Body::Earth)
             return vehicle.manualCar ? Surface::Regolith : Surface::Rock;
         if (airfield::catalog().paved(lon,lat)) return Surface::Pavement;
         if(roads::region(lon,lat)){
-            auto road=roads::atlas(lon,lat).material(lon,lat);
+            auto road=roads::atlas(lon,lat).material(lon,lat,false,inset);
             if(road==roads::Atlas::Material::Compacted)return Surface::Dirt;
             if(road==roads::Atlas::Material::Paved)return Surface::Pavement;
         }
@@ -399,6 +403,13 @@ struct Session
             return;
         }
         vehicle.impactSpeed=0;
+        const auto &weather=w.roadWeather;
+        const bool weatherTires=origin.planet==Body::Earth && (vehicle.manualCar || vehicle.spec.road.enabled)
+            && weather.mode && (weather.wet || weather.snow);
+        const double hour=origin.hour+w.waterTime/3600.;
+        const double line=weatherTires?weather.lineAt(hour,hour-w.roadWeatherStart,w.roadWeatherSeed):0;
+        const double winter=weatherTires?weather.winter(hour):0;
+        const bool titanWheels=origin.planet==Body::Titan && vehicle.manualCar;
         elapsed += min(dt, .1);
         auto &b = vehicle.body;
         while (elapsed >= step)
@@ -446,14 +457,35 @@ struct Session
                 }
                 Camera at = origin;
                 at.translate(center.x, center.y);
+                auto roadContact=[&](double msl,V normal,double sand=0.,bool pavedSpan=false){
+                    double inset=.6;
+                    auto surface=pavedSpan && !weatherTires?Surface::Pavement:material(at.lon,at.lat,&inset);
+                    if(pavedSpan)surface=Surface::Pavement;
+                    Ground g{msl-origin.alt,normal,surface,{},sand};
+                    if(weatherTires && surface==Surface::Pavement){
+                        auto contact=weather.roadContact(at.lon,at.lat,msl,inset,line,winter);
+                        g.tireGrip=contact.grip();
+                        g.tireSurface={float(contact.wetness),float(contact.snowCover)};
+                    }
+                    return g;
+                };
                 auto column=w.water(at.lon,at.lat);
-                if (column.wet()) return Ground{column.bed-origin.alt,Z,Surface::Dirt};
-                auto hit = w.contact(at.lon, at.lat);
+                if (column.wet()){
+                    // Wheels approaching a mapped span from above meet its deck.
+                    // Water and the submerged bed remain intact below it.
+                    if(origin.planet==Body::Earth && roads::region(at.lon,at.lat)){
+                        auto deck=roads::atlas(at.lon,at.lat).flyover(at.lon,at.lat,origin.alt+center.z);
+                        if(deck.height>column.level)
+                            return roadContact(deck.height,V{-deck.east,-deck.north,1}.unit(),0,true);
+                    }
+                    return Ground{column.bed-origin.alt,Z,Surface::Dirt};
+                }
+                auto hit = w.contact(at.lon, at.lat,titanWheels);
                 if(origin.planet==Body::Earth && roads::region(at.lon,at.lat)){
                     auto &atlas=roads::atlas(at.lon,at.lat);
                     auto deck=atlas.flyover(at.lon,at.lat,1e6);
                     if(deck.height && origin.alt+center.z>=deck.height-1.1)
-                        return Ground{deck.height-origin.alt,V{-deck.east,-deck.north,1}.unit(),material(at.lon,at.lat)};
+                        return roadContact(deck.height,V{-deck.east,-deck.north,1}.unit());
                     if(deck.height &&
                        atlas.material(at.lon,at.lat,true)==roads::Atlas::Material::None)
                         return Ground{hit.height-origin.alt,{hit.normal.x,hit.normal.z,hit.normal.y},Surface::Dirt};
@@ -466,18 +498,12 @@ struct Session
                         return Ground{lower(x,y)-origin.alt,V{-sx,-sy,1}.unit(),Surface::Dirt};
                     }
                 }
-                return Ground{
-                    hit.height - origin.alt, {hit.normal.x, hit.normal.z, hit.normal.y}, material(at.lon, at.lat),{},w.looseSand(at.lon,at.lat)};
+                return roadContact(hit.height,{hit.normal.x,hit.normal.z,hit.normal.y},w.looseSand(at.lon,at.lat));
             });
             if (rig)
                 rig->gLoad = ((b.velocity - before) * (1 / step) + Z * env.gravity).dot(b.attitude.rotate(Z)) / (rig->flcs.active ? env.gravity : 9.80665);
             // Recenter the tangent frame. Transport heading, velocity and angular momentum together.
             double old = origin.yaw;
-            if(w.native&&vehicle.manualCar&&origin.planet==Body::Titan&&w.native->site==2){
-                Camera at=origin;
-                at.translate(b.position.x,b.position.y);
-                if(!w.traversable(at.lon,at.lat))b.position.x=b.position.y=b.velocity.x=b.velocity.y=0;
-            }
             origin.translate(b.position.x, b.position.y);
             // Rotate the local vertical as well as the compass axes. The radial
             // displacement includes the curvature of a straight inertial trajectory.
@@ -497,12 +523,18 @@ struct Session
             bool overWater=column.wet();
             if(origin.planet==Body::Earth && roads::region(origin.lon,origin.lat)){
                 auto &atlas=roads::atlas(origin.lon,origin.lat);
-                if(!column.wet())column.bed=atlas.level(origin.lon,origin.lat,column.bed,origin.alt);
+                if(!overWater)column.bed=atlas.level(origin.lon,origin.lat,column.bed,origin.alt);
+                else if(auto deck=atlas.flyover(origin.lon,origin.lat,origin.alt);deck.height>column.level){
+                    column.bed=deck.height;
+                    overWater=false;
+                }
             }
             // Reuse the collision query, including graded roads. A wet cell
             // uses the waterline, never the depth of the sea floor.
             windSurface=overWater?column.level:column.bed;
-            double floor = column.bed + (model.spec.hull.volume ? -model.spec.hull.bottom : .25);
+            // The penetration guard must follow the same bed as the tires.
+            double support=titanWheels?w.localHeight(origin.lon,origin.lat,true):column.bed;
+            double floor = support + (model.spec.hull.volume ? -model.spec.hull.bottom : .25);
             if (origin.alt < floor)
             {
                 if(-b.velocity.z>vehicle.impactSpeed){

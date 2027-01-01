@@ -27,6 +27,7 @@ INT_PTR CALLBACK sceneryDialog(HWND h, UINT msg, WPARAM key, LPARAM arg)
 {
     try
     {
+        if(dialogSliders(h,msg,key,arg))return TRUE;
         if (msg == WM_INITDIALOG)
         {
             SetWindowLongPtr(h, DWLP_USER, arg);
@@ -55,7 +56,7 @@ INT_PTR CALLBACK sceneryDialog(HWND h, UINT msg, WPARAM key, LPARAM arg)
                 set(504, displayUnits::imperial ? "Light range (ft)" : "Light range (m)");
                 set(505, displayUnits::imperial ? "Height above ground (ft)" : "Height above ground (m)");
                 set(507, "RGB intensity");
-                for (int i : {406, 408, 506, 508})
+                for (int i : {406,408,506,508,1406,510,511,512,1410,1411,1412})
                     ShowWindow(GetDlgItem(h, i), SW_HIDE);
             }
             if (exerciseDialog)
@@ -126,6 +127,7 @@ INT_PTR CALLBACK sceneryDialog(HWND h, UINT msg, WPARAM key, LPARAM arg)
             return TRUE;
         }
         MessageBox(h, e.what(), "Scenery", MB_ICONWARNING);
+        if(dialogSliders(h,msg,key,arg))return TRUE;
         if (msg == WM_INITDIALOG)
             EndDialog(h, IDCANCEL);
     }

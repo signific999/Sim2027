@@ -190,6 +190,35 @@ float2 cloudGridUV(float3 ray,float side){
  float2 tile=float2(axis,p.x<0?1:0);
  return (tile+(.5+uv*(side-1))/side)/float2(3,2);
 }
+// Clip the eye ray to the active vehicle's sun projection, in metres.
+// Keep the calculation camera-relative so both eyes retain sub-metre precision.
+float2 vehicleShadowSpan(float3 origin,float3 dir,float casterRadius){
+ float3 inv=lerp(-1.,1.,step(0.,dir))/max(abs(dir),1e-7);
+ float3 a=(float3(-casterRadius-3,-casterRadius-3,-640)-origin)*inv;
+ float3 b=(float3(casterRadius+3,casterRadius+3,casterRadius)-origin)*inv;
+ float3 lo=min(a,b),hi=max(a,b);
+ return float2(max(0,max(lo.x,max(lo.y,lo.z))),min(hi.x,min(hi.y,hi.z)));
+}
+// Integrate the narrow silhouette across the occupied march cell. Fixed
+// solar disc offsets in light space avoid independent noise in the two eyes.
+float vehicleCloudOcclusion(float3 origin,float3 dir,float2 segment,float width,float casterRadius,int taps){
+ static const float2 disk[8]={
+   float2(.29,.12),float2(-.79,.33),float2(.33,-.79),float2(-.12,-.29),
+   float2(.12,.29),float2(-.33,.79),float2(.79,-.33),float2(-.29,-.12)};
+ float lengthM=segment.y-segment.x;
+ float blocked=0;
+ [unroll]for(int k=0;k<taps;k++){
+    float3 p=origin+dir*(segment.x+lengthM*((k+.5)/taps));
+    float behind=max(0.,-p.z);
+    // Keep opposite pairs on Balanced so the smaller kernel stays centred.
+    int index=taps==4 && k>=2?k+4:k;
+    float2 xy=(p.xy+disk[index]*(.04+.00465*behind))/casterRadius;
+    float depth=max(0.,.5+.5*p.z/casterRadius+.65/lighting[0].w);
+    float vis=vehicleDepth.SampleCmpLevelZero(shadowCompare,.5+xy*float2(.5,-.5),depth);
+    blocked+=all(abs(xy)<1)?(1-vis)*(1-smoothstep(100.,640.,behind)):0;
+ }
+ return .75*blocked*(lengthM/(taps*width));
+}
 float4 psCloud(SkyV i):SV_Target{
  float4 layer=lighting[cloudIndex];
  float side=lighting[cloudIndex+1].w;
@@ -270,6 +299,14 @@ float4 psCloud(SkyV i):SV_Target{
  float3 earthOrigin=cloudFixed(center);
  float regionStep=clamp(lighting[cloudIndex+3].y*.08,200.,2000.);
  bool variable=lighting[cloudIndex+2].w!=0;
+ float3 shadowOrigin=0,shadowDir=0;
+ float2 shadowSpan=float2(1,-1);
+ float4 caster=lighting[1];
+ [branch]if(layer.w>=2 && patch.z==1 && lighting[0].w>0 && sun.y>0 && end>0){
+    shadowOrigin=lightSpace(eyeOffset()-caster.xyz);
+    shadowDir=lightSpace(ray);
+    shadowSpan=vehicleShadowSpan(shadowOrigin,shadowDir,caster.w);
+ }
  [loop]for(int j=0;j<864 && nextT<end;j++){
     float t=max(0.,nextT);
     float band=(t-shift)/(scale*lod);
@@ -352,6 +389,14 @@ float4 psCloud(SkyV i):SV_Target{
         if(layer.w>=2 && h+730*rise<1)shade+=.74*max(0,cloudShape(q+lightDir*730,cover)-.22*h*h);
         if(layer.w==3 && h+120*rise<1)shade+=.38*max(0,cloudShape(q+lightDir*120,cover)-.22*h*h);
         transmission=exp2(-localOpacity*(shade*7.4+density*.85)*(1-smoothstep(.42,1,h)));
+        float2 cell=float2(max(0.,t-.5*stepSize),min(end,t+.5*stepSize));
+        float2 overlap=float2(max(cell.x,shadowSpan.x),min(cell.y,shadowSpan.y));
+        [branch]if(overlap.y>overlap.x){
+           [branch]if(layer.w>=3)
+              transmission*=1-vehicleCloudOcclusion(shadowOrigin,shadowDir,overlap,cell.y-cell.x,caster.w,8);
+           else
+              transmission*=1-vehicleCloudOcclusion(shadowOrigin,shadowDir,overlap,cell.y-cell.x,caster.w,4);
+        }
     }
     float3 ambient=lerp(float3(.18,.235,.315),float3(.49,.54,.62),h)*(.014+.986*day);
     float3 lit=ambient+sunlight*(.67+phase)*transmission*direct;

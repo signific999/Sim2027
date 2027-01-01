@@ -11,6 +11,27 @@ inline int tireTest(fs::path file){
     };
     check(contact(.08,.04).scrub==0&&contact(.65,0).spin>.6&&contact(-.7,0).skid>.6
           &&contact(0,.75).slide>.6,"Tire contact threshold");
+    for(auto clip:{&bank->sprayClip,&bank->wetBrakeClip,&bank->wetScrubClip,&bank->snowClip,&bank->slushClip})
+        check(clip->hz==rate && !clip->data.empty(),"Missing weather recording");
+    double dry=contact(-3,0).skid;
+    w.tireSurface={1,0};
+    check(contact(0,0).spray>0 && contact(0,0).wetBrake==0,"Wet rolling without slip");
+    auto wet=contact(-3,0);
+    check(wet.skid<.2*dry && wet.wetBrake>.5 && contact(3,0).wetBrake==0,"Wet braking direction");
+    contact(-3,0);
+    State split;
+    tireContact(split,w,3500,.5);
+    w.tireSurface={};
+    tireContact(split,w,3500,.5);
+    check(split.spray==wet.spray*.5 && split.skid==dry,"Independent tire contacts");
+    w.tireSurface={0,1};
+    check(contact(0,0).snowRoll>0 && contact(-3,0).skid<.05*dry,"Packed snow");
+    w.tireSurface={1,1};
+    auto slush=contact(-3,0);
+    check(slush.slushRoll>0 && !slush.spray && !slush.wetBrake,"Slush separation");
+    w.rate=w.groundSpeed=0;
+    check(contact(0,0).slushRoll==0,"Stationary slush");
+    w.rate=40;w.groundSpeed=12;
     w.surface=Surface::Dirt;
     check(contact(3,0).spin==0&&contact(3,0).gravel>0,"Off-road rubber squeal");
     w.load=0;check(contact(4,0).gravel==0,"Airborne tire noise");
@@ -54,6 +75,53 @@ inline int tireTest(fs::path file){
             <<" old "<<old<<" seconds "<<audible*.01<<endl;
         if(trial==3)check(audible<10,"False tire squeal during ordinary coasting");
         for(auto &clip:pass)samples.insert(samples.end(),clip.begin(),clip.end());
+    }
+    // Exercise the same vehicle and paved location with weather changes.
+    {
+        fleet::Session s("Corvette",entry,world);
+        auto &g=world.roadWeather;
+        g.mode=2;g.line=0;g.snow=0;g.wet=1;g.cleared=0;
+        for(int i=0;i<120;i++)s.advance(.01,world);
+        auto verify=[&](float water,float cover){
+            s.advance(.02,world);
+            int count=0;
+            for(auto &wheel:s.vehicle.spec.wheels)if(wheel.load>0){
+                ++count;
+                check(wheel.tireSurface.wetness==water && wheel.tireSurface.snowCover==cover,
+                      "Weather failed to reach loaded tire");
+            }
+            check(count>0,"No loaded road tires");
+        };
+        verify(1,0);g.snow=1;verify(1,1);g.wet=0;verify(0,1);
+        g.cleared=1;verify(0,0);g.wet=1;g.mode=0;verify(0,0);
+    }
+    TireEvent event;
+    event.update(1);
+    for(int i=0;i<2*rate;i++){
+        if(i%block==0)event.update(1);
+        event.sample(bank->wetBrakeClip,1,1);
+    }
+    check(event.cursor<0 && !event.armed,"Sustained wet braking replayed onset");
+    event.update(0);event.update(.6);
+    check(event.cursor==0,"Wet brake did not rearm");
+    // Append matched dry, wet, snow and slush mixer trials to the preview.
+    double dryEnergy=0;
+    for(int mode=0;mode<4;++mode){
+        Target t;t.bank=bank;t.gain=.85;t.rear=.85;
+        Mixer mixer;
+        w.surface=Surface::Pavement;w.load=3500;w.groundSpeed=18;w.rate=18/w.radius;
+        w.tireSurface={float(mode&1),float(mode>>1)};
+        double energy=0;
+        for(int i=0;i<300;i++){
+            t.x=contact(i>=110 && i<235?-4:0,0);t.x.roll=.4;
+            float b[block*2];mixer.mix({t},b,.65);
+            for(float y:b){
+                if(i<100)energy+=y*y;
+                if(!file.empty())samples.push_back(int16_t(y*31000*sat(min(i,299-i)/12.)));
+            }
+        }
+        if(mode==0)dryEnergy=energy;
+        else check(energy>dryEnergy,"Silent weather tire sample");
     }
     if(!file.empty()){
         check(!fs::exists(file),"Preview exists");

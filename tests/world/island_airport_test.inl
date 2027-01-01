@@ -5,6 +5,7 @@ for(auto &site:airfield::catalog().sites){
     string key=site.id;
     transform(key.begin(),key.end(),key.begin(),[](char c){return char(tolower(c));});
     camera.enter(placeIndex(key),world,22);
+    world.streamPavement(gpu,camera.lon,camera.lat,true);
     if(!site.paved(camera.lon,camera.lat))throw runtime_error("Invalid start "+key);
     gpu.render(target.Get(),camera.frame(world,1.6f,0));
     dump(gpu,target,"build/start-"+key+".rgba");

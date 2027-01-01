@@ -76,9 +76,9 @@ views plus an offscreen stereo benchmark.
 
 ### Global relief and editor navigation
 
-Select Titan - Huygens channel, Titan - Equatorial dunes or Titan - Northern shore in WorldEditor. Use Layers > Entries + detail areas to see names and the bright outline of each 2.2 km full-detail core. The reconstruction feathers into the surrounding landscape between 1.1 and 1.8 km from the centre on each axis. The orbital view uses a reference sphere with shaded relief. It does not resolve individual metre-scale channels. For terrain inspection, use a surface entry with fog and cloud preview disabled.
+The three original WorldEditor sites are Titan - Huygens channel, Titan - Equatorial dunes and Titan - Northern shore. Use Layers > Entries + detail areas to see names and the bright outline of each 2.2 km full-detail core. The reconstruction feathers into the surrounding landscape between 1.1 and 1.8 km from the centre on each axis. The orbital view uses a reference sphere with shaded relief. It does not resolve individual metre-scale channels. For terrain inspection, use a surface entry with fog and cloud preview disabled.
 
-The shared terrain grid uses the [Corlies et al. Cassini interpolated topography](https://data.astro.cornell.edu/titan_topo_corlies/) at four samples per degree, approximately 11.2 km spacing at the equator. The data include interpolation across gaps. The [Miller et al. channel network](https://data.astro.cornell.edu/titan_channels_miller/) constrains the drainage corridors. Channel depths and widths, smaller tributaries, ridge fields, dunes and material colours are simulated. The terrain reference adds 360 m to the input grid and applies smooth local adjustments near legacy entries. Zero is a local water reference at the northern shore, not a global ocean level. The other two entries use dry terrain. The elevation grid and surface atlas use east-positive longitudes.
+The shared terrain grid uses the [Corlies et al. Cassini interpolated topography](https://data.astro.cornell.edu/titan_topo_corlies/) at four samples per degree, approximately 11.2 km spacing at the equator. The data include interpolation across gaps. The [Miller et al. channel network](https://data.astro.cornell.edu/titan_channels_miller/) constrains the drainage corridors. Channel depths and widths, smaller tributaries, ridge fields, dunes and material colours are simulated. The terrain reference adds 360 m to the input grid and applies smooth local adjustments near legacy entries. The original northern shore and the Vid reconstruction each use a local zero for liquid. Negative elevations elsewhere can be dry. The other two entries use dry terrain. The elevation grid and surface atlas use east-positive longitudes.
 
 To regenerate after building Titan.orb, download [topography](https://data.astro.cornell.edu/titan_topo_corlies/titan_topo_corlies.zip) to build/titan-corlies.zip and [channels](https://data.astro.cornell.edu/titan_channels_miller/titan_channels_miller.zip) to build/titan-channels.zip. Run `python tools/planetary/titan_relief.py` with NumPy and Pillow from the project root. Package both data/orbit/Titan.global and data/orbit/TitanSurface.orb alongside Titan.orb. The generated atlas stores relief in alpha and keeps the original infrared source separate. Run `Sim2027.exe --titan-test` for clear-air views and stereo timings, `Sim2027.exe --outer-test` for contact and `WorldEditor.exe --smoke` for navigation.
 
@@ -87,7 +87,7 @@ To regenerate after building Titan.orb, download [topography](https://data.astro
 scripts/launch/Run-Titan-Orbit.cmd opens Titan in the Saturn system. I switches between
 haze and a balanced infrared map. scripts/launch/Run-Titan-Surface.cmd opens the Huygens
 region. Append --vr for OpenXR. Both scripts accept the usual date options.
-Use 1 (dry landing channel), 2 (linear dunes) or 3 (northern shore).
+Use 1 (dry landing channel), 2 (linear dunes), 3 (northern shore), 4 (Vid Flumina rim), 5 (Ligeia Mare inlet), 6 (Vid tributary junction), 7 (Vid canyon mouth) or 8 (Ligeia headland).
 Home returns to walking at the current site. Arrows look around. WASD walks.
 L selects daylight, R restores the simulation clock, +/- changes time.
 
@@ -98,6 +98,28 @@ first-person flight cameras with simplified dynamics, no cockpit or damage.
 P begins a 110-second compressed descent to the dry channel. Look up to see
 the parachute after deployment. The path illustrates entry from 400 km,
 main chute, stabilizer and touchdown. It is not a telemetry replay.
+
+### Vid Flumina to Ligeia Mare
+
+Start with 4 to hover 170 m above the rim (73.503 N, 117.204 E). Fly southwest toward the bend, then follow the dark channel northwest. The lower trunk bends through 73.92125 N, 116.20342 E and reaches the inlet at 74.26044 N, 114.41286 E. Use 5 to hover 95 m above an island at 74.750 N, 112.750 E. Home returns to walking at either site. The simulator and WorldEditor entries are `vidflumina` and `ligeia`. The geographic landmark labels mark IAU feature centres, separate from these viewpoints. The original northern shore is a separate illustrative site in the opposite hemisphere of longitude.
+
+The following shortcuts start in a hover. Home sets you down on the bank. Launch and WorldEditor use the dry coordinates. All three views use the same optional hydrographic grid.
+
+| Key | Entry | Coordinates | View |
+|---|---|---|---|
+| 6 | `vidfork` | 73.92125 N, 116.113 E | Look east across the tributary junction from 125 m above the rim. |
+| 7 | `vidmouth` | 74.26044 N, 114.540 E | Look west-northwest from 235 m above the eastern bank toward the widening inlet. |
+| 8 | `ligeiacape` | 75.120 N, 112.510 E | Look southeast from 315 m above a reconstructed headland across open liquid toward the inner island. |
+
+Titan's normal surface view keeps the near mesh and expands the outer rings to about 28 km along the axes. A diffuse aerosol deck and a denser near-surface layer attenuate terrain and reflected light along each sightline. These are illustrative visibility settings. The clear-air editor keeps its full 32.8 km half-width. Use the `titan-horizon` captures from `--titan-test` to compare the same bearing at 80, 500, 1800 and 4500 m.
+
+The [Miller network](https://data.astro.cornell.edu/titan_channels_miller/) supplies the channel traces up to the mouth. [Cassini altimetry](https://www.jpl.nasa.gov/news/cassini-finds-flooded-canyons-on-titan/) informs the scale of the walls. Widths, heights, sediment bands, islands and the southern arm of the sea beyond the mouth are illustrative. Coverage stops within southern Ligeia. The orbital atlas retains its coarser source. Walkers and automated parking retain their shoreline checks. Manually driven rovers follow the reconstructed bed, including in deep liquid. This is a terrain-contact approximation. It does not simulate hydrocarbon buoyancy, drag, flooding or equipment survival.
+
+Run `python tools/planetary/titan_hydro.py` with the channels archive above to cook `data/orbit/TitanHydro.bin`. Restart after replacement. The optional north-up equidistant cylindrical grid uses 128 m pixels, true scale 74.9 N and pixel (1152,1152) at 116 E, 74.9 N. Signed metres measure horizontal distance from the reconstructed bank, negative inside. The terrain generator shapes the bed and banks before streaming, then blends back to global relief across a dry margin. There are no interior no-data cells. Outside coverage or without the file, the ordinary terrain remains. Invalid grid headers or lengths are rejected. The file is memory mapped and uses the existing terrain pages on the GPU.
+
+After `--titan-test`, run `python tests/rendering/titan_sky.py` to check the three original daylight skies. The test also reports stereo GPU timings at 2160 square per eye, local graphics memory usage and budget. With the overlay installed it captures the bend, mouth and inlet and checks liquid contact across page changes.
+
+### Titan image sources
 
 Source: NASA/JPL-Caltech/Space Science Institute, PIA19658, June 2015
 https://science.nasa.gov/photojournal/titan-global-map-june-2015/
@@ -129,7 +151,7 @@ launcher uses its selected date and time, including night.
 - scripts/launch/Run-Rover-Titan-Dunes.cmd uses titandunes at 2027-01-04 11:25 UTC.
 - scripts/launch/Run-Rover-Titan-Shore.cmd uses titanshore at 2027-01-09 03:02 UTC.
 
-On Titan, terrain streams beyond the original sites. The lake shoreline stops ground travel. These are procedural
+On Titan, terrain streams beyond the original sites. Rovers can drive through shallows. These are procedural
 sites. The vehicle entry coordinates are slightly offset from the standalone
 camera starts to keep all wheels on a level footprint. Run tools/planetary/vehicle_starts.py
 once after regenerating the local maps with tools/planetary/ice_fields.py and titan_fields.py.

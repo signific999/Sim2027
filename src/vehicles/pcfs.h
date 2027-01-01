@@ -11,6 +11,13 @@ namespace fleet
 {
 struct Rig
 {
+    struct FixedGun {
+        V muzzle, direction;
+        int rounds, tracer;
+        double rate, speed, mass;
+        bool cannon=false,rotary=false;
+    };
+    vector<FixedGun> guns;
     Helicopter heli;
     Automobile car;
     size_t rotorMotor=0;
@@ -379,7 +386,7 @@ struct Rig
         double lapse=0,ceiling=0,minDensity=0;
         bool ramDrag=false;
         struct Nozzle{V position,axis; double share,diameter=.9,visualOffset=0;};
-        double burner=0;
+        double burner=0,jetHealth=1;
         vector<Nozzle> outlets;
         double capacity = 0, idlePph = 0;
         double up = 1.4, down = 1.4, idleForce = 0, egtIdle = 0, egtMil = 0, egtAb = 0;

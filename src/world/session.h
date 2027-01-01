@@ -52,6 +52,22 @@ struct SurfaceSite {
     float heightScale=250;
     bool hasDatum=false, regionalDEM=false;
 };
+// Hydrographic overlooks use the rolling DEM, with dry ground starts
+// for vehicles and elevated rotor views in the surface explorer.
+struct TitanLookout {
+    const char *id,*label,*stem;
+    double lat,lon,heading,pitch;
+    float hover;
+};
+inline constexpr TitanLookout titanLookouts[]={
+    {"vidfork","Titan - Vid tributary junction","TitanFork",73.92125,116.113,100,-25,125},
+    {"vidmouth","Titan - Vid canyon mouth","TitanMouth",74.26044,114.54,286,-21,235},
+    {"ligeiacape","Titan - Ligeia headland","TitanCape",75.12,112.51,134,-18,315}
+};
+inline constexpr SurfaceSite titanLookoutSite(int i){
+    auto &v=titanLookouts[i];
+    return {Body::Titan,5+i,v.stem,v.lat,v.lon,1.352,3};
+}
 inline constexpr SurfaceSite surfaceSites[]={
     {Body::Mercury,0,"Mercury0",32.57,162.7,3.70,-1,1024,true,true},
     {Body::Mercury,1,"Mercury1",85.15,62.92,3.70,-2,1024,true,true},
@@ -68,7 +84,10 @@ inline constexpr SurfaceSite surfaceSites[]={
     {Body::Rhea,0,"Rhea",-17,-41,0.26387431,6},
     {Body::Titan,0,"Titan0",-10.6,167.7,1.352,1},
     {Body::Titan,1,"Titan1",8,-75,1.352,2},
-    {Body::Titan,2,"Titan2",77,-110,1.352,3}
+    {Body::Titan,2,"Titan2",77,-110,1.352,3},
+    {Body::Titan,3,"TitanVid",73.503,117.204,1.352,3},
+    {Body::Titan,4,"TitanLigeia",74.750,112.750,1.352,3},
+    titanLookoutSite(0),titanLookoutSite(1),titanLookoutSite(2)
 };
 inline constexpr const SurfaceSite* findSite(Body b,int slot=0){
     for(auto &s:surfaceSites)if(s.body==b&&s.slot==slot)return &s;
@@ -102,7 +121,12 @@ struct Destination
     Body body;
     double lat, lon, clearance, heading, pitch;
     const char *zoneId;
+    bool roadDeck=false;
 };
+inline constexpr Destination titanLookoutEntry(int i){
+    auto &v=titanLookouts[i];
+    return {v.id,v.label,Body::Titan,v.lat,v.lon,2.1,v.heading,v.pitch,"UTC"};
+}
 inline constexpr Destination defaultPlaces[] = {
     {"slc", "Salt Lake City International", Body::Earth, 40.788, -111.977, 1863, 87, -14, "Mountain Standard Time"},
     {"runway", "Salt Lake City runway", Body::Earth, 40.788, -111.97468, 2.1, 354, -5, "Mountain Standard Time"},
@@ -290,6 +314,22 @@ inline constexpr Destination defaultPlaces[] = {
     {"orbittitan","Titan - Orbital view",Body::Titan,0,0,3990831.5,0,0,"UTC"},
     {"orbituranus","Uranus - Orbital view",Body::Uranus,0,0,39616450.0,0,0,"UTC"},
     {"orbitneptune","Neptune - Orbital view",Body::Neptune,0,0,38384200.0,0,0,"UTC"},
+    {"vidflumina","Titan - Vid Flumina rim",Body::Titan,73.503,117.204,2.1,195,-18,"UTC"},
+    {"ligeia","Titan - Ligeia Mare inlet",Body::Titan,74.750,112.750,2.1,240,-12,"UTC"},
+    {"zurichfield","Zurich - Airport panorama",Body::Earth,47.4316,8.5718,659,329,-22,"W. Europe Standard Time"},
+    {"seestrasse","Drive - Zurich - Seestrasse",Body::Earth,47.3360466,8.5400939,2.1,138.58,-4,"W. Europe Standard Time"},
+    {"furkaroad","Drive - Furka Pass",Body::Earth,46.5672597,8.3832458,2.1,244.68,-4,"W. Europe Standard Time"},
+    {"tremola","Drive - Old Gotthard Pass",Body::Earth,46.5418316,8.57293465,2.1,331.75,-4,"W. Europe Standard Time"},
+    {"zurich","Zurich - Lake to Old Town",Body::Earth,47.35055,8.54650,520,354,-18,"W. Europe Standard Time"},
+    {"kloten","Zurich - Kloten final 16",Body::Earth,47.4992,8.5197,155,154.97,-5,"W. Europe Standard Time"},
+    {"lucerne","Lucerne - Lake and Pilatus",Body::Earth,47.052,8.331,760,215,-12,"W. Europe Standard Time"},
+    {"eiger","Eiger - North face",Body::Earth,46.615,7.981,1386,156,-2,"W. Europe Standard Time"},
+    {"lauterbrunnen","Lauterbrunnen - Valley of waterfalls",Body::Earth,46.6105,7.911,520,185,-9,"W. Europe Standard Time"},
+    {"aletsch","Aletsch - Glacier descent",Body::Earth,46.501,8.037,1060,137,-19,"W. Europe Standard Time"},
+    {"matterhorn","Matterhorn - Northeast face",Body::Earth,45.999,7.704,1306,235,-4,"W. Europe Standard Time"},
+    {"furka","Furka Pass - Rhone Glacier",Body::Earth,46.561,8.36,640,301,-17,"W. Europe Standard Time"},
+    {"gotthard","Gotthard - Tremola hairpins",Body::Earth,46.532,8.581,640,326,-22,"W. Europe Standard Time"},
+    titanLookoutEntry(0),titanLookoutEntry(1),titanLookoutEntry(2),
 };
 inline constexpr const char* maxwellPeakEntries[]={"maxwellsummit","maxwellwest","maxwellnorth"};
 inline bool isMaxwellPeak(const Destination &p){
@@ -348,11 +388,20 @@ struct Launch
 {
     // Forest, built environment, and low vegetation. Zero disables a layer.
     array<int, 3> density{2, 2, 2};
+    int surfaceDetail=2;
+    filesystem::path surfaceProfile;
     int seaState=1, waterDetail=1, runwayDetail=2, effectDetail=2, roadDetail=2;
     bool whitecaps=true;
     int ao = 1, clouds=2, cloudPreset=0;
     int imageryQuality=3;
     SkyWeather weather;
+    // One launch only. These values never enter launcher.txt or scenery.txt.
+    struct EditorPreview {
+        bool active=false,fog=true,clouds=true,ozone=true;
+        int orbit=1,tone=1,buildings=0;
+        float ev=0;
+        double meltOffset=0;
+    } editor;
     bool cloudOverride=false,weatherModeExplicit=false,ignoreScenarioWeather=false;
     unsigned weatherExplicit=0;
     void preset(int i){
@@ -380,7 +429,32 @@ struct Launch
         if(!scenario.empty() && !ignoreScenarioWeather){
             auto sky=pilot::Element::read(pilot::resolve("scenarios",scenario));
             int count=0;
+            bool haveGround=false;
             for(auto &e:sky.children){
+                if(e.tag=="surfaceWeather" && !(weatherExplicit&64u)){
+                    if(haveGround)throw runtime_error("Only one surfaceWeather element is supported");
+                    haveGround=true;
+                    SkyWeather::Ground g;
+                    g.mode=SkyWeather::integer(e.attr("mode","1"),2);
+                    g.line=SkyWeather::number(e.attr("line","1800"),-1000,10000);
+                    g.snow=SkyWeather::number(e.attr("snow","1"),0,1);
+                    g.wet=SkyWeather::number(e.attr("wet","0"),0,1);
+                    g.cleared=SkyWeather::number(e.attr("cleared","0.65"),0,1);
+                    g.radius=SkyWeather::number(e.attr("radius","0"),0,10000);
+                    g.lat=SkyWeather::number(e.attr("lat",g.radius?"":"40.7"),-90,90);
+                    g.lon=SkyWeather::number(e.attr("lon",g.radius?"":"-111.7"),-180,180);
+                    g.fade=SkyWeather::number(e.attr("fade","8"),.1f,10000);
+                    g.rise=SkyWeather::number(e.attr("rise","0"),0,3000);
+                    g.meltHours=SkyWeather::number(e.attr("meltHours","6"),.1f,168);
+                    g.width=SkyWeather::number(e.attr("snowWidth","60"),1,10000);
+                    if(weatherExplicit&256u)g.width=weather.ground.width;
+                    if(weatherExplicit&128u){
+                        g.rise=weather.ground.rise;
+                        g.meltHours=weather.ground.meltHours;
+                    }
+                    g.check();
+                    weather.ground=g;
+                }
                 if(e.tag=="airRegion" && !explicitRegions){
                     if(count==0)weather.regions={};
                     if(count>=4)throw runtime_error("At most four atmospheric regions");
@@ -483,6 +557,12 @@ struct Launch
                             a.validateAir();a.readRegions(f);weather=a;
                             string tag;int level;
                             if(f>>tag>>level && tag=="IMAGERY1" && level>=0 && level<=3)imageryQuality=level;
+                            if(f>>tag>>level && tag=="SURFACE1" && level>=0 && level<=3)surfaceDetail=level;
+                            SkyWeather::Ground g;
+                            if(f>>tag && tag=="GROUND1" && f>>g.mode>>g.line>>g.snow>>g.wet>>g.cleared>>g.lat>>g.lon>>g.radius>>g.fade>>g.rise>>g.meltHours){
+                                if(f>>tag && tag=="SNOWWIDTH1" && !(f>>g.width))g.width=SkyWeather::Ground{}.width;
+                                try{g.check();weather.ground=g;}catch(const exception &e){std::cerr<<e.what()<<std::endl;}
+                            }
                         }
                     }catch(const exception&){this->preset(cloudPreset);}
                 }
@@ -501,7 +581,11 @@ struct Launch
             <<" "<<cloudBase<<" "<<cloudTop<<" "<<cloudCover<<" "<<cloudDensity<<" "<<cloudEast<<" "<<cloudNorth<<" "<<ignoreScenarioWeather
             <<" "<<weather.airPreset<<" "<<weather.visibilityKm<<" "<<weather.ceilingM<<" "<<weather.depthM<<" "<<weather.featherM<<" "<<weather.confined;
         weather.writeRegions(out);
-        out<<" IMAGERY1 "<<imageryQuality;
+        out<<" IMAGERY1 "<<imageryQuality<<" SURFACE1 "<<surfaceDetail;
+        const auto &g=weather.ground;
+        out<<" GROUND1 "<<g.mode<<" "<<g.line<<" "<<g.snow<<" "<<g.wet<<" "<<g.cleared
+           <<" "<<g.lat<<" "<<g.lon<<" "<<g.radius<<" "<<g.fade<<" "<<g.rise<<" "<<g.meltHours
+           <<" SNOWWIDTH1 "<<g.width;
         out.close();
         if (!out)
             throw runtime_error("Unable to save scenery settings");
@@ -642,6 +726,14 @@ struct Launch
                 if (level!="0" && level!="1") throw runtime_error("Expected --whitecaps 0 or 1");
                 whitecaps=level=="1";
             }
+            else if(flag=="--surface-profile"){
+                surfaceProfile=value();
+                if(!filesystem::is_regular_file(surfaceProfile))
+                    throw runtime_error("Missing surface population definition "+surfaceProfile.string());
+            }
+            else if(flag=="--surface-detail"){
+                surfaceDetail=SkyWeather::integer(value(),3);
+            }
             else if(flag=="--effects"){
                 auto level=value();
                 if(level.size()!=1||level[0]<'0'||level[0]>'3')throw runtime_error("Expected --effects 0..3");
@@ -656,6 +748,29 @@ struct Launch
             }
             else if(flag=="--volumetrics"){
                 weather.lightingQuality=SkyWeather::integer(value(),3);lightingExplicit=true;
+            }
+            else if(flag=="--snow-width"){
+                weatherExplicit|=256u;
+                weather.ground.width=SkyWeather::number(value(),1,10000);
+            }
+            else if(flag=="--snowmelt"){
+                weatherExplicit|=128u;
+                weather.ground.rise=SkyWeather::number(value(),0,3000);
+                weather.ground.meltHours=SkyWeather::number(value(),.1f,168);
+            }
+            else if(flag=="--surface-weather"){
+                auto &g=weather.ground;
+                weatherExplicit|=64u;
+                g.mode=SkyWeather::integer(value(),2);
+                g.line=SkyWeather::number(value(),-1000,10000);
+                g.snow=SkyWeather::number(value(),0,1);
+                g.wet=SkyWeather::number(value(),0,1);
+                g.cleared=SkyWeather::number(value(),0,1);
+                g.lat=SkyWeather::number(value(),-90,90);
+                g.lon=SkyWeather::number(value(),-180,180);
+                g.radius=SkyWeather::number(value(),0,10000);
+                g.fade=SkyWeather::number(value(),.1f,10000);
+                g.check();
             }
             else if(flag=="--air-region"){
                 if(explicitRegions==0)weather.regions={};

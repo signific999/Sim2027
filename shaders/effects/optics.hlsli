@@ -327,6 +327,25 @@ float4 opticalGlass(float3 ray,float4 glass){
      d=tapeFlight(p,f,nav.xyz,velocity,bodies[4].z>0,cue.w);
    }
    if(cue.z>0)d=min(d,abs(length(p-cue.xy)-nav.w));
+   // Fixed practice sight in the combiner tangent plane. Keep navigation
+   // and radar cue channels intact. A boxed count indicates armed feed.
+   float3 gun=bodies[7].xyz;
+   if(gun.x>0){
+     // Clear a small window in the pitch ladder behind the counter.
+     float2 q=p-float2(0,.034);
+     if(abs(q.x)<.019 && abs(q.y)<.013)d=1;
+     d=min(d,readout(q-float2(.008,0),gun.y,3,3));
+     if(gun.x>1){
+       float2 border=abs(q)-float2(.016,.008);
+       d=min(d,abs(max(border.x,border.y)));
+       if(gun.y>0){
+         d=min(d,abs(length(p)-.011));
+         d=min(d,stroke(a,float2(.009,0),float2(.015,0)));
+         d=min(d,stroke(a.yx,float2(.009,0),float2(.015,0)));
+       }
+     }
+     if(gun.z>.01)d=min(d,stroke(q,float2(-.016,-.011),float2(-.016+.032*gun.z,-.011)));
+   }
  }
  float width=mode==5?clamp(.66*aa,.00039,.00060):.00083;
  float ink=1-smoothstep(width-aa,width+aa,d);

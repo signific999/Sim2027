@@ -110,7 +110,7 @@ void specialPanel(int x,int y,int w)
             }
         }
         auto numeric=[&](string label,string key,double value,double lo,double hi,double scale=1.){
-            valueRow(label,number(value*scale),[=](string text){
+            auto applyValue=[=](string text){
                 istringstream in(text);
                 double value;
                 string extra;
@@ -127,7 +127,13 @@ void specialPanel(int x,int y,int w)
                 }
                 element.attrs[key]=number(value/scale);
                 scenario::apply(move(next));
-            });
+            };
+            if(hi-lo<=720){
+                if(visibleRow()){
+                    rangeField(x,y,w,label,value*scale,lo*scale,hi*scale,applyValue,false);
+                    y+=35;
+                }
+            }else valueRow(label,number(value*scale),applyValue);
         };
         auto val=[&](string key){return fleet::Attributes{e.attrs}.num(key,"0");};
         auto distance=[&](string label,string key,double lo,double hi){
@@ -214,6 +220,7 @@ void specialPanel(int x,int y,int w)
             }
             auto attrs=node->attrs;
             if(node==&doc.root)attrs.try_emplace("description","");
+            if(!attrs.empty())headingRow("XML ATTRIBUTES   /   FILE UNITS");
             for(auto &[key,value]:attrs){
                 auto name=key;
                 valueRow(key,value,[name](string text){
@@ -255,15 +262,22 @@ void specialPanel(int x,int y,int w)
             auto next=environment;
             setter(next);
             updateEnvironment(move(next),true);
-            previewClouds=previewFog=true;
         };
-        auto numeric=[&](string name,double n,float lo,float hi,auto setter){
-            ostringstream out;
-            out<<setprecision(8)<<n;
-            valueRow(name,out.str(),[=](string s){
-                float f=SkyWeather::number(s,lo,hi);
-                change([=](Launch &next){setter(next,f);});
-            });
+        struct Measure { string suffix; double factor=1.; };
+        const Measure length{string(" ")+displayUnits::unit(),displayUnits::length()};
+        const Measure distance{displayUnits::imperial?" mi":" km",displayUnits::distanceKm()};
+        const Measure speed{string(" ")+displayUnits::speedUnit(),displayUnits::speed()};
+        const Measure wind{speed.suffix,speed.factor*1852./3600.}; // stored in knots
+        auto numeric=[&](string name,double n,float lo,float hi,auto setter,Measure unit={}){
+            name+=unit.suffix;
+            float low=float(lo*unit.factor), high=float(hi*unit.factor);
+            if(!visibleRow())return;
+            rangeField(x,y,w,name,float(n*unit.factor),low,high,[=](string s){
+                float f=SkyWeather::number(s,low,high);
+                float nativeValue=f==low?lo:f==high?hi:clamp(float(f/unit.factor),lo,hi);
+                change([=](Launch &next){setter(next,nativeValue);});
+            },true);
+            y+=35;
         };
         auto cycle=[&](string name,int index,vector<string> choices,auto setter){
             actionRow(name+"   /   "+choices.at(index),[=]{
@@ -273,16 +287,20 @@ void specialPanel(int x,int y,int w)
         auto toggle=[&](string name,bool state,auto setter){
             actionRow(name+(state?"   On":"   Off"),[=]{change([=](Launch &next){setter(next,!state);});},state);
         };
-        const char *groups[]={"Sky","Air","Wind","Area","Zones"};
-        for(int i=0;i<5;++i)
-            button(x+i*w/5,y,w/5-2,29,groups[i],[i]{weatherPage=i;scroll[2]=0;},i==weatherPage);
-        y+=35;
-        --capacity;
+        const char *groups[]={"Sky","Air","Wind","Area","Zones","Ground"};
+        for(int i=0;i<6;++i)
+            button(x+(i%3)*w/3,y+(i/3)*32,w/3-2,29,groups[i],
+                   [i]{weatherPage=i;scroll[2]=0;},i==weatherPage);
+        y+=70;
+        capacity-=2;
         if(v.map)actionRow("Switch to perspective",[]{run(1);});
         else headingRow(v.c.planet==Body::Earth?"LIVE PREVIEW   /   EARTH":"EARTH WEATHER PREVIEW ONLY");
         if(weatherPage==0){
             cycle("Pattern",a.mode,{"Global","Local","Natural"},[](Launch &n,int i){n.weather.mode=i;});
-            cycle("Clouds",c.clouds,{"Off","Low","Medium","High"},[](Launch &n,int i){n.clouds=i;});
+            cycle("Cloud quality",previewClouds?c.clouds:0,{"Off","Low","Medium","High"},[](Launch &n,int i){
+                previewClouds=i!=0;
+                if(i)n.clouds=i;
+            });
             cycle("Layer",a.custom?(c.cloudCover==0?5:6):c.cloudPreset,
                   {"Partly cloudy","Few clouds","Broken","Overcast","Low ceiling","Clear","Custom"},
                   [](Launch &n,int i){
@@ -291,19 +309,19 @@ void specialPanel(int x,int y,int w)
                       n.weather.custom=i>=5;
                       if(n.weather.mode==2)n.weather.mode=1;
                   });
-            auto layer=[&](string name,float Launch::*member,float low,float high){
+            auto layer=[&](string name,float Launch::*member,float low,float high,Measure unit={}){
                 numeric(name,c.*member,low,high,[member](Launch &n,float f){
                     n.*member=f;
                     n.weather.custom=true;
                     if(n.weather.mode==2)n.weather.mode=1;
-                });
+                },unit);
             };
-            layer("Base m",&Launch::cloudBase,0,min(16000.f,c.cloudTop-100));
-            layer("Top m",&Launch::cloudTop,c.cloudBase+100,20000);
+            layer("Base",&Launch::cloudBase,0,min(16000.f,c.cloudTop-100),length);
+            layer("Top",&Launch::cloudTop,c.cloudBase+100,20000,length);
             layer("Cover 0-1",&Launch::cloudCover,0,1);
             layer("Density",&Launch::cloudDensity,.05f,5);
-            layer("East m/s",&Launch::cloudEast,-150,150);
-            layer("North m/s",&Launch::cloudNorth,-150,150);
+            layer("East",&Launch::cloudEast,-150,150,speed);
+            layer("North",&Launch::cloudNorth,-150,150,speed);
             if(here())actionRow("Write cloud layer to scenario",[]{storeCloudLayer();});
             headingRow("QUICK PRESETS");
             const char *names[]={"Clear","Few clouds","Partly cloudy","Broken","Overcast",
@@ -322,31 +340,28 @@ void specialPanel(int x,int y,int w)
             });
         }else if(weatherPage==1){
             actionRow(string("Orbit / ")+orbitNames[previewOrbit],[]{previewOrbit=(previewOrbit+1)%3;});
-            headingRow("FULL ORBITAL EFFECT ABOVE 65 KM");
+            headingRow(displayUnits::imperial?"FULL ORBITAL EFFECT ABOVE 40.4 MI":"FULL ORBITAL EFFECT ABOVE 65 KM");
             actionRow(string("Tone / ")+toneNames[previewTone],[]{previewTone=(previewTone+1)%ToneCount;});
-            if(previewTone!=Unmapped){
-                ostringstream ev;
-                ev<<setprecision(4)<<previewEV;
-                valueRow(previewTone==Manual?"Fixed EV":"EV offset",ev.str(),[](string s){
+            if(previewTone!=Unmapped && visibleRow()){
+                rangeField(x,y,w,previewTone==Manual?"Fixed EV":"EV offset",previewEV,-8,8,[](string s){
                     previewEV=SkyWeather::number(s,-8,8);
-                });
+                },true);
+                y+=35;
             }
-            pairRow(previewFog?"Haze on":"Haze off",[]{run(81);},
-                    previewClouds?"Clouds on":"Clouds off",[]{run(82);});
             if(previewOrbit==1)
                 actionRow(previewOzone?"Ozone absorption on":"Ozone absorption off",[]{run(88);},previewOzone);
             cycle("Clarity",a.clarity,{"Off","Exceptional","Clear","Standard","Hazy"},[](Launch &n,int i){n.weather.clarity=i;});
             cycle("Air",a.airPreset,{"None","Inversion","Mist","Fog","Haze","Custom"},[](Launch &n,int i){n.weather.presetAir(i);});
-            auto air=[&](string name,float SkyWeather::*member,float low,float high){
+            auto air=[&](string name,float SkyWeather::*member,float low,float high,Measure unit={}){
                 numeric(name,a.*member,low,high,[member](Launch &n,float f){
                     n.weather.*member=f;
                     n.weather.airPreset=5;
-                });
+                },unit);
             };
-            air("Sight km",&SkyWeather::visibilityKm,.1f,250);
-            air("Ceiling m",&SkyWeather::ceilingM,0,10000);
-            air("Depth m",&SkyWeather::depthM,10,4000);
-            air("Fade m",&SkyWeather::featherM,2,2000);
+            air("Sight",&SkyWeather::visibilityKm,.1f,250,distance);
+            air("Ceiling",&SkyWeather::ceilingM,0,10000,length);
+            air("Depth",&SkyWeather::depthM,max(10.f,a.featherM),4000,length);
+            air("Fade",&SkyWeather::featherM,2,min(2000.f,a.depthM),length);
             toggle("Valleys",a.confined,[](Launch &n,bool b){n.weather.confined=b;n.weather.airPreset=5;});
         }else if(weatherPage==2){
             cycle("Ocean",c.seaState,{"Calm","Moderate","Choppy","Rough","Storm"},[](Launch &n,int i){n.seaState=i;});
@@ -354,13 +369,13 @@ void specialPanel(int x,int y,int w)
             cycle("Wind",a.windMode,{"Dynamic","Steady","Uniform"},[](Launch &n,int i){n.weather.windMode=i;});
             toggle("Manual wind",a.windKts>=0,[](Launch &n,bool b){n.weather.windKts=b?15:-1;});
             if(a.windKts>=0){
-                numeric("Knots",a.windKts,0,200,[](Launch &n,float f){n.weather.windKts=f;});
+                numeric("Speed",a.windKts,0,200,[](Launch &n,float f){n.weather.windKts=f;},wind);
                 numeric("From deg",a.windFrom,0,360,[](Launch &n,float f){n.weather.windFrom=f;});
                 headingRow("Wind can override sea state");
             }
         }else if(weatherPage==3){
-            numeric("Radius km",a.region,1,10000,[](Launch &n,float f){n.weather.region=f;});
-            numeric("Fade km",a.fade,1,10000,[](Launch &n,float f){n.weather.fade=f;});
+            numeric("Radius",a.region,1,10000,[](Launch &n,float f){n.weather.region=f;},distance);
+            numeric("Fade",a.fade,1,10000,[](Launch &n,float f){n.weather.fade=f;},distance);
             valueRow("Seed",to_string(a.seed),[=](string s){change([=](Launch &n){n.weather.seed=SkyWeather::integer(s,99999999);});});
             actionRow("Randomize seed",[=]{
                 change([](Launch &n){n.weather.seed=int(GetTickCount64()%100000000);});
@@ -369,6 +384,33 @@ void specialPanel(int x,int y,int w)
             toggle("Seasonal",a.seasonal,[](Launch &n,bool b){n.weather.seasonal=b;});
             toggle("Motion",a.motion,[](Launch &n,bool b){n.weather.motion=b;});
             toggle("Layers",a.layers,[](Launch &n,bool b){n.weather.layers=b;});
+        }else if(weatherPage==5){
+            auto &g=a.ground;
+            cycle("Ground",g.mode,{"Off","Calendar","Fixed line"},[](Launch &n,int i){n.weather.ground.mode=i;});
+            using G=SkyWeather::Ground;
+            auto setting=[&](string name,float G::*member,float lo,float hi,Measure unit={}){
+                numeric(name,g.*member,lo,hi,[=](Launch &n,float f){
+                    auto &ground=n.weather.ground;
+                    ground.*member=f;
+                    if(member==&G::radius && f>0){
+                        ground.radius=max(.1f,f);
+                        ground.fade=min(ground.fade,ground.radius);
+                    }
+                },unit);
+            };
+            if(g.mode==2)setting("Line MSL",&G::line,-1000,10000,length);
+            setting("Snow width",&G::width,1,10000,length);
+            setting("Melt rise",&G::rise,0,3000,length);
+            setting("Melt hours",&G::meltHours,.1f,168);
+            setting("Snow",&G::snow,0,1);
+            setting("Wetness",&G::wet,0,1);
+            setting("Plowing",&G::cleared,0,1);
+            setting("Latitude",&G::lat,-90,90);
+            setting("Longitude",&G::lon,-180,180);
+            setting("Radius",&G::radius,0,10000,distance);
+            setting("Fade",&G::fade,.1f,g.radius>0?g.radius:10000,distance);
+            headingRow("Radius 0 covers Earth");
+            if(here())actionRow("Write ground to scenario",[]{storeSurfaceWeather();});
         }else{
             auto &r=a.regions[regionSlot];
             actionRow("Region "+to_string(regionSlot+1)+" of 4",[]{regionSlot=(regionSlot+1)%4;});
@@ -378,8 +420,8 @@ void specialPanel(int x,int y,int w)
                 if(i==3){slot.radiusKm=min(slot.radiusKm,90.f);slot.fadeKm=min(slot.fadeKm,slot.radiusKm);}
             });
             using R=SkyWeather::Region;
-            auto zone=[&](string name,float R::*member,float low,float high){
-                numeric(name,r.*member,low,high,[member](Launch &n,float f){n.weather.regions[regionSlot].*member=f;});
+            auto zone=[&](string name,float R::*member,float low,float high,Measure unit={}){
+                numeric(name,r.*member,low,high,[member](Launch &n,float f){n.weather.regions[regionSlot].*member=f;},unit);
             };
             actionRow("Use entry coordinates",[=]{
                 change([](Launch &n){
@@ -390,12 +432,12 @@ void specialPanel(int x,int y,int w)
             });
             zone("Latitude",&R::lat,-90,90);
             zone("Longitude",&R::lon,-180,180);
-            zone("Radius km",&R::radiusKm,2,500);
-            zone("Fade km",&R::fadeKm,.1f,500);
-            zone("Sight km",&R::visibility,.1f,250);
-            zone("Ceiling m",&R::ceiling,0,10000);
-            zone("Depth m",&R::depth,10,4000);
-            zone("Edge m",&R::transition,2,2000);
+            zone("Radius",&R::radiusKm,max(2.f,r.fadeKm),r.mode==3?90:500,distance);
+            zone("Fade",&R::fadeKm,.1f,r.radiusKm,distance);
+            zone("Sight",&R::visibility,.1f,250,distance);
+            zone("Ceiling",&R::ceiling,0,10000,length);
+            zone("Depth",&R::depth,max(10.f,r.transition),4000,length);
+            zone("Edge",&R::transition,2,min(2000.f,r.depth),length);
             toggle("Valleys",r.valleys,[](Launch &n,bool b){n.weather.regions[regionSlot].valleys=b;});
         }
         if(here())actionRow("Restore scenario weather",[]{

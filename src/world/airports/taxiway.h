@@ -8,7 +8,26 @@ struct GroundMap {
     float east=84405,north=111070,datum=1288,units=2000;
     bool rotated=true;
     static constexpr double lon0=-111.9769321333,lat0=40.8074527167;
-    vector<uint16_t> mask;
+    // Row-local exclusive end and full RG8 sample. Contact only needs four
+    // samples, so keep cold airports compressed and expand on atlas upload.
+    struct Run {uint16_t end,value;};
+    vector<Run> mask;
+    vector<unsigned> rows;
+    uint16_t sample(int x,int y) const{
+        auto it=upper_bound(mask.begin()+rows[y],mask.begin()+rows[y+1],x,
+                            [](int key,Run r){return key<r.end;});
+        return it->value;
+    }
+    void expand(uint16_t *dst,int pitch) const{
+        for(int y=0;y<height;y++){
+            int x=0;
+            for(unsigned i=rows[y];i<rows[y+1];++i){
+                fill(dst+x,dst+mask[i].end,mask[i].value);
+                x=mask[i].end;
+            }
+            dst+=pitch;
+        }
+    }
     vector<short> heights;
     vector<XMFLOAT4> lines;
     pair<double,double> xy(double lng,double latitude) const{
@@ -52,14 +71,23 @@ struct GroundMap {
         }
         heights.resize(2*(width/scale)*(height/scale));
         take(heights.data(),heights.size()*2);
-        mask.reserve(width*height);
+        rows.reserve(height+1);
+        rows.push_back(0);
+        mask.reserve((bytes.size()-at)/4+height);
+        int offset=0;
         while(at<bytes.size()){
             uint16_t count,value;
             take(&count,2);take(&value,2);
-            if(!count || mask.size()+count>width*height)throw runtime_error("Invalid taxiway mask");
-            mask.insert(mask.end(),count,value);
+            if(!count || offset+count>width*height)throw runtime_error("Invalid taxiway mask");
+            while(count){
+                int x=offset%width,n=min(int(count),width-x);
+                mask.push_back({uint16_t(x+n),value});
+                if(x+n==width)rows.push_back(unsigned(mask.size()));
+                count-=n;
+                offset+=n;
+            }
         }
-        if(mask.size()!=width*height)throw runtime_error("Incomplete taxiway coverage");
+        if(offset!=width*height)throw runtime_error("Incomplete taxiway coverage");
     }
     template<class F> static double interpolate(double x,double y,int stride,F fetch){
         int ix=int(x),iy=int(y),i=iy*stride+ix;
@@ -68,7 +96,7 @@ struct GroundMap {
     bool paved(double lon,double lat) const{
         auto [x,y]=xy(lon,lat);
         return !mask.empty() && contains(x,y) &&
-            interpolate(x-.5,y-.5,width,[&](int i){return double(mask[i]&255);})>=128;
+            interpolate(x-.5,y-.5,width,[&](int i){return double(sample(i%width,i/width)&255);})>=128;
     }
     double grade(double lon,double lat,double base) const{
         auto [x,y]=xy(lon,lat);

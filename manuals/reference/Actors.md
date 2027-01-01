@@ -2,7 +2,7 @@
 
 ## Resume a session
 
-Exit normally with **Esc** or the window close button. Sim2027 saves the live session to `%LOCALAPPDATA%\Sim2027\LastSession.simstate`. On the next Startup Screen, choose **Resume desktop** or **Resume VR**. A desktop confirmation keeps the simulation paused while you check your physical controls. Select **OK** to continue or **Cancel** to exit without replacing the save. Device inputs take effect when you continue.
+Exit normally with **Esc** or the window close button. Sim2027 saves the live session to `%LOCALAPPDATA%\Sim2027\LastSession.simstate`. On the next Startup Screen, choose **Resume desktop** or **Resume VR**. The restored scene appears paused. Look around, zoom, or use F1–F4 to inspect your view. Ctrl+Tab switches between desktop and VR while paused. Check your physical controls, then press and release **Enter** to continue. **Esc** or closing the window while paused leaves the save unchanged.
 
 **Launch desktop** and **Launch VR** still start from your selections. The next normal exit replaces the single checkpoint, including after a direct command-line launch. Closing the launcher, running diagnostics and starting playback from the command line leave it alone. In-session recording review returns to the live scene before saving. Forced termination and crashes do not create checkpoints.
 
@@ -12,7 +12,7 @@ See the [scenario and campaign plan](../developer/Scenarios-and-Campaigns.md) fo
 
 ## Starting with accessories enabled
 
-An optional `<accessory name="Headlamps"/>` child of a scenario vehicle turns on the named ToggleAccessory switch for that instance. Omit it for the normal off state. Each name must be declared on that vehicle and may appear once. Reload the scenario to apply edits. See CarLights.xml for a two-car walk-around.
+An optional `<accessory name="Headlamps"/>` child of a scenario vehicle turns on the named ToggleAccessory switch for that instance. Omit it for the normal off state. Each name must be declared on that vehicle and may appear once. Reload the scenario to apply edits. See [CarLights.xml](../../scenarios/CarLights.xml) for a two-car walk-around.
 
 ## First transfer
 

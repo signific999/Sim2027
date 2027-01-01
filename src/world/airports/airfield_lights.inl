@@ -157,7 +157,7 @@ void uploadAirfieldLights(GPU &gpu,const roads::Atlas &region) const {
         UINT signs=UINT(data.size()/3)-first;
         // Colour codes: 1 white, 2 amber, 3 green, 4 red, 5 blue, 0 off.
         for(auto &r:site.strips){
-            if(r.options.y!=0)continue;
+            if(r.options.y!=0 || !r.lights)continue;
             double length=r.length(),width=r.limits.y;
             auto lamp=[&](double x,double s,float f,float b){
                 auto pos=r.point(x,s);
@@ -190,38 +190,53 @@ void uploadAirfieldLights(GPU &gpu,const roads::Atlas &region) const {
                 }
             }
         }
+        UINT taxi=UINT(data.size()/3)-first;
         // Thin candidate edge points to keep curves illuminated without
         // planting blue lights on a runway or in an apron.
         if(!grid.mask.empty()){
             int stride=(grid.width+31)/32;
             vector<pair<int,int>> used(stride*((grid.height+31)/32),{-100,-100});
-            for(int y=4;y<grid.height-4;y++)for(int x=4;x<grid.width-4;x++){
-                auto value=grid.mask[y*grid.width+x];
+            for(int y=4;y<grid.height-4;y++)for(unsigned run=grid.rows[y];run<grid.rows[y+1];run++){
+                auto [end,value]=grid.mask[run];
                 if(value<96 || value>=116)continue;
-                int i=x/32,j=y/32;
-                bool clear=true;
-                for(int row=max(0,j-1);row<=min(grid.height/32-1,j+1);row++)
-                    for(int col=max(0,i-1);col<=min(stride-1,i+1);col++){
-                        auto [a,b]=used[row*stride+col];
-                        if((x-a)*(x-a)+(y-b)*(y-b)<31*31)clear=false;
+                int start=run==grid.rows[y]?0:grid.mask[run-1].end;
+                for(int x=max(4,start);x<min(grid.width-4,int(end));++x){
+                    int i=x/32,j=y/32;
+                    bool clear=true;
+                    for(int row=max(0,j-1);row<=min(grid.height/32-1,j+1);row++)
+                        for(int col=max(0,i-1);col<=min(stride-1,i+1);col++){
+                            auto [a,b]=used[row*stride+col];
+                            if((x-a)*(x-a)+(y-b)*(y-b)<31*31)clear=false;
+                        }
+                    if(!clear)continue;
+                    auto pos=grid.position(x+.5,y+.5);
+                    for(auto &r:site.strips){
+                        auto [u,v]=r.local(pos.first,pos.second);
+                        if(r.edge(u,v)<6)clear=false;
                     }
-                if(!clear)continue;
-                auto pos=grid.position(x+.5,y+.5);
-                for(auto &r:site.strips){
-                    auto [u,v]=r.local(pos.first,pos.second);
-                    if(r.edge(u,v)<6)clear=false;
+                    if(!clear)continue;
+                    used[j*stride+i]={x,y};
+                    add(pos,2,0,0,5,5);
                 }
-                if(!clear)continue;
-                used[j*stride+i]={x,y};
-                add(pos,2,0,0,5,5);
             }
         }
-        gpu.airfieldBatches.push_back({site.bounds,buildings,first,signs,UINT(data.size()/3)-first,false,false,false,boards});
+        // Approach lights and imported scenery may extend beyond runway
+        // grading bounds. Expand only the render bounds, never the contact map.
+        auto bounds=site.bounds;
+        float bottom=1e9f,top=-1e9f;
+        for(size_t i=3*buildings;i<data.size();i+=3){
+            const auto &p=data[i];
+            bounds.x=min(bounds.x,p.x);bounds.z=max(bounds.z,p.x);
+            bounds.y=min(bounds.y,p.y);bounds.w=max(bounds.w,p.y);
+            bottom=min(bottom,p.z);top=max(top,p.z);
+        }
+        gpu.airfieldBatches.push_back({bounds,buildings,first,signs,UINT(data.size()/3)-first,false,false,false,
+            boards,taxi,airfield::eastScale(bounds.y,bounds.w),bottom,top});
     }
     // City tiles are sorted by building volume. Store complete-building
     // boundaries for each density tier so walls and roofs appear together.
-    bool island=region.island;
-    ifstream city(island?region.folder+"buildings.bin":"data/utah-buildings.bin",ios::binary);
+    bool regional=region.regional;
+    ifstream city(regional?region.folder+"buildings.bin":"data/utah-buildings.bin",ios::binary);
     auto read=[&](auto &v){
         if(!city.read(reinterpret_cast<char*>(&v),sizeof(v)))throw runtime_error("Truncated city buildings");
     };
@@ -240,7 +255,7 @@ void uploadAirfieldLights(GPU &gpu,const roads::Atlas &region) const {
             float roof=float(ground(lon,lat))+height;
             for(UINT j=0;j<faces;j++){
                 float f[7];read(f);
-                data.push_back({float(lon),float(lat),roof,f[0]+(island?2.f:0.f)});
+                data.push_back({float(lon),float(lat),roof,f[0]+(regional?2.f:0.f)});
                 data.push_back({float(lon-float(lon)),float(lat-float(lat)),f[1],f[2]});
                 data.push_back({f[3],f[4],f[0]==14?height:f[5],f[6]});
             }
@@ -248,7 +263,7 @@ void uploadAirfieldLights(GPU &gpu,const roads::Atlas &region) const {
             float area=0,longest=0,clearance=1e6f,ax=0,ay=0,bx=0,by=0;
             int walls=0;
             for(size_t k=beginFace;k<data.size();k+=3){
-                if(data[k].w!=(island?16:14))continue;
+                if(data[k].w!=(regional?16:14))continue;
                 auto a=data[k+1],b=data[k+2];
                 float dx=b.x-a.z,dy=b.y-a.w,w=sqrtf(dx*dx+dy*dy);
                 float cross=a.z*b.y-a.w*b.x;
@@ -258,7 +273,7 @@ void uploadAirfieldLights(GPU &gpu,const roads::Atlas &region) const {
                 if(w>longest){longest=w;ax=a.z;ay=a.w;bx=b.x;by=b.y;}
             }
             for(size_t k=beginFace;k<data.size();k+=3)
-                if(data[k].w==(island?16:14))data[k+2].w=area;
+                if(data[k].w==(regional?16:14))data[k+2].w=area;
             if(longest>3 && extras.size()<3*58000 && extras.size()-tileStart<3*400){
                 float ux=(bx-ax)/longest,uy=(by-ay)/longest;
                 auto add=[&](float kind,float x,float y,float z,float span,float depth,float rise){
@@ -270,7 +285,7 @@ void uploadAirfieldLights(GPU &gpu,const roads::Atlas &region) const {
                 float depth=area/longest;
                 bool rectangular=walls==4 && clearance>2 && depth>4;
                 for(size_t k=beginFace;rectangular && k<data.size();k+=3){
-                    if(data[k].w!=(island?16:14))continue;
+                    if(data[k].w!=(regional?16:14))continue;
                     float x=data[k+1].z-ax,y=data[k+1].w-ay;
                     float u=x*ux+y*uy,v=y*ux-x*uy;
                     rectangular=min(abs(u),abs(u-longest))<.18f && min(abs(v),abs(v-depth))<.18f;
@@ -282,7 +297,7 @@ void uploadAirfieldLights(GPU &gpu,const roads::Atlas &region) const {
                     if(longest>10)add(18,(ax+bx)*.5f,(ay+by)*.5f,-.04f,longest,.28f,.48f);
                 }
                 float key=float(lon)*538+float(lat)*997;
-                if(height>22 && longest>8 && key-floorf(key)<(island?.81f:.21f)){
+                if(height>22 && longest>8 && key-floorf(key)<(regional?.81f:.21f)){
                     int floors=int(roundf(height/3.35f));
                     for(int f=1;f<min(floors,19);f++)
                         add(19,(ax+bx)*.5f+uy*.54f,(ay+by)*.5f-ux*.54f,-height*f/floors,longest-.6f,1.2f,.24f);

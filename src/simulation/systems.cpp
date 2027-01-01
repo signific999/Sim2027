@@ -118,6 +118,8 @@ void Rig::power(Vehicle &v, const Environment &env, double dt)
         double core=dry*e.dry*lerp(dryFactor,wetFactor,e.burner);
         core*=light*light;
         double augment=e.burner*e.extra*wetFactor;
+        core*=e.jetHealth;
+        augment*=e.jetHealth;
         double flow=(core*e.rate+augment*e.abRate)/3600;
         if (running && e.idlePph > 0)
             flow = max(flow, light*e.idlePph / 3600);

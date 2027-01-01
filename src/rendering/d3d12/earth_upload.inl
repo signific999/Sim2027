@@ -146,6 +146,13 @@ void bindEarth(int i){
 }
 void publishEarth(GPU& source,bool omitRoads=false){
     if(!omitRoads && source.textures[22])airfieldBatches=move(source.airfieldBatches);
+    if(source.textures[roadSlot])roadFixtures=move(source.roadFixtures);
+    if(source.textures[demSlot]){
+        surveyBounds=source.surveyBounds;
+        surveyWindow=source.surveyWindow;
+        riverGrid=source.riverGrid;
+        riverFlowRow=source.riverFlowRow;
+    }
     if(source.textures[2])globeTint=move(source.globeTint);
     if(source.textures[3])localTint=move(source.localTint);
     for(int i=0;i<paints;++i)if(source.textures[i]){
@@ -161,7 +168,9 @@ void publishEarth(GPU& source,bool omitRoads=false){
 // typed null descriptors before dropping the underlying allocations.
 void releaseEarthLayers(GPU* retired=nullptr){
     if(!textures[74])return;
-    for(int i:{8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,30,49,50,53,54,55,73,74,int(basinSlot),int(regionSlot)}){
+    riverGrid=surveyWindow=surveyBounds={};
+    riverFlowRow=0;
+    for(int i:{8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,30,49,50,53,54,55,73,74,96,97,98,99,int(demSlot),int(basinSlot),int(regionSlot)}){
         if(!textures[i])continue;
         auto d=textures[i]->GetDesc();
         D3D12_SHADER_RESOURCE_VIEW_DESC view{};
@@ -181,6 +190,7 @@ void releaseEarthLayers(GPU* retired=nullptr){
         else textures[i].Reset();
     }
     airfieldBatches.clear();
+    roadFixtures.clear();
     poolMask=0;
     islandSkip=utahSkip=-1;
 }
@@ -212,7 +222,7 @@ void uploadEarthTiles(const planet::earth::Selection& windows,
         auto &l=tiles().layers.at(w.layer);
         table[row++]={float(l.west),float(l.north),float(l.columns*512/l.spanX),float(-l.rows*512/l.spanY)};
         table[row++]={float(w.x),float(w.y),float(w.width),float(w.height)};
-        table[row++]={float(slice),float(l.airport),0,0};
+        table[row++]={float(slice),float(l.airport),float(l.releaseHeight()),0};
         for(int y=w.y;y<w.y+w.height;++y){
             for(int x=w.x;x<w.x+w.width;++x){
                 int old=previous?previousSlice(active,w.layer,x,y):-1;

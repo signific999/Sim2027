@@ -52,7 +52,18 @@ float3 urbanEmission(float value,float solar){
 // 512x512 words address 8x8 pages. Zero means no simulated fixture.
 Texture2D<uint> streetGrid:register(t54);
 uint streetWord(uint j){ return streetGrid.Load(int3(j&1023,j>>10,0)); }
+uint extraLamp(uint j){return extraLights.Load(int3(j&1023,j>>10,0));}
 uint streetAt(int2 cell){
+ if(!regionalRoads){
+    int2 local=cell-int2(asint(extraLamp(0)),asint(extraLamp(1)));
+    if(all(uint2(local)<4096)){
+       uint head=extraLamp(2+(local.y>>3)*512+(local.x>>3));
+       if(head){
+          uint word=extraLamp(head+(local.y&7)*8+(local.x&7));
+          if(word)return word;
+       }
+    }
+ }
  if(any(uint2(cell)>=4096))return 0;
  uint page=streetWord((cell.y>>3)*512+(cell.x>>3));
  return page?streetWord(page+8*(cell.y&7)+(cell.x&7)):0;
@@ -70,6 +81,8 @@ float3 lampTint(int2 cell,uint type){
  return lerp(float3(1,.54,.24),float3(.94,.88,.78),led)*(.76+.24*((h>>8)&255)/255.);
 }
 float localLampCoverage(float2 uv){
+ uint tile=roadTile(uv);
+ if(tile && roadWord(tile+262145))return 1;
  float2 edge=min(uv,roadExtent-uv)*roadScale;
  return smoothstep(0,350,min(edge.x,edge.y))*step(1.,float(streetWord(262143)));
 }

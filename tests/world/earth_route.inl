@@ -4,7 +4,9 @@ if(mode=="--earth-route"){
     if(!input)throw runtime_error("Missing Earth replay");
     string root=string("build-earth/")+(planet::earth::shared?"shared/":"classic/");
     if(phaseRoute)root=string("build-earth/phase1/")+argv[3]+"/"+(planet::earth::shared?"shared/":"classic/");
-    if(qualificationRoute)root=string("build-earth/phase5/")+argv[3]+"/"+(planet::earth::shared?"shared/":"classic/");
+    const bool roadReplay=qualificationRoute && argc==5;
+    const bool hawaiiReplay=roadReplay && string_view(argv[4])=="hawaii-roads";
+    if(qualificationRoute)root=string(roadReplay && string_view(argv[4])=="swiss"?"build-earth/swiss/":hawaiiReplay?"build-earth/hawaii-roads/":roadReplay?"build-earth/road-regions/":"build-earth/phase5/")+argv[3]+"/"+(planet::earth::shared?"shared/":"classic/");
     filesystem::create_directories(root);
     auto target=gpu.make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,1280,720,1,1,gpu.format,{1,0},
         D3D12_TEXTURE_LAYOUT_UNKNOWN,D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET},D3D12_RESOURCE_STATE_COMMON);
@@ -12,7 +14,9 @@ if(mode=="--earth-route"){
     DX(gpu.factory->EnumAdapterByLuid(gpu.dev->GetAdapterLuid(),IID_PPV_ARGS(&adapter)));
     gpu.earthTiming=true;
     ofstream log(root+"frames.csv");
-    log<<"frame,case,lon,lat,alt,zoom,stream_ms,frame_ms,gpu_ms,local_mib,budget_mib,utah_skip,island_skip,ground,wet,capture,settle_ms,published,discarded,windows,policy_mib,pressure,patch_x,patch_y,patch_active,pages_uploaded,pages_copied,camera_ms,record_ms,submit_ms,completion_ms,forecast_m,regional_job,optical_job,dem_job,road_region,private_mib\n";
+    log<<"frame,case,lon,lat,alt,zoom,stream_ms,frame_ms,gpu_ms,local_mib,budget_mib,utah_skip,island_skip,ground,wet,capture,settle_ms,published,discarded,windows,policy_mib,pressure,patch_x,patch_y,patch_active,pages_uploaded,pages_copied,camera_ms,record_ms,submit_ms,completion_ms,forecast_m,regional_job,optical_job,dem_job,road_region,private_mib";
+    if(roadReplay)log<<",road_tiles,road_job";
+    log<<'\n';
     using Clock=chrono::steady_clock;
     auto ms=[](auto from){return chrono::duration<double,milli>(Clock::now()-from).count();};
     camera.enter(placeIndex("slc"),world,12);
@@ -38,7 +42,7 @@ if(mode=="--earth-route"){
             world.motion={};
             for(;;){
                 world.stream(gpu,camera.lon,camera.lat,camera.alt,false,zoom);
-                if(!world.job.valid()&&!world.patchWork.valid()&&!world.detailWork.valid()&&!world.tileWork.valid())break;
+                if(!world.roadWork.valid()&&!world.pavementWork.valid()&&!world.job.valid()&&!world.patchWork.valid()&&!world.detailWork.valid()&&!world.tileWork.valid())break;
                 if(ms(hold)>60000)throw runtime_error("Earth detail did not settle");
                 Sleep(2);
             }
@@ -59,7 +63,7 @@ if(mode=="--earth-route"){
             if(capture==2 && camera.alt<50000 && !world.patch.active)
                 throw runtime_error("Missing settled Earth patch");
             if(capture==2 && camera.alt<35000 && roads::region(camera.lon,camera.lat) &&
-               world.residentRoads!=roads::islandAt(camera.lon,camera.lat,true,world.residentRoads))
+               world.residentRoads!=roads::regionAt(camera.lon,camera.lat,true,world.residentRoads))
                 throw runtime_error("Wrong resident roads at settled approach");
         }
         gpu.beginObjects();
@@ -85,7 +89,9 @@ if(mode=="--earth-route"){
            <<','<<spanMs(start,recording)-stream<<','<<spanMs(recording,gpu.drawReady)
            <<','<<spanMs(gpu.drawReady,gpu.earthSubmitted)<<','<<spanMs(gpu.earthSubmitted,done)
            <<','<<world.motion.planningHeight(zoom)<<','<<world.detailWork.valid()
-           <<','<<world.tileWork.valid()<<','<<world.patchWork.valid()<<','<<int(world.residentRoads)<<','<<info.PrivateUsage/1048576.<<'\n';
+           <<','<<world.tileWork.valid()<<','<<world.patchWork.valid()<<','<<int(world.residentRoads)<<','<<info.PrivateUsage/1048576.;
+        if(roadReplay)log<<','<<world.roadTiles.size()<<','<<world.roadWork.valid();
+        log<<'\n';
         if(capture){dump(gpu,target,root+to_string(j)+".rgba");log.flush();}
         ++j;
     }

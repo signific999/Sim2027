@@ -8,11 +8,53 @@ if(mode=="--weather-test"){
     sample.setCloudLayer({"2100","3300","0.73","1.7","-6","2"});
     sample.weather.presetAir(5);sample.weather.visibilityKm=4.5f;sample.weather.ceilingM=2020;
     sample.weather.regions[2].mode=3;sample.weather.regions[2].radiusKm=27;sample.weather.lightingQuality=1;sample.weather.cityGlow=false;
+    sample.weather.ground={2,1750,.8f,.3f,.6f,40.7f,-111.7f,35,8,600,4};
+    sample.weather.ground.width=125;
     sample.saveDensity("build/weather-check");
     Launch loaded; loaded.loadDensity("build/weather-check");
     if(loaded.weather.windKts!=23.5f || loaded.weather.windFrom!=270 || loaded.weather.windMode!=WindField::Steady)throw runtime_error("Wind settings did not round-trip");
     if(loaded.weather.clarity!=2 || loaded.weather.airPreset!=5 || loaded.weather.visibilityKm!=4.5f || loaded.weather.ceilingM!=2020)throw runtime_error("Atmosphere settings did not round-trip");
     if(loaded.weather.regions[2].mode!=3 || loaded.weather.regions[2].radiusKm!=27 || loaded.weather.lightingQuality!=1 || loaded.weather.cityGlow)throw runtime_error("Region round trip failed");
+    auto ground=loaded.weather.ground;
+    if(ground.mode!=2 || ground.line!=1750 || ground.wet!=.3f || ground.radius!=35 || ground.lon!=-111.7f || ground.width!=125 ||
+       ground.winter(0)>-.85f || ground.winter(24*183)<.85f)throw runtime_error("Ground settings or calendar failed");
+    if(ground.lineAt(0,0,0)!=1750 || ground.lineAt(0,2,0)!=2050 || ground.lineAt(0,9,0)!=2350)
+        throw runtime_error("Post-storm melt failed");
+    ground.fade=40;
+    bool rejected=false;
+    try{ground.check();}catch(const runtime_error &){rejected=true;}
+    if(!rejected)throw runtime_error("Invalid surface fade accepted");
+    {
+        auto fixture=filesystem::absolute("build/weather-check/ground.xml");
+        auto writeGround=[&](int fade,string extra=""){
+            ofstream out(fixture);
+            out<<R"(<scenario entry="runway"><surfaceWeather mode="2" line="1475" lat="40" lon="-111" radius="10" fade=")"
+               <<fade<<"\" "<<extra<<"/></scenario>";
+        };
+        Launch demo;
+        writeGround(2);
+        demo.selectScenario(fixture.string());
+        demo.scenarioClouds();
+        if(demo.weather.ground.line!=1475 || demo.weather.ground.fade!=2 || demo.weather.ground.width!=60)
+            throw runtime_error("Ground scenario load failed");
+        writeGround(2,R"(snowWidth="0")");
+        rejected=false;
+        try{demo.scenarioClouds();}catch(const runtime_error &){rejected=true;}
+        if(!rejected)throw runtime_error("Zero snow transition width accepted");
+        writeGround(2,R"(snowWidth="120")");
+        demo.scenarioClouds();
+        if(demo.weather.ground.width!=120)throw runtime_error("Scenario snow width ignored");
+        char program[]="Sim2027",option[]="--snow-width",amount[]="150";
+        char *args[]={program,option,amount};
+        demo.arguments(3,args);
+        demo.scenarioClouds();
+        if(demo.weather.ground.width!=150)throw runtime_error("Command line snow width ignored");
+        writeGround(20);
+        rejected=false;
+        try{demo.scenarioClouds();}catch(const runtime_error &){rejected=true;}
+        if(!rejected)throw runtime_error("Malformed ground scenario accepted");
+        writeGround(2);
+    }
     loaded.selectScenario("CloudFlight.xml");
     loaded.scenarioClouds();
     if(loaded.cloudCover!=.73f || loaded.weather.region!=75 || loaded.weather.seed!=985123 ||
@@ -136,6 +178,70 @@ if(mode=="--weather-test"){
         cout<<name<<" "<<ms<<" ms"<<endl;
         return readFile(path);
     };
+    {
+        auto saved=camera;
+        gpu.clouds=0;
+        auto &g=gpu.weather.ground;
+        auto view=[&](string name){return photo("surface-"+name,2350,-.49,1.43);};
+        view("warm");
+        auto dry=view("dry");
+        g.mode=2;g.line=900;g.cleared=0;
+        auto snow=view("snow");
+        if(snow==dry)throw runtime_error("Missing surface snow");
+        // Over flat runway pavement, 45 m either side must be fully
+        // outside the transition. Keep the view fixed and move the line.
+        float fieldM=float(world.ground(camera.lon,camera.lat));
+        auto runwayAt=[&](string name,float offset){
+            g.line=fieldM+offset;
+            return photo("snowline-"+name,fieldM+40,-1.56,1.43);
+        };
+        auto bare=runwayAt("bare",500);
+        auto covered=runwayAt("covered",-500);
+        if(bare==covered || runwayAt("below",45)!=bare || runwayAt("above",-45)!=covered)
+            throw runtime_error("Snowline transition exceeds runway elevation bounds");
+        g.width=200;
+        auto mixed=runwayAt("wide",45);
+        if(mixed==bare || mixed==covered)throw runtime_error("Wider snow transition did not change runway coverage");
+        g.width=60;
+        g.line=900;
+        g.cleared=1;
+        if(view("plowed")==snow)throw runtime_error("Missing pavement plowing");
+        g.snow=0;g.wet=1;
+        if(view("wet")==dry)throw runtime_error("Missing surface wetness");
+        g={};g.mode=1;
+        gpu.weatherEpoch=24*205;
+        auto winter=view("january");
+        gpu.weatherEpoch=0;
+        if(view("june")==winter)throw runtime_error("Missing surface seasons");
+        g={2,1200,1,0,.75f,40,-111,0,8,800,6};
+        auto storm=view("storm");
+        gpu.surfaceClockOffset=3;
+        auto middle=view("melt3h");
+        gpu.surfaceClockOffset=6;
+        if(storm==middle || view("melt6h")==middle)throw runtime_error("Missing post-storm melt");
+        gpu.surfaceClockOffset=0;
+        g={};
+        g.mode=2;g.line=900;g.radius=3;g.fade=1;g.lat=float(camera.lat);g.lon=float(camera.lon);
+        auto local=view("local");
+        g.lon=179.9f;
+        if(view("distant")==local)throw runtime_error("Missing local ground conditions");
+        g.lon=-180;g.radius=6200;g.fade=2000;
+        auto wrapped=view("west180");
+        g.lon=180;
+        if(view("east180")!=wrapped)throw runtime_error("Ground region longitude wrap failed");
+        // Same UTC, geometry and camera. Rotate order to reduce GPU clock bias.
+        g={2,900,1,.4f,.8f,float(camera.lat),float(camera.lon),35,8};
+        auto selectGround=[&](int on){g.mode=2*on;};
+        const char *groundLabel="Local snow + wet ground";
+#include "ground_benchmark.inl"
+        camera.enter(placeIndex("canyon"),world,19.5);
+        double lookout=world.ground(camera.lon,camera.lat)+3.;
+        g={};
+        photo("canyon-dry",lookout,-.03,camera.yaw);
+        g={2,float(lookout-220),1,.35f,.72f};
+        photo("canyon-snow",lookout,-.03,camera.yaw);
+        g={};gpu.clouds=2;camera=saved;
+    }
     // At Maui twilight the low sun lights the forward limb. The opposite
     // tangent is in Earth's shadow, even with all weather layers disabled.
     {
@@ -399,6 +505,47 @@ if(mode=="--weather-test"){
             throw runtime_error("Cloud and ground fog compositing order");
         gpu.weather=weather;gpu.cloudCover=cover;gpu.cloudBase=base;gpu.cloudTop=top;
         gpu.clouds=quality;camera=saved;
+    }
+    // A deterministic wing and fuselage behind the eye cast onto the
+    // overcast. The terrain is kilometres outside the vehicle shadow range.
+    {
+        auto saved=camera;
+        auto oldWeather=gpu.weather;
+        auto oldFocus=gpu.focus;
+        auto first=gpu.parts.size();
+        auto quality=gpu.clouds;
+        float base=gpu.cloudBase,top=gpu.cloudTop,cover=gpu.cloudCover;
+        bool detailed=gpu.detailedVehicleShadows,shadows=gpu.shadowsEnabled;
+        camera.hour=19.5;camera.alt=5160;
+        auto sun=camera.frame(world,1.6f,0).sun;
+        double pitch=-asin(sun.y),yaw=atan2(-sun.x,-sun.z);
+        gpu.weather.mode=0;gpu.weather.layers=false;gpu.weather.presetAir(0);
+        gpu.cloudBase=4600;gpu.cloudTop=5100;gpu.cloudCover=1;
+        gpu.detailedVehicleShadows=true;
+        float x=24*sun.x,y=24*sun.y,z=24*sun.z;
+        gpu.parts.push_back({{x,y,z,0},{13,0,0,0},{0,.3f,0,0},{0,0,2,0},{1,1,1,1}});
+        gpu.parts.push_back({{x,y,z,0},{1.6f,0,0,0},{0,1.6f,0,0},{0,0,10,0},{1,1,1,1}});
+        gpu.focusVehicle({x,y,z,16},first,gpu.meshes.size(),false);
+        for(int level=1;level<=3;++level){
+            gpu.clouds=level;
+            string prefix=level==1?"vehicle-deck-low":level==2?"vehicle-deck":"vehicle-deck-high";
+            gpu.shadowsEnabled=false;
+            auto clear=photo(prefix+"-off",5160,pitch,yaw);
+            gpu.shadowsEnabled=true;
+            auto shaded=photo(prefix+"-on",5160,pitch,yaw);
+            int darker=0;
+            for(int row=360;row<540;row++)for(int col=630;col<810;col++){
+                int i=(row*1440+col)*4+1;
+                if(int((unsigned char)clear[i])-int((unsigned char)shaded[i])>=3)++darker;
+            }
+            cout<<"Vehicle shadow on cloud quality "<<level<<", darkened centre pixels: "<<darker<<endl;
+            if(level==1 && darker)throw runtime_error("Unexpected vehicle shadow on Low clouds");
+            if(level>=2 && darker<20)throw runtime_error("Missing vehicle shadow on overcast");
+        }
+        gpu.parts.resize(first);gpu.focus=oldFocus;
+        gpu.shadowsEnabled=shadows;gpu.detailedVehicleShadows=detailed;
+        gpu.clouds=quality;gpu.cloudBase=base;gpu.cloudTop=top;gpu.cloudCover=cover;
+        gpu.weather=oldWeather;camera=saved;
     }
     // Embedded in a solid local deck, nearby mountains must be as
     // obscured as in the identical global deck, even on grazing rays.

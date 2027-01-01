@@ -1,7 +1,6 @@
 // Corresponds to airfield::Catalog::upload. All distances in metres.
 Texture2D<float4> strips : register(t16);
 Texture2D<float4> paving : register(t17);
-SamplerState pavementFilter : register(s3);
 
 float2 toStrip(float2 en,float4 axis){
  return float2(dot(en,float2(axis.w,-axis.z)),dot(en,axis.zw));
@@ -46,7 +45,7 @@ float glyph(int key,float2 p,float2 fw){
  if(any(abs(uv-.5)>.56))return 0;
  float2 cell=float2(key%4,key/4);
  float lod=clamp(log2(max(fw.x*18.36,fw.y*6.12)),0.,3.);
- return paving.SampleLevel(pavementFilter,(cell+.0625+.875*uv)*.25,lod).a;
+ return paving.SampleLevel(anisotropicS,(cell+.0625+.875*uv)*.25,lod).a;
 }
 float runwayPaint(float2 pos,float2 fw,float4 r,float4 ends,float4 paint,float style){
  bool reverseEnd=pos.y>.5*(r.x+ends.y-ends.z);
@@ -97,7 +96,54 @@ float runwayPaint(float2 pos,float2 fw,float4 r,float4 ends,float4 paint,float s
 }
 
 float4 pavementMap(float2 p,float2 dx,float2 dy,float2 scale){
- return paving.SampleGrad(pavementFilter,p*scale,dx*scale,dy*scale);
+ return paving.SampleGrad(anisotropicS,p*scale,dx*scale,dy*scale);
+}
+// Apply snow after paint and rubber. Cleared lanes retain the normal wet
+// response, shoulders stay unplowed. Variation reuses filtered paving samples.
+float4 pavementFinish(float3 base,float2 conditions,float clearedArea,float grain,float tracks){
+ float snow=conditions.x*(1-lighting[seasonBase+2].z*clearedArea);
+ snow=saturate(snow+snow*(1-snow)*grain*1.6)*(1-.68*tracks);
+ float3 packed=snowTint*(.94+.16*grain-.17*tracks);
+ return float4(lerp(base,packed,snow),snow);
+}
+// Strength, smoothness and two tangent slopes. All grain is mip-filtered
+// in road coordinates. Pooling smooths the aggregate, paint has its own lobe.
+float4 wetFilm(float amount,float snow,float grain,float2 grit,float tracks,float paint){
+ float aggregate=grit.x-grit.y*.48;
+ float pool=smoothstep(.62,1,amount)*smoothstep(.10,.37,.085*tracks-.72*grain-.31*aggregate);
+ float gloss=saturate(.57*amount+.24*pool+.12*tracks-.20*grain-.94*aggregate);
+ gloss=lerp(gloss,saturate(.77*amount-.38*aggregate),paint);
+ float relief=(1-.48*pool)*(1-.57*paint);
+ float gain=clamp(1-2.8*aggregate*relief,.22,2.1);
+ return float4(amount*(1-snow)*gain,gloss,grit*(.23*relief));
+}
+// Analytic sky dome, without tracing the scene or sampling the cloud volume.
+// Direct light is shadowed separately. Stretch the solar glint along the
+// reflection plane and vary roughness over the aggregate and shallow pools.
+float roadSkyVisibility(float3 p,float3 reflected);
+float3 wetPavementNormal(float3 n,float4 film){
+ return normalize(n+float3(film.z,0,film.w));
+}
+float3 wetPavementLight(float3 p,float3 n,float3 viewDir,float4 film,float3 beam,float day,float transmission){
+ [branch]if(film.x<=0)return 0;
+ float3 r=reflect(-viewDir,n);
+ float facing=saturate(dot(n,viewDir));
+ float grazing=1-facing;
+ float fresnel=.025+.58*grazing*grazing*grazing*grazing*grazing;
+ float3 horizon=lerp(float3(.92,.43,.23),float3(.64,.77,.91),smoothstep(.01,.32,sun.y));
+ float3 dome=lerp(horizon,float3(.085,.28,.58),smoothstep(0,.68,r.y));
+ dome=lerp(float3(.46,.49,.53),dome,saturate(transmission));
+ // The valley map represents terrain only. Blur the horizon over the
+ // water film, retaining a small amount of light from reflected ground.
+ dome*=lerp(.105,1,roadSkyVisibility(p,r));
+ float gloss=film.y;
+ float sheen=film.x*(.15+.85*gloss*gloss);
+ float3 across=cross(n,viewDir);
+ across*=rsqrt(max(.001,dot(across,across)));
+ float side=dot(across,sun.xyz);
+ float error=max(0,1-dot(r,sun.xyz))+side*side*1.65;
+ float glint=exp2(-error*lerp(42,360,gloss*gloss));
+ return sheen*(dome*day*fresnel+beam*glint*(.47+1.15*gloss));
 }
 #include "taxiway.hlsli"
 float gradedHeight(float2 ll,float h){
@@ -125,13 +171,13 @@ float gradedHeight(float2 ll,float h){
 }
 
 float runwayMaterial(float2 delta,float2 gx,float2 gy,float dist,float3 viewDir,
-                     inout float3 color,inout float3 normal){
+                     inout float3 color,inout float3 normal,float2 conditions,inout float4 wet){
  if(dist>18000)return 0;
  int site=airportSite(geo.xy+delta);
  [branch]if(site==0)return 0;
  int2 span=int2(strips[int2(1,site)].xy);
  int quality=int(strips[int2(1,0)].y);
- float3 taxi=taxiMaterial(site,delta,gx,gy,dist,quality,color,normal);
+ float3 taxi=taxiMaterial(site,delta,gx,gy,dist,quality,color,normal,conditions,wet);
  float specular=0;
  [loop]for(int j=span.x;j<span.x+span.y;j++){
    float4 a=strips[int2(1,j)],r=strips[int2(2,j)];
@@ -198,16 +244,22 @@ float runwayMaterial(float2 delta,float2 gx,float2 gy,float dist,float3 viewDir,
      }
    }
    float3 ink=(opt.y<0 || endDist<0)?float3(.95,.63,.045):float3(.87,.865,.81);
+   base*=wetDiffuse(conditions.y,lerp(wetAsphalt,wetConcrete,concrete));
+   ink*=wetDiffuse(conditions.y,wetPaint);
    float3 albedo=lerp(base*max(.32,1+variation),ink*fade*(1+.17*grain),mark);
    albedo*=1-.74*rubber;
-   color=lerp(color,albedo,influence);
+   float4 finish=pavementFinish(albedo,conditions,pavement,weather.g-.5,0);
+   color=lerp(color,finish.rgb,influence);
+   wet=lerp(wet,wetFilm(conditions.y,finish.a,weather.g-.5,float2(grain,0),rubber,mark),influence);
    normal=normalize(lerp(normal,n,influence));
    float spec=pow(saturate(dot(reflect(-sun.xyz,n),viewDir)),lerp(11.,32.,mark));
-   taxi.xy*=1-pavement*(1-smoothstep(.6,3,x));
-   specular=influence*(.026+.046*mark+.06*rubber)*spec;
+   taxi.xy*=(1-pavement*(1-smoothstep(.6,3,x)))*(1-finish.a*influence);
+   specular=influence*(.026+.046*mark+.06*rubber)*spec*(1-finish.a);
    break;
  }
  color*=1-.67*taxi.y;
- color=lerp(color,float3(.97,.61,.025),taxi.x);
+ color=lerp(color,float3(.97,.61,.025)*wetDiffuse(conditions.y,wetPaint),taxi.x);
+ wet.y=lerp(wet.y,.77*conditions.y,taxi.x);
+ wet.zw*=1-.57*taxi.x;
  return specular;
 }

@@ -11,6 +11,29 @@ Select Earth and one of the airport entries in the launcher. The existing Salt L
 
 **Scenery settings > Runway detail** controls surface shading. Low keeps the major markings, pavement, joints, weathering and touchdown deposits. Balanced adds aggregate, repairs and fine cracks. High adds microtexture, transverse grooves and normal variation. The equivalent command line option is `--runway-detail 0`, `1` or `2`. Geometry, tire contact and markings are independent of the quality setting.
 
+Runway and approach lights now fade between 22 and 32 km of slant range. In clear daylight, approach aids remain active while runway edge lamps stay off. Beam direction, terrain and reduced visibility can shorten the useful range. See [airport lighting](../developer/Airport-Lighting.md) for details.
+
+## Northern Utah
+
+Use the Earth destination list in Sim2027 or World Editor. For example, run `Run-Sim2027.cmd --entry kogd` to face Ogden runway 03. Starts are on the centreline beyond the landing threshold, including any displacement. These airports use Mountain Time.
+
+| Airport | Runway ends and entry IDs |
+| --- | --- |
+| Ogden-Hinckley | 03 `kogd`, 21 `kogd21`, 17 `kogd17`, 35 `kogd35` |
+| South Valley Regional | 16 `ksvr`, 34 `ksvr34` |
+| Skypark | 17 `kbtf`, 35 `kbtf35` |
+| Logan-Cache | 17 `klgu`, 35 `klgu35`, 10 `klgu10`, 28 `klgu28` |
+| Heber Valley | 04 `khcr`, 22 `khcr22` |
+| Brigham City Regional | 17 `kbmc`, 35 `kbmc35` |
+| Spanish Fork Municipal | 12 `kspk`, 30 `kspk30` |
+| Morgan County | 03 `42u`, 21 `42u21` (unlit runway) |
+| Tooele Valley | 17 `ktvy` (MALSR and right PAPI), 35 `ktvy35` |
+| Wendover | 08 `kenv`, 26 `kenv26`, 12 `kenv12`, 30 `kenv30` |
+
+These fields include mapped taxi routes, aprons, markings, lighting and simplified airport buildings. Survey coverage varies. Ogden, Logan, Brigham City, Morgan County and Wendover lie beyond the original Salt Lake elevation inset. Runway interiors and taxi grades are interpolated. See [data sources and limitations](../../airports/NOTICE.md).
+
+The shared Earth renderer can stream optional aerial insets from `PlanetaryContent/Earth/Regions/NorthernUtah`. Without them the existing regional or global imagery remains visible. Run `python tools/terrain/northern_utah_imagery.py` from the repository root to download and cook the ten insets and wider approach imagery. Append `--fields KBMC KSPK 42U KTVY KENV` to cook just the second group. Restart the apps after changing scenery. Verify starts and capture runway and overhead views with `build\Release\Sim2027.exe --airport-test northern-utah`.
+
 ## Provo Municipal and Utah cities
 
 Launch with `Run-Sim2027.cmd --entry kpvu` for runway 13 at Provo. Use `kpvu31`, `kpvu18` or `kpvu36` for the other ends and `provo` for an aerial view downtown. All five use Mountain Time.
@@ -19,7 +42,7 @@ The Provo inset covers 111.746?W to 111.630?W and 40.196?N to 40.256?N. Four Jul
 
 **Scenery settings ? City buildings** controls mapped buildings around Provo and central Salt Lake City. Off hides the city layer, Low draws the largest quarter of each tile, Balanced draws the largest three quarters and High draws all eligible footprints. Airport structures stay visible. The city layer includes 19,401 Provo-area and 10,545 central Salt Lake footprints. Of these, 1,081 have usable height or storey information. Other heights are estimated from area. Models have flat roofs, simplified walls and no collision. Coverage is limited to mapped closed ways, excluding small outbuildings and complex multipolygon relations.
 
-To recreate the pack, fetch the [Utah OSM extract](https://download.geofabrik.de/north-america/us/utah.html) as `build/utah.osm.pbf`. Run `python tools/scenery/provo.py`, `python tools/scenery/city_buildings.py`, `python tools/scenery/airport_scenery.py KPVU`, then `python -c "from island_airports import cook,Path; cook(Path('airports/KPVU'))"`. Run `python tools/terrain/provo_imagery.py` with the Utah base imagery installed, then `python tools/packaging/manifest.py --create`. The tools use osmium, Shapely 2.1+, NumPy, SciPy, Pillow, rasterio, requests and ispc_texcomp. A newer extract may change the counts. See [source credits](../../licenses/airports-NOTICE.md).
+To recreate the pack, fetch the [Utah OSM extract](https://download.geofabrik.de/north-america/us/utah.html) as `build/utah.osm.pbf`. Run `python tools/scenery/provo.py`, `python tools/scenery/city_buildings.py`, `python tools/scenery/airport_scenery.py KPVU`, then `python -c "from island_airports import cook,Path; cook(Path('airports/KPVU'))"`. Run `python tools/terrain/provo_imagery.py` with the Utah base imagery installed, then `python tools/packaging/manifest.py --create`. The tools use osmium, Shapely 2.1+, NumPy, SciPy, Pillow, rasterio, requests and ispc_texcomp. A newer extract may change the counts. See [source credits](../../airports/NOTICE.md).
 
 ## Hawaiian runway starts
 
@@ -37,7 +60,7 @@ The airport code starts at ground level. The original island entries remain avai
 
 Try `Run-Sim2027.cmd --entry phog --vehicle F15D` or `Run-Sim2027.cmd --entry phnl --time 21:00`. The fourteen paved strips include different marking classes, widths and displaced thresholds. Honolulu's two water routes remain water. At intersections the earlier runway in Airport.xml has elevation priority and blends into the crossing profile.
 
-Hawaiian GroundMap="Local" airports use a north-up TXY2 map with local dimensions, projection scale and elevation datum. Run `python tools/scenery/island_airports.py` with NumPy, Pillow, SciPy, Shapely 2 and the regional Hawaii elevation pack to regenerate Ground.bin from the bundled Layout.json and GeoJSON files. See [source credits and license](../../licenses/airports-NOTICE.md). Taxiway widths, shoulders, hold locations and apron boundaries include estimates. Minor pavement and parking detail varies with map coverage.
+Hawaiian GroundMap="Local" airports use a north-up TXY2 map with local dimensions, projection scale and elevation datum. Run `python tools/scenery/island_airports.py` with NumPy, Pillow, SciPy, Shapely 2 and the regional Hawaii elevation pack to regenerate Ground.bin from the bundled Layout.json and GeoJSON files. See [source credits and license](../../airports/NOTICE.md). Taxiway widths, shoulders, hold locations and apron boundaries include estimates. Minor pavement and parking detail varies with map coverage.
 
 ## Lighting and signs
 
@@ -69,7 +92,7 @@ To edit the ground layout, update the GeoJSON files and the path/hold definition
 
 ## Authoring
 
-The simulator loads `airports/*/Airport.xml` at startup. Edit KSLC and restart to see changes. A straight Runway uses a local east/north frame with distance measured from Start toward End. All distances are metres. The designations use two digits with an optional L, R or C.
+The simulator loads `airports/*/Airport.xml` at startup. Edit [KSLC](../../airports/KSLC/Airport.xml) and restart to see changes. A straight Runway uses a local east/north frame with distance measured from Start toward End. All distances are metres. The designations use two digits with an optional L, R or C.
 
 - **Start and End** elements give decimal WGS84 Lon and Lat and Elevation in metres above mean sea level. Displaced moves the landing threshold inward. Pad extends the graded area beyond the runway end for chevrons.
 - **Profile** provides Quarter, Mid and ThreeQuarter centre elevations at 25%, 50% and 75% of the physical length. Omitted values use a linear interpolation of the endpoint heights. A cubic Hermite curve joins the five stations.
@@ -159,6 +182,12 @@ Mapped crossings along the route receive painted crosswalks and stop lines. Spee
 
 ### Rebuild and verification
 
-Use the [Utah extract and license](../../licenses/airports-NOTICE.md) at build/utah.osm.pbf and the existing data/slc.bin terrain. With osmium, NumPy and SciPy installed, run `python tools/scenery/roads.py --extract` to refresh build/utah-roads.json.gz. Later runs of `python tools/scenery/roads.py` reuse this statewide cache. The corridor graph connects shared node IDs, respects one-way direction and retains layer tags. The generator writes data/roads.bin and the eleven `data/*-route.bin` files. Run `python tools/scenery/roadside.py --extract` after updating the Utah extract. For subsequent road builds, run `python tools/scenery/roadside.py` after `python tools/scenery/roads.py` to regenerate data/roadside.bin with Shapely 2 and the cached features in build/utah-roadside.json. For a preview, pass `--stage-utah` to both generators in order and inspect the files in build/utah-stage/. Road page offsets must match the same road build. Refresh checksums with `python tools/packaging/manifest.py --create`.
+Use the [Utah extract and license](../../airports/NOTICE.md) at build/utah.osm.pbf and the existing data/slc.bin terrain. With osmium, NumPy and SciPy installed, run `python tools/scenery/roads.py --extract` to refresh build/utah-roads.json.gz. Later runs of `python tools/scenery/roads.py` reuse this statewide cache. The corridor graph connects shared node IDs, respects one-way direction and retains layer tags. The generator writes data/roads.bin and the eleven `data/*-route.bin` files. Run `python tools/scenery/roadside.py --extract` after updating the Utah extract. For subsequent road builds, run `python tools/scenery/roadside.py` after `python tools/scenery/roads.py` to regenerate data/roadside.bin with Shapely 2 and the cached features in build/utah-roadside.json. For a preview, pass `--stage-utah` to both generators in order and inspect the files in build/utah-stage/. Road page offsets must match the same road build. Refresh checksums with `python tools/packaging/manifest.py --create`.
 
 Run `build\Release\Sim2027.exe --airport-test` to sample the eleven Utah routes every two meters and capture entry views in build/. The Components test starts the Corvette and checks tire surface and acceleration at each entry. It also compares the spline with the visible centerline mesh and runs a controlled Corvette suspension test on a 285 m section of each route at 12, 22 and 30 m/s. The test prescribes horizontal speed and measures vertical acceleration, suspension compression and wheel loads after two seconds of settling.
+
+## Northern Utah road expansion
+
+With the optional Utah roads pack installed, restart the simulator and use Shared. Try Airport Road at Heber, I-80 across the salt flats or US 89 in Logan Canyon. The simulator loads nearby sections automatically. Reducing road detail limits how much stays loaded. If the pack is absent the original roads remain available.
+
+Selected highways and airport approaches have graded driving surfaces. Smaller streets can be visual only. Streetlights and speed signs are approximate. Some crossings share a surface even where the real roads pass above one another. The pack adds no new navigation routes.

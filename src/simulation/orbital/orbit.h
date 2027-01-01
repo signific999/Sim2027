@@ -103,7 +103,15 @@ struct OrbitAtlas {
         east=heading=lift=vx=vz=vy=descent=0;
         north=site==2?-130.f:site==1?23.f:0;
         if(site==1)heading=1.02f;
-        tilt=-.12f;ride=Foot;
+        if(site==3||site==4){
+            heading=float((site==3?195:240)*rad);
+        }
+        tilt=site==3?-.31f:site==4?-.21f:-.12f;ride=Foot;
+        if(site>=5 && site<5+int(size(titanLookouts))){
+            auto &view=titanLookouts[site-5];
+            heading=float(view.heading*rad);
+            tilt=float(view.pitch*rad);
+        }
     }
     void mode(Ride r){
         ride=r;vx=vz=vy=0;speed=14;
@@ -111,10 +119,10 @@ struct OrbitAtlas {
         if(r==Probe){home();ride=Probe;descent=0;lift=400000;tilt=-.52f;}
     }
     string titanStatus()const{
-        const char* zone=site==0?"Huygens":site==1?"Dunes":"Northern shore";
+        const char* zone=site==0?"Huygens":site==1?"Dunes":site==2?"Northern shore":site==3?"Vid Flumina":site==4?"Ligeia Mare":titanLookouts[site-5].label;
         const char* vehicle=ride==Probe?(descent<14?"Entry":descent<35?"Main chute":"Stabilizer chute"):
             ride==Rotor?"Rotor":ride==Wing?"Wing":"Walk";
-        return string("  |  ")+zone+"  "+vehicle+"  "+to_string(int(lift))+" m   1-3 Sites  F Rotor  G Wing  P Descent  Home Walk";
+        return string("  |  ")+zone+"  "+vehicle+"  "+to_string(int(lift))+" m   1-8 Sites  F Rotor  G Wing  P Descent  Home Walk";
     }
     void advanceTitan(float dt,float thrust,float side,float climb){
         if(ride==Probe){
@@ -134,7 +142,7 @@ struct OrbitAtlas {
             float x=east+dt*(thrust*sinf(heading)+side*cosf(heading));
             float z=north+dt*(thrust*cosf(heading)-side*sinf(heading));
             lift=clamp(lift+dt*(8+lift*.85f)*climb,0.f,float(bodyRadius(Body::Titan)*5));
-            if(site!=2||ground(x,z)>.05f){east=x;north=z;}
+            if(!titanBasin(x,z)||ground(x,z)>.05f){east=x;north=z;}
             return;
         }
         float y=floor+lift;
@@ -158,12 +166,26 @@ struct OrbitAtlas {
             vy=0;if(!lift&&ride==Wing)ride=Rotor;
         }
     }
+    void selectTitanSite(GPU &g,int slot){
+        site=slot;land(g);
+        // Start above the bank so the waterway is visible. Home still
+        // returns to walking on the same patch of dry ground.
+        if(site==3||site==4){
+            mode(Rotor);
+            lift=site==3?170.f:95.f;
+            heading=float((site==3?225:144)*rad);
+            tilt=site==3?-.56f:-.32f;
+        }else if(site>=5){
+            mode(Rotor);
+            lift=titanLookouts[site-5].hover;
+        }
+    }
     void titanInput(GPU &g,float dt){
         auto key=[](int k){return (GetAsyncKeyState(k)&0x8000)!=0;};
         int button=0;
-        for(int k:{49,50,51,70,71,80,36})if(key(k))button=k;
+        for(int k:{49,50,51,52,53,54,55,56,70,71,80,36})if(key(k))button=k;
         if(button&&button!=lastKey){
-            if(button>='1'&&button<='3'){site=button-'1';land(g);}
+            if(button>='1'&&button<='8')selectTitanSite(g,button-'1');
             if(button=='F'&&ride!=Probe)mode(Rotor);
             if(button=='G'&&ride!=Probe)mode(Wing);
             if(button=='P'){site=0;land(g);mode(Probe);}
@@ -282,24 +304,41 @@ struct OrbitAtlas {
         g.ridgeValid=false;
         page=move(next);
     }
-    float terrainAt(double lon,double lat)const{
+    bool titanBasin(float x,float z)const{
+        if(id!=13)return false;
+        if(page&&(page->hydroMask&(1u<<12)))return true; // contact is always in the central square
+        return site==2 && localField() &&
+            max(abs(x+(page?page->ox:0)),abs(z+(page?page->oz:0)))<1800;
+    }
+    bool titanPassable(double lon,double lat)const{
+        auto [x,z]=chart().xy(lon,lat);
+        if(page&&max(abs(x),abs(z))<=1250)return !titanBasin(x,z)||ground(x,z)>.05f;
+        auto [s,t]=homeChart().xy(lon,lat);
+        if(site==2&&localField()&&max(abs(s),abs(t))<1800)return terrainAt(lon,lat)>.05f;
+        return !survey||survey->hydro.distance(lon,lat)>=roaming::TitanHydro::reach||terrainAt(lon,lat)>.05f;
+    }
+    // Wheels use the underlying signed bed through both authored and
+    // streamed regions. Cameras and walking keep the liquid surface.
+    float terrainAt(double lon,double lat,bool bed=false)const{
         auto [x,z]=chart().xy(lon,lat);
         if(global()&&max(abs(x),abs(z))>(page?1250:1100)){
             auto [sx,sz]=homeChart().xy(lon,lat);
             float range=survey&&survey->continuous?float(hypot(sx,sz)):float(max(abs(sx),abs(sz)));
-            if(localField()&&range<1100)return nativeGround(sx,sz);
+            if(localField()&&range<1100)return nativeGround(sx,sz,bed);
             if(!survey)survey=make_shared<roaming::Source>(Body(id+3));
             float h=float(survey->height(lon,lat,true));
+            if(!bed&&id==13&&survey->hydro.distance(lon,lat)<roaming::TitanHydro::reach)return max(0.f,h);
             float u=clamp((range-1100)/700,0.f,1.f);
             h=survey->regionalHeight(sx,sz,h);
             if(!localField()||u>=1)return h;
-            float authored=nativeGround(sx,sz);
-            return authored+(h-authored)*u*u*(3-2*u);
+            float authored=nativeGround(sx,sz,true);
+            float blended=authored+(h-authored)*u*u*(3-2*u);
+            return !bed&&id==13&&site==2?max(0.f,blended):blended;
         }
-        return ground(clamp(x,-2047.f,2046.f),clamp(z,-2047.f,2046.f));
+        return ground(clamp(x,-2047.f,2046.f),clamp(z,-2047.f,2046.f),bed);
     }
-    float ground(float x,float z)const{
-        if(!page)return nativeGround(clamp(x,-2047.f,2046.f),clamp(z,-2047.f,2046.f));
+    float ground(float x,float z,bool bed=false)const{
+        if(!page)return nativeGround(clamp(x,-2047.f,2046.f),clamp(z,-2047.f,2046.f),bed);
         auto vertex=[&](float a,float b){
             float s=a+page->ox,t=b+page->oz;
             float w=clamp(((survey&&survey->continuous?hypotf(s,t):max(abs(s),abs(t)))-1100)/700,0.f,1.f);
@@ -308,7 +347,7 @@ struct OrbitAtlas {
                 w=w*w*(3-2*w);
                 globalHeight=nativeGround(s,t,true)*(1-w)+globalHeight*w;
             }
-            return id==13&&site==2&&max(abs(s),abs(t))<1800?max(0.f,globalHeight):globalHeight;
+            return !bed&&titanBasin(a,b)?max(0.f,globalHeight):globalHeight;
         };
         return planet::triangle(x,z,vertex);
     }
@@ -434,6 +473,7 @@ struct OrbitAtlas {
         if(id==0){phase=0;heading=float((site==1?176:site==2?284:15)*rad);tilt=-.07f;}
     }
     float nativeGround(float x,float z,bool bed=false) const {
+        if(!localField())return 0;
         int i=int(floor(x)),j=int(floor(z));
         float u=x-i,v=z-j;
         auto p=localField()+(2048+j)*4096+2048+i;
@@ -666,6 +706,7 @@ struct OrbitAtlas {
         return compose(f,c.hour,t);
     }
     Frame compose(Frame f,double hour,float t){
+        f.surfaceBody=id+3;
         fill_n(f.solar,15,XMFLOAT4{});
         if(!surface && (family(id)||id==14||id==15))f.solar[14].w=t;
         if(surface){
@@ -701,6 +742,10 @@ struct OrbitAtlas {
                 date=Astronomy_AddDays(date,advance);
             }
             systemFrame(f,date);
+            if(surface&&id==13&&page&&page->hydroMask){
+                f.cellFraction=page->hydroMask;
+                f.solar[13].w=3;
+            }
             if(surface)f.solar[14]={east,ground(east,north)+1.7f+lift,north,t};
             if(surface&&id==13)f.solar[11].w=ride==Probe?descent+1:0;
             return f;

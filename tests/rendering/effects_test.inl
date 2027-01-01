@@ -78,6 +78,41 @@ if(mode=="--effects-test"){
     start("Bavaria");
     auto &s=*scene.driver();
     advance(60);
+    {
+        auto &v=s.vehicle;
+        auto savedOrigin=s.origin;
+        auto savedVelocity=v.body.velocity;
+        auto savedWheels=v.spec.wheels;
+        auto savedWeather=gpu.weather.ground;
+        auto &g=gpu.weather.ground;
+        g.mode=2;g.snow=0;g.wet=1;g.radius=0;
+        v.body.velocity=v.body.attitude.rotate(X)*26;
+        fx.pool.clear();fx.detail=2;
+        for(auto &wheel:v.spec.wheels){
+            wheel.load=v.body.mass*9.81/v.spec.wheels.size();
+            wheel.surface=Surface::Pavement;wheel.groundSpeed=26;wheel.slipSpeed=0;
+            wheel.tireSurface={1,0};
+        }
+        for(int i=0;i<36;i++){
+            s.origin.translate(v.body.velocity.x/60,v.body.velocity.y/60);
+            fx.update(scene.units,world,camera,1./60);
+        }
+        check(!fx.pool.empty() && fx.pool.size()<=fx.budget()/2,"Rolling spray count");
+        for(auto &p:fx.pool)check((p.kind==fx.Spray||p.kind==fx.Drop) && p.gravity>0,"Rolling smoke");
+        capture("spray");
+        auto sprites=gpu.sprites;
+        gpu.sprites.clear();
+        auto frame=camera.frame(world,1.6f,0);
+        gpu.render(target.Get(),frame);
+        dump(gpu,target,"build/fx-no-spray.rgba");
+        check(readFile("build/fx-spray.rgba")!=readFile("build/fx-no-spray.rgba"),"Invisible tire spray");
+        auto selectGround=[&](int on){if(on)gpu.sprites=sprites;else gpu.sprites.clear();};
+        const char *groundLabel="Tire spray vs no particles";
+#include "tests/rendering/ground_benchmark.inl"
+        s.origin=savedOrigin;v.body.velocity=savedVelocity;v.spec.wheels=savedWheels;
+        g=savedWeather;fx.pool.clear();fx.detail=3;
+        scene.draw(camera,gpu,world,false);
+    }
     fx.damage(0,s,{1.4,0,.55},1,true);
     advance(16);capture("impact");
     advance(140);capture("fire");
@@ -102,7 +137,21 @@ if(mode=="--effects-test"){
         for(int i=0;i<60;i++)fx.update(scene.units,world,camera,1./60);
         check(!fx.pool.empty(),"wheel smoke and dust");fx.pool.clear();
     }
-    wheel.load=0;
+    wheel.surface=Surface::Pavement;
+    wheel.tireSurface={1,0};
+    for(int i=0;i<60;i++)fx.update(scene.units,world,camera,1./60);
+    check(!fx.pool.empty() && all_of(fx.pool.begin(),fx.pool.end(),[&](auto &p){return p.kind==fx.Spray;}),
+          "Wet skid produced smoke");
+    fx.pool.clear();
+    wheel.tireSurface={1,1};
+    for(int i=0;i<60;i++)fx.update(scene.units,world,camera,1./60);
+    check(fx.pool.empty(),"Snow-covered tire emitted water or smoke");
+    wheel.tireSurface={1,0};wheel.groundSpeed=0;
+    fx.update(scene.units,world,camera,.1);
+    check(fx.pool.empty(),"Parked tire spray");
+    wheel.load=0;wheel.groundSpeed=25;
+    fx.update(scene.units,world,camera,.1);
+    check(fx.pool.empty(),"Unloaded tire spray");
     car.immersion=.15;car.vehicle.body.velocity={0,0,-15};
     fx.update(scene.units,world,camera,1./60);
     check(!fx.pool.empty(),"water entry");

@@ -123,7 +123,7 @@ static void weatherPage(HWND w)
         int id = GetDlgCtrlID(h);
         if (id == 1777)
             break;
-        if (id >= 1750 && id <= 1754)
+        if (id >= 1750 && id <= 1755)
             page = id - 1750;
         if (page >= 0)
             ShowWindow(h, page == active ? SW_SHOWNA : SW_HIDE);
@@ -410,9 +410,9 @@ try
         HWND tabs = GetDlgItem(w, 1740);
         RECT area;
         GetClientRect(tabs, &area);
-        TabCtrl_SetItemSize(tabs, (area.right - 20) / 5, area.bottom - 5);
+        TabCtrl_SetItemSize(tabs, (area.right - 20) / 6, area.bottom - 5);
         int index = 0;
-        for (auto name : {"Overview", "Clouds", "Wind && Water", "Visibility", "Advanced"})
+        for (auto name : {"Overview", "Clouds", "Wind && Water", "Visibility", "Advanced", "Ground"})
         {
             TCITEMA tab{};
             tab.mask = TCIF_TEXT;
@@ -428,6 +428,8 @@ try
             append(w, 1730, n);
         for (auto n : SkyWeather::windModes)
             append(w, 1734, n);
+        for (auto n : {"Off", "Calendar snowline", "Fixed snowline"})
+            append(w, 1850, n);
         for (auto n : {"Custom everywhere", "Custom near departure", "Natural weather"})
             append(w, 1700, n);
         for (auto n : cloudNames)
@@ -449,6 +451,12 @@ try
             cfg->seaState = 1;
             cfg->ignoreScenarioWeather = false;
         }
+        const auto &g = weather.ground;
+        choose(w, 1850, g.mode);
+        number(1851,g.line); number(1852,g.snow); number(1853,g.wet); number(1854,g.cleared);
+        number(1855,g.lat); number(1856,g.lon); number(1857,g.radius); number(1858,g.fade);
+        number(1859,g.rise); number(1860,g.meltHours);
+        number(1861,g.width);
         choose(w, 1206, cfg->seaState);
         choose(w, 1720, weather.airPreset);
         choose(w, 1730, weather.clarity);
@@ -617,6 +625,21 @@ try
     };
     Launch next = *cfg;
     auto &a = next.weather;
+    auto &g = a.ground;
+    g.mode = sel(w,1850);
+    if (g.mode) {
+        g.line = field(5,1851,-1000,10000,"snowline in metres");
+        g.snow = field(5,1852,0,1,"snow");
+        g.wet = field(5,1853,0,1,"wetness");
+        g.cleared = field(5,1854,0,1,"plowing");
+        g.lat = field(5,1855,-90,90,"latitude");
+        g.lon = field(5,1856,-180,180,"longitude");
+        g.radius = field(5,1857,0,10000,"radius in km");
+        g.rise = field(5,1859,0,3000,"snowline rise in metres");
+        g.meltHours = field(5,1860,.1f,168,"melt time in hours");
+        g.width = field(5,1861,1,10000,"snow transition width in metres");
+        g.fade = field(5,1858,.1f,g.radius ? g.radius : 10000.f,"edge fade in km");
+    }
     a.clarity = sel(w, 1730);
     a.windMode = sel(w, 1734);
     a.windKts = -1;
@@ -676,7 +699,9 @@ try
     a.layers = IsDlgButtonChecked(w, 1717) == BST_CHECKED;
     next.ignoreScenarioWeather = IsDlgButtonChecked(w, 1719) == BST_CHECKED;
     a.validate();
-    next.saveDensity();
+    if(!next.editor.active)next.saveDensity();
+    else if(a.airPreset!=cfg->weather.airPreset || a.clarity!=cfg->weather.clarity)
+        next.editor.fog=true;
     *cfg = move(next);
     EndDialog(w, 1);
     return TRUE;

@@ -63,19 +63,28 @@ void updateRidge(const Frame& f,XMFLOAT4* params){
     double lat=f.geo.y+(f.cellFraction>>16)/1073741824.;
     float east=float(remainder(lon-ridgeOrigin.x,360.))/max(1.e-7f,ridgeOrigin.z);
     float north=float(lat-ridgeOrigin.y)/max(1.e-7f,ridgeOrigin.w);
-    if(!ridgeValid || hypotf(east,north)>750 || abs(axis.z-ridgeAxis.z)>.0002f ||
-       hypotf(axis.x-ridgeAxis.x,axis.y-ridgeAxis.y)>.0003f ||
-       ridgePatch.z!=f.patch.z || ridgePatch.w!=f.aerialOrigin.x || ridgePatch.x!=f.patch.x || ridgePatch.y!=f.patch.y){
-        float c=cosf(f.geo.y*.01745329252f),q=sqrtf(1-.00669438f*(1-c*c));
-        ridgeOrigin={f.geo.x,f.geo.y,q/(111319.49f*c),q*q*q/110574.28f};
-        if(f.patch.z!=1){
-            float deg=57.295779513f/planetRadius;
-            ridgeOrigin={f.geo.x,f.geo.y,deg/c,deg};
+    // On Earth aerialOrigin is the observer's UV in the aerial photo.
+    // Only Moon/Mars use it to locate a terrain survey. Keep a fixed
+    // Earth caster grid while the receiver moves, even on sun updates.
+    bool earth=f.patch.z==1;
+    bool recenter=!ridgeValid || ridgePatch.z!=f.patch.z || hypotf(east,north)>750;
+    bool changed=ridgePatch.x!=f.patch.x || ridgePatch.y!=f.patch.y ||
+                 (!earth && ridgePatch.w!=f.aerialOrigin.x);
+    if(recenter || changed || abs(axis.z-ridgeAxis.z)>.0002f ||
+       hypotf(axis.x-ridgeAxis.x,axis.y-ridgeAxis.y)>.0003f){
+        if(recenter || !earth){
+            float c=cosf(f.geo.y*.01745329252f),q=sqrtf(1-.00669438f*(1-c*c));
+            ridgeOrigin={f.geo.x,f.geo.y,q/(111319.49f*c),q*q*q/110574.28f};
+            if(!earth){
+                float deg=57.295779513f/planetRadius;
+                ridgeOrigin={f.geo.x,f.geo.y,deg/c,deg};
+            }
+            east=float(lon-f.geo.x)/ridgeOrigin.z;
+            north=float(lat-f.geo.y)/ridgeOrigin.w;
         }
         ridgeAxis=axis;
-        ridgePatch=f.patch;ridgePatch.w=f.aerialOrigin.x;
-        east=float(lon-f.geo.x)/ridgeOrigin.z;
-        north=float(lat-f.geo.y)/ridgeOrigin.w;
+        ridgePatch=f.patch;
+        ridgePatch.w=earth?0.f:f.aerialOrigin.x;
         ridgeValid=true;
         ++ridgeUpdates;
         dispatchRidge(f,3072);

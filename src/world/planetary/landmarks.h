@@ -21,6 +21,8 @@ inline vector<Landmark> stock(){
     {Body::Io,12.97,51.20,"LOKI PATERA",3459},
     {Body::Europa,9.70,87.30,"CONAMARA CHAOS",1282},
     {Body::Titan,7.00,161.00,"SELK",14334},
+    {Body::Titan,72.90,117.75,"VID FLUMINA",15088},
+    {Body::Titan,79.70,112.10,"LIGEIA MARE",14400},
     {Body::Ganymede,45.00,-127.00,"GALILEO REGIO",2076},
     {Body::Callisto,14.70,-56.00,"VALHALLA",6284},
     {Body::Enceladus,-86.91,129.46,"BAGHDAD SULCUS",14248},

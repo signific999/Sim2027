@@ -9,9 +9,12 @@ function filter(button) {
   const group = button.textContent;
   for (const option of controls) option.setAttribute('aria-pressed', String(option === button));
   for (const item of document.querySelectorAll('[data-group]')) {
+    if (!item.dataset.group) continue;
     item.hidden = group !== 'All' && group !== item.dataset.group;
   }
   if (comparison) {
+    document.querySelector('#switzerland').hidden = group !== 'Switzerland';
+    document.querySelector('#flight').hidden = group !== 'Flight';
     routes.hidden = group !== 'Roads';
     comparison.hidden = group !== 'Atmosphere';
   }

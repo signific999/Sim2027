@@ -14,6 +14,11 @@ struct TileLayer {
     double west,north,spanX,spanY;
     bool airport;
     std::shared_ptr<MappedAsset> asset;
+    bool pyramid=false;
+    // Effective metres above sea level at which the optical fade is complete.
+    double releaseHeight()const{
+        return pyramid ? std::min(65000.,spanY*111000/(rows*512.)*2000.) : 10000.;
+    }
 };
 struct Window {
     int layer,x,y,width,height;
@@ -49,11 +54,11 @@ struct TileCatalog {
             if(file->size()<52 || std::memcmp(p,"ET01",4))throw std::invalid_argument("bad header");
             auto number=[p]<class T>(int offset,T){T n;std::memcpy(&n,p+offset,sizeof n);return n;};
             TileLayer l{number(4,0),number(8,0),number(12,0),number(16,0.),number(24,0.),
-                number(32,0.),number(40,0.),number(48,0)==1,file};
+                number(32,0.),number(40,0.),number(48,0)==1,file,number(48,0)==2};
             if(l.columns<1||l.rows<1||size_t(l.columns)*l.rows>4096 ||
                file->size()!=52+tileBytes*l.columns*l.rows || !(l.west>=-180 && l.spanX>0 &&
                l.west+l.spanX<=180 && l.north<=90 && l.spanY>0 && l.north-l.spanY>=-90) ||
-               (number(48,0)!=0 && !l.airport) || layers.size()>=128)
+               (number(48,0)!=0 && !l.airport && !l.pyramid) || layers.size()>=128)
                 throw std::invalid_argument("bad extent or payload");
             if(l.airport && (airport||l.columns!=32||l.rows!=22||std::abs(l.west+111.999)>1e-8||
                 std::abs(l.north-40.811)>1e-8||std::abs(l.spanX-.116)>1e-8||std::abs(l.spanY-.060)>1e-8))
@@ -68,17 +73,39 @@ struct TileCatalog {
     }
     Selection select(double lon,double lat,double h,double budget,int quality,const Selection& active={})const{
         Selection out;
-        if(h>10000||quality<=0)return out;
+        if(h>65000||quality<=0||!std::isfinite(lon)||!std::isfinite(lat)||!std::isfinite(h))return out;
+        lon=std::remainder(lon,360.);
         int extent=budget>=16000?12:budget>=8000?8:budget>=5000?6:4;
         int available=extent*extent;
+        // ET01 mode 2 reserves pages for the coarser photographs under a
+        // fine inset. Keep parents visible when the shader fades a window
+        // at its boundary or a high-altitude view minifies the local image.
+        auto nearby=[&](const TileLayer& a){
+            double u=(lon-a.west)*a.columns/a.spanX,v=(a.north-lat)*a.rows/a.spanY;
+            return h<=a.releaseHeight() && u>=-1.5 && v>=-1.5 &&
+                   u<=a.columns+1.5 && v<=a.rows+1.5;
+        };
+        int remaining=0;
+        for(auto &a:layers)if(a.pyramid && nearby(a))++remaining;
         for(int i=int(layers.size())-1;i>=0 && available;--i){
             const auto& a=layers[i];
+            if(!a.pyramid && h>a.releaseHeight())continue;
             if(a.airport && quality<2)continue;
             double u=(lon-a.west)*a.columns/a.spanX,v=(a.north-lat)*a.rows/a.spanY;
             if(u < -extent || v < -extent || u>a.columns+extent || v>a.rows+extent)continue;
-            int width=std::min({extent,a.columns,available}),height=std::min({extent,a.rows,available/width});
-            int x=std::clamp(int(std::round(u/2))*2-width/2,0,a.columns-width);
-            int y=std::clamp(int(std::round(v/2))*2-height/2,0,a.rows-height);
+            int share=available;
+            if(a.pyramid){
+                if(!nearby(a))continue;
+                share=available/remaining--;
+                if(share<4)continue;
+            }
+            int side=a.pyramid?int(std::sqrt(double(share))):extent;
+            int width=std::min({side,a.columns,share}),height=std::min({extent,a.rows,share/width});
+            auto origin=[&](double p,int width,int count){
+                int start=a.pyramid?int(std::round(p-width*.5)):int(std::round(p/2))*2-width/2;
+                return std::clamp(start,0,count-width);
+            };
+            int x=origin(u,width,a.columns),y=origin(v,height,a.rows);
             // Keep the resident window while the camera is in its central
             // half. A short turn or taxi across a quantization boundary
             // should not replace all of the overlapping pages.

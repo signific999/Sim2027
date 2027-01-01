@@ -1,6 +1,8 @@
 # Sim2027 World Editor
 
-Run `Run-WorldEditor.cmd`. Choose a destination from **Entries** under its planet or moon, then click **New scenario** (Ctrl+N). Select a vehicle in the Library and click the ground, water or a carrier deck. Set its starting conditions and click **Add vehicle**. Press Tab for an overhead view.
+Run `Run-WorldEditor.cmd`. Choose a destination from **Explorer > Worlds** under its planet or moon, then click **New scenario** (Ctrl+N). Select a vehicle in the Library and click the ground, water or a carrier deck. Set its starting conditions and click **Add vehicle**. Press Tab for an overhead view.
+
+Click **Units** on the bottom status bar or use **View > Units** to switch between Metric (m, km, m/s) and Imperial (ft, mi, mph). The editor remembers your choice and shares it with Sim2027. Weather controls use the same units, including manual wind speed. Changing the display leaves stored measurements unchanged. The **Scenario** page edits raw XML attributes in their file units.
 
 Shared is the default Earth renderer. The window title shows the active
 renderer. For one Classic comparison session run
@@ -8,29 +10,53 @@ renderer. For one Classic comparison session run
 to Shared. The simulator has its own **Earth renderer** selector in
 **Graphics & Scenery**.
 
+## Toolbar and shortcuts
+
+**Atmosphere** toggles fog and haze. **Clouds** toggles the cloud preview. Switch to perspective with Tab to see both. Drag a slider for a quick adjustment or click its value to type a precise number. The entry, vehicle and scenery dialogs also pair sliders with numeric fields for coordinates and angles. Floating vehicles have a throttle slider. Boxes have separate red, green and blue sliders.
+
+Use **File** for scenarios. Ctrl+O reveals installed scenarios in Explorer. Open one as a copy, then use Ctrl+Shift+S to save under a new name. Ctrl+W closes the draft. **Edit** contains scenario commands and history. Select an unlocked object to see its tools. **Move** limits dragging to position, **Rotate** uses the heading ring on vehicles and boxes, and **Scale** resizes boxes. **Select** restores the usual handles. F1 opens the controls reference.
+
+## Launch Sim2027 from the editor
+
+F5 opens the entry chooser when no scenario is open. With a draft open, F5 saves and runs that scenario. To start elsewhere without launching the draft, use **Simulation > Launch from entry...** or **Set start** (Ctrl+F5). While picking, Enter or F5 opens the simulator at the selected start.
+
+1. Set the date, time, clouds, visibility, wind, sea state and [ground conditions](Weather.md#ground-seasons-and-local-snow) in the editor. For a sharper snowline, reduce **Snow width**. The default is 60 m (about 197 ft) across the entire transition.
+2. Choose **Set start** on the toolbar. In perspective or map view, click an entry marker or its label to use a named start. To create a temporary point, press on the terrain and drag toward a landmark, along a road or down a runway. A single click uses the current view heading.
+3. The teal pin marks the start. The gold arrow shows the direction of travel. Drag its tip to adjust heading without moving the pin. Click elsewhere to reposition. Select **Open simulator** or press **Enter** when ready. Press **Esc** to cancel.
+4. In the normal simulator launcher, leave **Free camera** selected or pick a vehicle and startup profile. Choose desktop or VR as usual. Picking a vehicle keeps the chosen entry. Run remembers the category, vehicle, startup profile and livery for future WorldEditor launches. Browsing another category leaves Free camera active if the selected vehicle is outside the filter. Select a tile to load its preview. Orbital entries use Free camera and preserve the last surface selection.
+
+A temporary start defaults to 2 m (6.56 ft) above the surface and level pitch. Use the toolbar **–** and **+** controls for height. Hold Shift for 100-unit steps. **Details** lets you enter exact coordinates, clearance, heading, pitch and time zone. Hold **Ctrl+Shift** and right-click the terrain to preview a start. Plain right-drag looks around, even during placement.
+
+A **Picked point** belongs to the running simulator session and its resume checkpoint. It creates no entry or scenario file. When you pick a mapped road bridge from above, the pin reads **Bridge deck** and the simulator measures the start from the deck. Picking beneath the span leaves the surface below available. The point follows the underlying surface, so check for obstructions and choose suitable terrain for the vehicle. Orbital-only worlds support named orbital entries. **Simulation > Launch from entry...** still opens the full list directly.
+
+The editor stays open. The simulator uses the same instant, displayed in the destination's time zone. The handoff includes unsaved weather edits, visibility and cloud switches, ground melt progress, water settings, building preview and Earth atmosphere and exposure settings. The selected entry supplies position, heading, pitch and clearance. Starting a new simulation resets animated effects. Map mode, survey overlays, scenario vehicles and the editor camera's flight path stay in the editor.
+
+The handoff requires a matching Sim2027.exe beside WorldEditor.exe. It starts a fresh session without changing the normal launcher's remembered entry or vehicle. Choosing a scenario in the launcher instead gives that scenario control of the start and vehicles.
+
 ## Recorded sessions
 
 Choose **Live > Open recording** to review a saved flight without running the simulator. See [Recording and playback](Recording-and-Playback.md) for the transport, overlays and analysis controls.
 
 ## Venus
 
-Choose **Solar system → Venus → Venus - Orbital view** and use the mouse wheel to descend. **View → Venus terrain layer** cycles through survey, stereo, coverage and material diagnostics. In Natural view, use **View → Atmosphere** to toggle clouds and haze independently. See [Planetary surfaces](PlanetarySurfaces.md) for the colors and height references.
+Choose **Explorer → Worlds → Venus → Venus - Orbital view** and use the mouse wheel to descend. **View → Venus terrain layer** cycles through survey, stereo, coverage and material diagnostics. In Natural view, use **View → Atmosphere** to toggle clouds and haze independently. See [Planetary surfaces](PlanetarySurfaces.md) for the colors and height references.
 
 ## Weather and ocean preview
 
 Open **View > Atmosphere > Weather inspector** or choose **Weather** in the Inspector. Use perspective on Earth for the full preview. Click a choice to cycle through it, or type a number and press Enter. Scroll within the panel for additional controls.
 
-- **Sky** sets the pattern, cloud quality, layer heights in metres above sea level, cover from 0 to 1, density and drift. Scroll down for the ten combined sky and visibility presets.
+- **Sky** sets the pattern, cloud quality, layer heights above sea level in metres or feet, cover from 0 to 1, density and drift. Scroll down for the ten combined sky and visibility presets.
 - **Air** controls clarity, fog, haze and inversion depth. A ceiling of zero follows terrain.
 - **Wind** sets ocean roughness from Calm to Storm, whitecaps and the wind profile. The editor holds the waves at a fixed instant while you navigate. Changes to roughness still appear immediately. Manual wind drives cloud drift and can override wave height. Scenario water rules can also override the sea state.
 - **Area** sets local radius and transition, seed, evolution, seasonal variation, motion and layers.
-- **Zones** edits four atmospheric regions. Cycle the region number and choose departure, fixed coordinates or connected basin. The maximum basin radius is 90 km.
+- **Ground** previews [snow, wetness, plowing and seasonal vegetation](Weather.md#ground-seasons-and-local-snow). Use **Write ground to scenario** to save those settings into the draft independently of the sky. Undo and save work as for the cloud layer.
+- **Zones** edits four atmospheric regions. Cycle the region number and choose departure, fixed coordinates or connected basin. The maximum basin radius is 90 km (about 56 mi).
 
-Changes preview locally. **Reload startup settings** reads the simulator preferences. **Restore scenario weather** reads the active draft. **Write cloud layer to scenario** copies the Sky layer and Area values into the draft for undo and save. Renderer quality, ocean and other preview settings stay local. Existing Water and airRegion elements can be edited on the Scenario page.
+The editor restores the last weather preview when you reopen it, including visibility switches, wind, regional weather, snow, ocean settings, orbital atmosphere and exposure. **Reload startup settings** reads the simulator preferences. **Restore scenario weather** reads the active draft. **Write cloud layer to scenario** copies the Sky layer and Area values into the draft for undo and save. Renderer quality, ocean and other preview settings stay local. Existing Water and airRegion elements can be edited on the Scenario page.
 
 ### Comparing Earth's atmosphere
 
-Choose an Earth perspective view and pause the timeline near sunrise or sunset. In **View > Atmosphere**, turn off **Clouds** and **Fog and haze** to see the clear sky. Face the Sun, then turn 90° and 180° at the same altitude. The amber band should fade toward Earth's shadow. A faint pink arch can appear above the shadow.
+Choose an Earth perspective view and pause the timeline near sunrise or sunset. In **View > Atmosphere**, turn off **Clouds** and **Atmosphere (fog and haze)** to see the clear sky. Face the Sun, then turn 90° and 180° at the same altitude. The amber band should fade toward Earth's shadow. A faint pink arch can appear above the shadow.
 
 **Earth scattering** works from sea level to orbit. Clear air still scatters light over land, water and clouds. Enabling haze restores the aerosol contribution at the selected clarity. Between 48 and 65 km (about 157,500 to 213,300 feet), the renderer blends from a lookup table to direct integration along each sightline.
 
@@ -46,7 +72,7 @@ Use **Orbital atmosphere** to switch between **Previous Sim2027**, **Earth scatt
 | GlobeDemo HDR | Applies the legacy exponential curve with an exposure factor of 2 at 0 EV. |
 | Original clamp | Reproduces the original editor display, clipping values above white. |
 
-Use **Darker** and **Brighter** for half-stop changes or enter a value from −8 to +8 in **Weather > Air**. Each additional stop doubles the light before the display curve. **Reset to 0 EV** clears the adjustment. The editor keeps these preview settings until you close it. They do not change the saved scenario or the simulator settings.
+Use **Darker** and **Brighter** for half-stop changes or enter a value from −8 to +8 in **Weather > Air**. Each additional stop doubles the light before the display curve. **Reset to 0 EV** clears the adjustment. The editor restores these preview settings next session. They do not change the saved scenario or the simulator settings.
 
 ## Editing entries
 
@@ -76,7 +102,7 @@ Enable **Layers > Entry locations + headings** for pink entry markers with headi
 - Choose **Select** for combined handles, **Move** for the centre handle or **Rotate** for the ring. **Scale** works on boxes. Drag the centre right or up to enlarge, left or down to shrink. The base stays in place. Hold Shift for increments of ten percent of the starting size.
 - In Layers, hide or lock draft vehicles, boxes and lights. Locked objects remain visible but cannot be picked. Visibility is local to the editor and does not remove content from saved scenarios. Toggle draft labels and live markers separately.
 - Use each tab strip's arrow to dock the current tab on the opposite side. The minus button collapses the stack. Drag the inside border to resize. **View** reopens panels and resets the layout. F11 toggles the unobstructed viewport.
-- On Earth, click UTC next to the date to switch to local time. The closest entry within 150 km supplies its Windows zone, shown in the status bar. This approximation can cross zone boundaries. Solar means local mean solar time from longitude. The ruler stays in UTC. Type a date and time as YYYY-MM-DD HH:MM, or scrub the 24-hour ruler. Play starts at 60x. The speed button cycles through 600x, 3600x, 1x and 60x. Day controls and Now change the date. The timeline previews illumination and sky only. Simulator UTC follows the live session without changing it.
+- On Earth, click UTC next to the date to switch to local time. The closest entry within 150 km supplies its Windows zone, shown in the status bar. This approximation can cross zone boundaries. Solar means local mean solar time from longitude. The ruler follows the selected clock, including the local date. Type a date and time as YYYY-MM-DD HH:MM, or scrub the 24-hour ruler. Play starts at 60x. The speed button cycles through 600x, 3600x, 1x and 60x. Day controls and Now change the date. The timeline previews illumination and sky only. Simulator UTC follows the live session without changing it.
 - The status bar shows the surface coordinates and elevation under your cursor, or the camera location when no surface is hit. Scale is approximate in perspective.
 
 ## Vehicle starts
@@ -86,7 +112,7 @@ Use **Edit vehicle** or Enter for all starting conditions. The profile list come
 | State | Position and motion |
 | --- | --- |
 | Parked | Place on terrain and turn the heading ring. The suspension settles on the surface. |
-| Airborne | Set altitude above sea level or edit AGL in the Inspector. Drag the double arrow beside the ring to change height. Hold Shift for 10 m increments. Leave speed blank for automatic speed. Climb, pitch and bank set the starting flight path and attitude. |
+| Airborne | Set altitude above sea level or edit AGL in the Inspector. Drag the double arrow beside the ring to change height. Hold Shift for 10 m or 10 ft increments, depending on the selected units. Leave speed blank for automatic speed. Climb, pitch and bank set the starting flight path and attitude. |
 | Spaceborne | Set altitude, speed, climb, pitch and bank. |
 | Floating | Choose a buoyant vessel, click water, then set heading, speed and throttle. |
 | Deck | Place the host ship first, then select a vehicle and click the deck. Free starts use forward and port offsets with heading relative to the ship. A named station sets position and heading. Choose **Release station to move freely** to keep the current pose and enable the handles. |
@@ -96,7 +122,7 @@ Click a marker or label to inspect a vehicle. **Duplicate** (Ctrl+D) copies the 
 ## Place and edit
 
 1. Click the surface to choose a location. Press A for a vehicle, B for a box or L for a point light. The first vehicle is assigned to the pilot by default.
-2. Select a draft marker or use the list at the bottom of the Scenario menu. Press F to centre it overhead. The selected object has a white label and a turquoise handle.
+2. Select a draft marker or select an object in **Explorer > Scene**. Press F to centre it overhead. The selected object has a white label and a turquoise handle.
 3. Drag the centre to move. Drag the ring to turn a vehicle or box. Shift snaps the heading to multiples of 15 degrees. Point lights shine in every direction and have no rotation ring.
 4. Release to commit one change. Escape cancels during the drag. Ctrl+Z and Ctrl+Y undo and redo. Click a surface and press M to move the current selection to that point.
 5. Press Enter to edit properties or Delete to remove the selection. Box dimensions are width, depth and height in metres. Enter three values separated by spaces. Box height above terrain refers to the base. Light height refers to the source.
@@ -116,18 +142,9 @@ Save the copy under a new name. XML formatting and comments are not preserved. E
 
 ## Finding planetary destinations
 
-Choose a planet or moon under **Explorer → Worlds**. The selected world's
-entries appear above the world list. Click its heading to collapse or expand
-the destinations. For example, **Mercury / Entries** contains Caloris Basin,
-Prokofiev shadow floor, Discovery Rupes and the orbital view. The same
-destinations are available under **Entries → Mercury**.
+In **Explorer → Worlds**, click a world name to resume its view. Use the plus or minus beside it to browse without moving the camera. Expand regions to find their destinations. Search by world, entry name or ID across worlds. Saved views appear with **My /** alongside built-in locations. Use the **Entry** menu to create or manage saved views.
 
-Search by world name, entry name or ID to find destinations across worlds.
-Saved views appear with **My /** alongside built-in locations. Worlds with
-only an orbital destination show that view. The existing regional shortcuts
-for Earth, the Moon and Mars remain available below the world groups.
-
-The deferred performance work is in manuals/developer/WorldEditor-Performance-Plan.md.
+The deferred performance work is in [manuals/developer/WorldEditor-Performance-Plan.md](../developer/WorldEditor-Performance-Plan.md).
 
 ## Two Tomcats off Maui
 

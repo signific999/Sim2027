@@ -17,22 +17,44 @@ struct Hit
     Fn fn;
 };
 vector<Hit> hits;
+struct RangeDrag {
+    int start=0,span=0,y=0;
+    double low=0,high=0;
+    bool live=false;
+    function<void(string)> commit;
+    double value(int x)const {
+        double f=clamp((x-start)/double(span),0.,1.);
+        if(f==0 || f==1)return f==0?low:high;
+        double step=high-low<=5?.01:high-low<=20?.1:high-low<=100?.5:1.;
+        return clamp(round((low+f*(high-low))/step)*step,low,high);
+    }
+    void apply(int x)const {
+        ostringstream s;
+        s<<setprecision(15)<<value(x);
+        commit(s.str());
+    }
+} rangeDrag;
 int inspectorPage=0,weatherPage=0,regionSlot=0;
 
 int width, height, top, bottom, left, right, drag, hotX = -1, hotY = -1;
 int extent[2] = {266, 276}, tab[2] = {0, 2}, side[4] = {0, 0, 1, 1}, scroll[4] = {}, limit[4] = {};
-constexpr int worldGroup=21; // 9 fixed groups and 12 regional shortcuts
-bool collapsed[2] = {}, full = false, expanded[worldGroup+worldCount] = {true, false, true, false, true, true, true, true, true};
+enum BrowserGroup { Worlds, Airports, ScenarioFiles, Scene, LiveVehicles, Scenery, Vehicles,
+                    Regions, WorldNodes=Regions+12, WorldEntriesGroup=WorldNodes+worldCount,
+                    Landmarks=WorldEntriesGroup+worldCount, GroupCount=Landmarks+worldCount };
+bool collapsed[2] = {}, full = false;
+bool expanded[GroupCount] = {true, false, false, true, true, true, true};
 bool timeline = true;
 int rulerStart, rulerEnd;
 double midnight = 0, rate = 0;
+double rulerOffset=0;
+const Zone *rulerZone=nullptr;
 // Prefer the nearest catalogued civil zone within 150 km. Else use mean solar time.
-const Zone *viewZone()
+const Zone *pointZone(double lon,double lat)
 {
     static auto zones = timeZones();
     double best = 150000;
     const char *id = nullptr;
-    V here = Chart(v.c.lon,v.c.lat).up;
+    V here = Chart(lon,lat).up;
     for (auto &p : places)
     {
         if (p.body != Body::Earth) continue;
@@ -48,6 +70,7 @@ const Zone *viewZone()
             if (z.name == id) return &z;
     return nullptr;
 }
+const Zone *viewZone(){return pointZone(v.c.lon,v.c.lat);}
 double civilHour(SYSTEMTIME t)
 {
     return (Astronomy_MakeTime(t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,0).ut -
@@ -155,13 +178,27 @@ void duplicateVehicle(){
         return;
     }
     copySource=e;
+    pickingStart=false;startPreview={};
     placing=true;
     refresh();
+}
+bool revealScenarios=false;
+void browseScenarios(){
+    hideEdit();
+    full=false;
+    query[0].clear();
+    files=pilot::scenarios();
+    if(files.empty())throw runtime_error("No scenario files found.");
+    expanded[ScenarioFiles]=true;
+    revealScenarios=true;
+    switchTo(0);
 }
 void run(int id)
 {
     if (!world)
         return;
+    if(id==13){browseScenarios();return;}
+    if(id==14){SendMessage(frame,WM_CLOSE,0,0);return;}
     if(id==84){
         full=false;
         showPage(1);
@@ -171,7 +208,7 @@ void run(int id)
     if (id == 67 || id == 68)
     {
         displayUnits::select(frame, id == 68);
-        CheckMenuRadioItem(GetSubMenu(GetSubMenu(GetMenu(frame), 0), 0), 67, 68, id, MF_BYCOMMAND);
+        CheckMenuRadioItem(unitsMenu, 67, 68, id, MF_BYCOMMAND);
         refresh();
         return;
     }
@@ -206,19 +243,20 @@ void run(int id)
     }
     if (id == 31 || (id >= 5 && id <= 11))
         rate = 0;
-    if(id==40 || id==44 || id==50 || id==51 || id>=100)cancelPlacement();
+    if(id==26 || id==40 || id==44 || id==50 || id==51 || id>=100)cancelPlacement();
+    if(id!=26 && id!=1 && id!=71){pickingStart=false;startPreview={};}
     action(frame, id);
     if(id==40 && scenario::active() && !scenario::preview){
         showPage(2);
         switchTo(2);
         switchTo(1);
     }
-    if((id==45 || id==46 || id>=35000 && id<40000) && scenario::doc.selected>=0)revealSelection();
+    if((id==45 || id==46) && scenario::doc.selected>=0)revealSelection();
     if(id==48 || id==50 || id==51){
         scroll[2]=0;
         scenario::pathInScene.clear();
     }
-    if (id == 41 || id == 42 || id == 43 || id >= 30000)
+    if (id == 41 || id == 42 || id == 43)
         files = pilot::scenarios();
     refresh();
 }
@@ -330,6 +368,7 @@ void insert(optional<Ray> cursor={})
 void chooseAsset(string name){
     cancelPlacement();
     asset=move(name);
+    pickingStart=false;startPreview={};
     placing=true;
     SetFocus(view);
 }
@@ -403,7 +442,7 @@ struct Painter
     void button(int x, int y, int w, int h, string s, Fn cb, bool on = false, bool enabled = true)
     {
         bool hover = enabled && hit(x, y, w, h, move(cb));
-        bool launch = enabled && s == "Run   F5";
+        bool launch = enabled && (s == "Run scenario  F5" || s=="Start at entry  F5" || s=="Open simulator");
         fill(x, y, w, h, launch ? teal : !enabled ? panel : on ? blue : hover ? line : raised);
         if (launch)
         {
@@ -423,17 +462,75 @@ struct Painter
         fill(r.left, y, w - split, 30, over ? line : bg);
         label(r.left + 8, y, w - split - 14, 30, value, ink);
     }
+    // Preserve exact keyboard entry above the track. Scenario edits commit
+    // once on release so one gesture creates one undo record.
+    void rangeField(int x,int y,int w,string name,double n,double lo,double hi,
+                    function<void(string)> fn,bool livePreview)
+    {
+        int split=w*42/100;
+        if(rangeDrag.commit && rangeDrag.y==y)n=rangeDrag.value(hotX);
+        ostringstream value;
+        value<<setprecision(livePreview?6:12)<<n;
+        label(x,y,split,20,name,muted);
+        RECT r{x+split,y,x+w,y+20};
+        ostringstream exact;
+        exact<<setprecision(15)<<n;
+        bool over=hit(r.left,y,w-split,20,[=,text=exact.str()]{edit(r,text,fn);});
+        fill(r.left,y,w-split,20,over?line:bg);
+        label(r.left+6,y,w-split-10,20,value.str());
+        int start=x+4,span=w-8;
+        bool hover=hi>lo && hit(x,y+20,w,14,[=]{
+            rangeDrag={start,span,y,lo,hi,livePreview,fn};
+            SetCapture(frame);
+            if(livePreview)rangeDrag.apply(hotX);
+        });
+        int at=hi>lo?int(round(span*clamp((n-lo)/(hi-lo),0.,1.))):0;
+        fill(start,y+26,span,3,line);
+        fill(start,y+26,at,3,teal);
+        fill(start+at-3,y+22,7,11,hover?ink:teal);
+    }
     void toolbar()
     {
         fill(0, 0, width, 49, panel);
         fill(0, 49, width, 1, line);
         int x = 10;
+        if(pickingStart){
+            auto &s=startPreview;
+            label(14,9,94,31,"SET START",teal,bold);
+            button(width-94,9,84,31,"Cancel",[]{run(26);});
+            button(width-242,9,142,31,"Open simulator",[]{launchPreview(view);},true,s.selected()&&!s.dragging);
+            if(s.point){
+                auto &p=*s.point;
+                label(110,9,width-690,31,shortNum(p.lat,5)+"   "+shortNum(p.lon,5)+
+                    "     HDG "+to_string((int(lround(p.heading))+360)%360)+" deg",ink,bold);
+                int pos=width-574;
+                label(pos,9,145,31,"Height "+shortNum(p.clearance*displayUnits::length(),1)+" "+displayUnits::unit(),ink,bold);
+                for(int sign:{-1,1})button(pos+(sign<0?146:183),9,33,31,sign<0?"-":"+",[sign]{
+                    if(!startPreview.point)return;
+                    auto &n=startPreview.point->clearance;
+                    double step=(GetKeyState(VK_SHIFT)&0x8000)?100.:1.;
+                    n=clamp(n+sign*step/displayUnits::length(),0.,50000000.);
+                });
+                button(width-349,9,97,31,"Details...",[]{startDetails(view);});
+            }else{
+                string text=s.entry>=0?string("Entry   /   ")+places.at(s.entry).name:
+                    "Click an entry marker or drag on terrain to aim your start.";
+                label(110,9,width-472,31,text,ink,bold);
+                if(s.entry>=0)button(width-349,9,97,31,"Pick again",[]{startPreview={};});
+            }
+            return;
+        }
+        bool draft=scenario::active();
+        int end=width-246;
+        button(end+6,9,86,31,"Set start",[]{run(26);});
+        button(end+98,9,138,31,draft?"Run scenario  F5":"Start at entry  F5",
+               [draft]{run(draft?43:25);});
         auto b = [&](string text, int w, Fn cb, bool active = false, bool enabled = true) {
             static const map<string, wchar_t> glyphs = {
                 {"New", 0xe710},    {"Save", 0xe74e},     {"Move", 0xe7c2},     {"Rotate", 0xe7ad},
                 {"Scale", 0xe740},  {"Select", 0xe8b0},   {"Undo", 0xe7a7},     {"Redo", 0xe7a6},
                 {"Layers", 0xe81e}, {"Explorer", 0xe774}, {"Timeline", 0xe823}, {"Inspector", 0xe90f}};
-            if (width >= 1370 && glyphs.contains(text))
+            if (width >= 1570 && glyphs.contains(text))
             {
                 w += 23;
                 bool over = enabled && hit(x, 9, w, 31, cb);
@@ -480,8 +577,12 @@ struct Painter
                 }
             },
             !collapsed[side[0]] && tab[side[0]] == 0);
-        b(width>=1000?"New scenario":"New",width>=1000?100:48, [] { run(40); });
-        b("Save", 48, [] { run(41); }, false, scenario::active());
+        b(draft?"New":"New scenario",draft?48:106, [] { run(40); });
+        if(draft)b("Save", 48, [] { run(41); });
+        x+=8;
+        b(previewFog?"Atmosphere on":"Atmosphere off",125,[]{run(81);},previewFog);
+        b(cloudsEnabled()?"Clouds on":"Clouds off",90,[]{run(82);},cloudsEnabled());
+        if(!draft || width>=1120)b("Weather",74,[]{run(84);},inspectorPage==1 && !collapsed[side[2]] && tab[side[2]]==2);
         int selected = scenario::doc.selected;
         bool ok = scenario::here() && selected >= 0;
         if (ok)
@@ -492,20 +593,24 @@ struct Painter
         auto *e = ok ? &scenario::doc.root.children[selected] : nullptr;
         if(e && scenario::pinned(*e)){ok=false;e=nullptr;}
         x += 7;
-        b("Select", 55, [] { tool(0); }, scenario::toolMode == 0);
-        b("Move", 52, [] { tool(1); }, scenario::toolMode == 1, ok);
-        b("Rotate", 60, [] { tool(2); }, scenario::toolMode == 2, e && (e->tag == "vehicle" || scenario::box(*e)));
-        b("Scale", 52, [] { tool(3); }, scenario::toolMode == 3, e && scenario::box(*e));
-        x += 7;
-        b("+ Add", 66, [] { cancelPlacement();switchTo(1); }, !collapsed[side[1]] && tab[side[1]] == 1);
-        if (width >= 1110)
-        {
-            b("Undo", 50, [] { run(50); }, false, !scenario::undo.empty());
-            b("Redo", 50, [] { run(51); }, false, !scenario::redo.empty());
+        if(scenario::here()){
+            b("+ Add", 62, [] { cancelPlacement();switchTo(1); }, !collapsed[side[1]] && tab[side[1]] == 1);
+            if(e){
+                b("Select",55,[]{tool(0);},scenario::toolMode==0);
+                b("Move",52,[]{tool(1);},scenario::toolMode==1);
+                if(e->tag=="vehicle" || scenario::box(*e))
+                    b("Rotate",60,[]{tool(2);},scenario::toolMode==2);
+                if(scenario::box(*e))b("Scale",52,[]{tool(3);},scenario::toolMode==3);
+            }
+            if(end-x>=160 && (!scenario::undo.empty() || !scenario::redo.empty())){
+                b("Undo",50,[]{run(50);},false,!scenario::undo.empty());
+                b("Redo",50,[]{run(51);},false,!scenario::redo.empty());
+            }
         }
         x += 8;
-        b(v.map ? "Satellite" : "Perspective", 94, [] { run(1); }, v.map);
-        b("Layers", 57, [] { switchTo(3); }, !collapsed[side[3]] && tab[side[3]] == 3);
+        if(end-x>=102)b(v.map ? "Satellite" : "Perspective", 94, [] { run(1); }, v.map);
+        if(end-x>=85)b("Layers", 57, [] { switchTo(3); }, !collapsed[side[3]] && tab[side[3]] == 3);
+        if(end-x>=106)
         b(
             "Inspector", 78,
             [] {
@@ -518,16 +623,6 @@ struct Painter
                     switchTo(2);
             },
             !collapsed[side[2]] && tab[side[2]] == 2);
-        if (width - x > 185)
-            b(
-                "Timeline", 76,
-                [] {
-                    timeline = !timeline;
-                    layout();
-                },
-                timeline);
-        if (width - x >= 85)
-            button(width - 85, 9, 75, 31, "Run   F5", [] { run(43); }, scenario::active(), scenario::active());
     }
     void browse(int t, int x, int y, int w)
     {
@@ -614,32 +709,42 @@ struct Painter
             string text;
             Fn cb;
             bool header, on;
+            int depth = 0;
+            Fn disclose = {};
         };
         vector<Row> rows;
         string q = lower(query[t]);
-        auto group = [&](int index, string title, auto generate) {
+        // Search opens matching branches independently of the browsing state.
+        static string previousQuery[2];
+        static array<bool,GroupCount> searchOpen[2];
+        if(previousQuery[t]!=q){
+            previousQuery[t]=q;
+            searchOpen[t].fill(true);
+        }
+        bool *open=q.empty()?expanded:searchOpen[t].data();
+        auto toggle=[open](int index){
+            // Keep the header under the pointer. Clamp only if the list shrinks.
+            return [open,index]{ open[index]=!open[index]; };
+        };
+        auto prefix=[open](int index){return string(open[index]?"-   ":"+   ");};
+        auto group = [&](int index, string title, auto generate, int depth=0, string context="") {
             vector<Row> list;
             auto add = [&](string s, Fn fn, bool on = false, string more = "") {
-                if (q.empty() || lower(s + " " + more).find(q) != string::npos)
-                    list.push_back({s, fn, false, on});
+                if (q.empty() || lower(s + " " + more + " " + context + " " + title).find(q) != string::npos)
+                    list.push_back({s, fn, false, on, depth+1});
             };
             generate(add);
             if (list.empty())
                 return;
-            bool open = !q.empty() || expanded[index];
-            rows.push_back({string(open ? "-   " : "+   ") + title + "   " + to_string(list.size()),
-                            [=] {
-                                expanded[index] = !expanded[index];
-                                scroll[t] = 0;
-                            },
-                            true, false});
-            if (open)
+            rows.push_back({prefix(index) + title + "   " + to_string(list.size()),
+                            toggle(index), true, false, depth});
+            if (open[index])
                 rows.insert(rows.end(), list.begin(), list.end());
         };
         if (!t)
         {
             if (scenario::active())
-                group(5, "SCENE", [&](auto add) {
+                group(Scene, "SCENE", [&](auto add) {
                     for (int i = 0; i < int(scenario::doc.root.children.size()); ++i)
                     {
                         auto &e = scenario::doc.root.children[i];
@@ -667,94 +772,34 @@ struct Painter
                     }
                 });
             if (live::connected())
-                group(8, live::tape.active()?"RECORDED VEHICLES":"LIVE VEHICLES", [&](auto add) {
+                group(LiveVehicles, live::tape.active()?"RECORDED VEHICLES":"LIVE VEHICLES", [&](auto add) {
                     for (unsigned i = 0; i < live::frame.count; i++)
                     {
                         auto &u = live::frame.vehicles[i];
                         add(string(u.id) + "   /   " + u.type, [i] { live::select(int(i)); }, live::follow == int(i));
                     }
                 });
-            const auto destinations=entriesByWorld();
-            const int active=int(v.c.planet);
-            auto worldSites = [&](int body) {
-                group(worldGroup+body, string(bodyNames[body])+" / Entries", [&](auto add) {
-                    for(int i:destinations[body]){
-                        const auto &p=places[i];
-                        add(entryLabel(i),[i]{run(100+i);},i==v.c.homeIndex,
-                            string(p.id)+" "+bodyNames[body]+" "+p.name);
-                    }
-                    for(auto &p:geography::landmarks())if(int(p.body)==body){
-                        add("Landmark / "+p.name,[p]{
-                            live::follow=-1;
-                            if(v.c.planet!=p.body)switchWorld(int(p.body));
-                            v.focus.reset();v.zoom=0;v.fly=false;v.map=true;
-                            v.c.lon=p.lon;v.c.lat=p.lat;v.c.pitch=-90*rad;v.c.yaw=0;
-                            v.span=max(12000.,p.impact.radius*1.6);
-                        });
-                    }
-                });
-            };
-            // Put the selected world's destinations above the long world list.
-            static int lastWorld=-1;
-            if(active!=lastWorld){
-                if(lastWorld!=-1)expanded[worldGroup+lastWorld]=false;
-                expanded[worldGroup+active]=lastWorld!=-1 || v.c.planet!=Body::Earth;
-                lastWorld=active;
-                scroll[0]=0;
+            if(revealScenarios){
+                scroll[0]=int(rows.size());
+                revealScenarios=false;
             }
-            worldSites(active);
-            group(0, "WORLDS", [&](auto add) {
-                for (int i = 0; i < worldCount; i++)
-                    add(
-                        bodyNames[i],
-                        [i] {
-                            live::follow = -1;
-                            live::clockSync = false;
-                            rate = 0;
-                            switchWorld(i);
-                            expanded[worldGroup+i]=true;
-                            scroll[0]=0;
-                        },
-                        int(v.c.planet) == i);
-            });
-            for(int body=0;body<worldCount;++body)
-                if(body!=active)worldSites(body);
-            group(1, "Earth / Airports", [&](auto add) {
-                auto &sites = airfield::catalog().sites;
-                for (auto &site : sites)
-                {
-                    auto b = site.bounds;
-                    add(site.id + "   /   " + to_string(site.strips.size()) + " runways", [b] {
-                        live::follow = -1;
-                        if (v.c.planet != Body::Earth)
-                            go(placeIndex("slc"));
-                        v.focus.reset();
-                        v.zoom = 0;
-                        v.c.lon = (b.x + b.z) * .5;
-                        v.c.lat = (b.y + b.w) * .5;
-                        v.c.pitch = -90 * rad;
-                        v.c.yaw = 0;
-                        v.fly = false;
-                        v.map = true;
-                        v.span = max(1300., max(b.z - b.x, b.w - b.y) * 65000.);
-                    });
-                }
-            });
-            group(2, "SCENARIOS", [&](auto add) {
+            group(ScenarioFiles, "SCENARIOS", [&](auto add) {
                 for (auto file : files)
                     add(file, [file] {
                         if (scenario::discard(frame)){
                             cancelPlacement();
                             scenario::open(pilot::Element::read(filesystem::path("scenarios") / file));
+                            expanded[Scene]=true;
+                            scroll[0]=0;
                             revealSelection();
                         }
                     });
             });
-            const char *regions[] = {"Earth / Salt Lake", "Earth / Utah Valley", "Earth / Hawaii",
-                                     "Earth / NW Hawaii", "Earth / Europe", "Earth / Japan", "Earth / Other",
-                                     "Moon / Copernicus", "Moon / Tranquility", "Moon / Other",
-                                     "Mars / Jezero", "Mars / Other"};
-            static_assert(9+size(regions)==worldGroup);
+            const char *regions[] = {"Salt Lake", "Utah Valley", "Hawaii",
+                                     "NW Hawaii", "Europe", "Japan", "Other",
+                                     "Copernicus", "Tranquility", "Other",
+                                     "Jezero", "Other"};
+            static_assert(Regions+size(regions)==WorldNodes);
             auto region = [](const Destination &p) {
                 if(outerWorld(p.body))return -1;
                 if (p.body == Body::Moon)
@@ -767,24 +812,92 @@ struct Painter
                 if (p.lon>129 && p.lon<146 && p.lat>30 && p.lat<46) return 5;
                 return 6;
             };
-            for (int k=0; q.empty() && k<int(size(regions)); ++k)
-                group(9+k, regions[k], [&](auto add) {
-                    for (int i=0; i<int(places.size()); ++i)
-                    {
-                        auto &p = places[i];
-                        if (region(p)!=k) continue;
-                        string prefix = i>=int(size(defaultPlaces)) ? "My / " : "";
-                        add(prefix+p.name, [i] { run(100+i); }, i==v.c.homeIndex, string(p.id)+" "+regions[k]);
-                    }
-                });
+            const auto destinations=entriesByWorld();
+            const int active=int(v.c.planet);
+            static bool initialWorld=true;
+            if(initialWorld){
+                expanded[WorldNodes+active]=true;
+                initialWorld=false;
+            }
+            const size_t root=rows.size();
+            rows.push_back({prefix(Worlds)+"WORLDS",toggle(Worlds),true,false});
+            if(open[Worlds] || !q.empty()){
+                for(int body=0;body<worldCount;++body){
+                    const int node=WorldNodes+body;
+                    const string name=bodyNames[body];
+                    const size_t parent=rows.size();
+                    rows.push_back({prefix(node)+name,[body,node,open]{
+                        live::follow=-1;
+                        live::clockSync=false;
+                        rate=0;
+                        switchWorld(body);
+                        open[node]=true;
+                    },false,body==active,1,toggle(node)});
+                    if(!open[node] && q.empty())continue;
+                    // Each destination occurs once, either in its region or in Entries.
+                    auto entriesIn=[&](int key,string title,int area){
+                        group(key,title,[&](auto add){
+                            for(int i:destinations[body]){
+                                const auto &p=places[i];
+                                if(region(p)!=area)continue;
+                                add(entryLabel(i),[i]{run(100+i);},body==active && i==v.c.homeIndex,
+                                    string(p.id)+" "+p.name);
+                            }
+                        },2,name);
+                    };
+                    if(outerWorld(Body(body)))
+                        entriesIn(WorldEntriesGroup+body,"Entries",-1);
+                    else
+                        for(int k=0;k<int(size(regions));++k)
+                            entriesIn(Regions+k,regions[k],k);
+                    if(body==int(Body::Earth))group(Airports, "Airports", [&](auto add) {
+                        auto &sites = airfield::catalog().sites;
+                        for (auto &site : sites)
+                        {
+                            auto b = site.bounds;
+                            add(site.id + "   /   " + to_string(site.strips.size()) + " runways", [b] {
+                                live::follow = -1;
+                                if (v.c.planet != Body::Earth)
+                                    go(placeIndex("slc"));
+                                v.focus.reset();
+                                v.zoom = 0;
+                                v.c.lon = (b.x + b.z) * .5;
+                                v.c.lat = (b.y + b.w) * .5;
+                                v.c.pitch = -90 * rad;
+                                v.c.yaw = 0;
+                                v.fly = false;
+                                v.map = true;
+                                v.span = max(1300., max(b.z - b.x, b.w - b.y) * 65000.);
+                            });
+                        }
+                    },2,name);
+                    group(Landmarks+body,"Landmarks",[&](auto add){
+                        for(auto &p:geography::landmarks())if(int(p.body)==body){
+                            add(p.name,[p]{
+                                live::follow=-1;
+                                if(v.c.planet!=p.body)switchWorld(int(p.body));
+                                v.focus.reset();v.zoom=0;v.fly=false;v.map=true;
+                                v.c.lon=p.lon;v.c.lat=p.lat;v.c.pitch=-90*rad;v.c.yaw=0;
+                                v.span=max(12000.,p.impact.radius*1.6);
+                            });
+                        }
+                    },2,name);
+                    if(!q.empty() && rows.size()==parent+1 && lower(name).find(q)==string::npos)
+                        rows.resize(parent);
+                    else if(!open[node])
+                        rows.resize(parent+1);
+                }
+                if(rows.size()==root+1)rows.resize(root);
+                else if(!open[Worlds])rows.resize(root+1);
+            }
         }
         else
         {
-            group(6, "SCENERY", [&](auto add) {
+            group(Scenery, "SCENERY", [&](auto add) {
                 for (string s : {"Box", "Point light"})
                     add(s, [s] { chooseAsset(s); }, s == asset);
             });
-            group(7, "VEHICLES", [&](auto add) {
+            group(Vehicles, "VEHICLES", [&](auto add) {
                 for (auto s : catalog)
                     add(s, [s] { chooseAsset(s); }, s == asset);
             });
@@ -800,7 +913,11 @@ struct Painter
             bool hover = hit(x, y, w, 26, a.cb);
             if (a.on || hover || a.header)
                 fill(x, y, w, 26, a.on ? blue : hover ? raised : bg);
-            int inset = a.header ? 7 : 18;
+            int inset = 7 + 13*a.depth;
+            if(a.disclose){
+                // A separate disclosure target lets users browse without travelling.
+                hit(x,y,inset+18,26,a.disclose);
+            }
             label(x + inset, y, w - inset - 3, 26, a.text,
                   a.on       ? teal
                   : a.header ? muted
@@ -837,14 +954,18 @@ struct Painter
             y += 35;
         };
         auto numeric = [&](string key, double value, double lo, double hi, function<void(double)> set) {
-            row(key, number(value), [=](string s) {
+            auto applyValue=[=](string s) {
                 double val;
                 string extra;
                 istringstream in(s);
                 if (!(in >> val) || in >> extra || !(val >= lo && val <= hi))
                     throw runtime_error("Expected " + number(lo) + " to " + number(hi));
                 set(val);
-            });
+            };
+            if(hi-lo<=720){
+                rangeField(x,y,w,key,value,lo,hi,applyValue,!selected);
+                y+=35;
+            }else row(key,number(value),applyValue);
         };
         double length = displayUnits::length();
         auto measure = [&](string key, double value, double lo, double hi, function<void(double)> set) {
@@ -942,7 +1063,7 @@ struct Painter
             y += 9;
             button(x, y, w, 30, "Save view as entry", [] { run(20); }, true);
             y += 35;
-            bool custom=v.c.homeIndex>=int(size(defaultPlaces));
+            bool custom=entries::isUserEntry(v.c.homeIndex);
             button(x,y,w/2-2,29,"Edit entry",[]{run(21);},false,custom);
             button(x+w/2,y,w/2,29,"Update from view",[]{run(24);},false,custom);
             y+=34;
@@ -1107,9 +1228,12 @@ struct Painter
                 button(12, bottom+15, 96, 30, local ? (zone ? "Local" : "Solar") : "UTC", [] { run(72); }, local);
             rulerStart = 532;
             rulerEnd = width - 96;
-            if (drag != 3)
-                midnight = floor(v.c.hour / 24) * 24;
-            double fraction = clamp((v.c.hour - midnight) / 24, 0., 1.);
+            if (drag != 3){
+                midnight = floor((v.c.hour+offset+1e-8) / 24) * 24;
+                rulerZone=zone;
+                rulerOffset=offset;
+            }
+            double fraction = clamp((v.c.hour + offset - midnight) / 24, 0., 1.);
             fill(rulerStart, bottom + 34, rulerEnd - rulerStart, 4, line);
             int cursor = rulerStart + int(fraction * (rulerEnd - rulerStart));
             fill(rulerStart, bottom + 34, cursor - rulerStart, 4, teal);
@@ -1120,7 +1244,7 @@ struct Painter
                 if (i % 3 == 0)
                     label(x - 20, bottom + 7, 40, 19, (i < 10 ? "0" : "") + to_string(i), muted, captionFont, true);
             }
-            label(486, bottom+18, 34, 18, "UTC", muted, captionFont);
+            label(482, bottom+18, 42, 18, local ? (zone ? "Local" : "Solar") : "UTC", muted, captionFont);
             fill(cursor - 3, bottom + 26, 7, 20, teal);
             button(width - 72, bottom + 15, 59, 30, "Now", [] {
                 rate = 0;
@@ -1142,14 +1266,17 @@ struct Painter
         }
         if(placing)
             info=string(copySource?"Place copy of "+copySource->attr("id"):"Place "+asset)+"   /   Click ground to position   /   Esc to cancel";
-        label(13, y, width - 310, 28, info, placing?teal:muted);
-        if (!placing && width > 1160 && scenario::active() && scenario::doc.selected >= 0)
+        bool showHint=!placing && width > 1280 && scenario::active() && scenario::doc.selected >= 0;
+        label(13, y, width - (showHint ? 670 : 445), 28, info, placing?teal:muted);
+        if (showHint)
         {
             const char *hint[] = {"Drag centre or ring", "Drag centre to move", "Drag ring to rotate",
                                   "Drag right to enlarge"};
             auto &item=scenario::doc.root.children[scenario::doc.selected];
-            label(width-520,y,215,28,scenario::pinned(item)?"Edit station to reposition":hint[scenario::toolMode],teal,captionFont);
+            label(width-650,y,215,28,scenario::pinned(item)?"Edit station to reposition":hint[scenario::toolMode],teal,captionFont);
         }
+        button(width-426,y+3,126,22,displayUnits::imperial?"Units: Imperial":"Units: Metric",
+               []{run(displayUnits::imperial?67:68);});
         label(width - 290, y, 182, 28, live::status(), live::connected() ? teal : muted);
         button(width - 104, y + 3, 94, 22, timeline ? "Hide time" : "Timeline", [] {
             timeline = !timeline;
@@ -1172,7 +1299,15 @@ void scrub(int x)
 {
     live::clockSync = false;
     rate = 0;
-    v.c.hour = midnight + clamp((x - rulerStart) / double(max(1, rulerEnd - rulerStart)), 0., 1.) * (24. - 1. / 60);
+    int minute=min(1439,int(round(clamp((x-rulerStart)/double(max(1,rulerEnd-rulerStart)),0.,1.)*1440)));
+    double wallHour=midnight+minute/60.;
+    v.c.hour=wallHour-rulerOffset;
+    if(rulerZone){
+        // The UTC offset can change within the chosen civil day.
+        auto day=Astronomy_UtcFromTime(Astronomy_AddDays(Astronomy_MakeTime(2026,6,21,0,0,0),midnight/24+1e-9));
+        SYSTEMTIME wall{WORD(day.year),WORD(day.month),0,WORD(day.day),WORD(minute/60),WORD(minute%60)},utc{};
+        if(TzSpecificLocalTimeToSystemTimeEx(&rulerZone->info,&wall,&utc))v.c.hour=civilHour(utc);
+    }
 }
 void toggleFull()
 {
@@ -1273,6 +1408,7 @@ LRESULT CALLBACK host(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
         case WM_LBUTTONDOWN: {
+            hotX=x; hotY=y;
             hideEdit();
             SetFocus(view);
             drag = splitter(x, y);
@@ -1300,7 +1436,10 @@ LRESULT CALLBACK host(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case WM_MOUSEMOVE: {
             hotX = x;
             hotY = y;
-            if (drag == 3)
+            if(rangeDrag.commit){
+                if(rangeDrag.live)rangeDrag.apply(x);
+            }
+            else if (drag == 3)
                 scrub(x);
             else if (drag)
             {
@@ -1312,18 +1451,27 @@ LRESULT CALLBACK host(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             refresh();
             return 0;
         }
-        case WM_LBUTTONUP:
+        case WM_LBUTTONUP: {
+            auto slider=move(rangeDrag);
+            rangeDrag={};
             if (GetCapture() == h)
                 ReleaseCapture();
             drag = 0;
+            if(slider.commit){
+                slider.apply(x);
+                refresh();
+            }
             return 0;
+        }
         case WM_CAPTURECHANGED:
+            rangeDrag={};
             drag = 0;
             return 0;
         }
     }
     catch (const exception &e)
     {
+        if(rangeDrag.commit && GetCapture()==h)ReleaseCapture();
         warn(e);
         return 0;
     }
@@ -1403,18 +1551,44 @@ void checkUI()
         auto utc = Astronomy_UtcFromTime(Astronomy_AddDays(Astronomy_MakeTime(2026,6,21,0,0,0),v.c.hour/24+1e-9));
         if (utc.day != 6 || utc.hour != (month == 1 ? 3 : 2) || utc.minute != 30)
             throw runtime_error("Mountain time conversion");
+        paint(nullptr);
+        scrub((rulerStart+rulerEnd)/2);
+        if(abs(v.c.hour-midnight-(month==1?19:18))>.1)
+            throw runtime_error("Mountain time slider");
     }
     localClock = false;
     v.c = camera;
     paint("explorer.bmp");
+    SendMessage(frame,WM_COMMAND,13,0);
+    paint(nullptr);
+    if(!expanded[ScenarioFiles] || revealScenarios)
+        throw runtime_error("Scenario browser did not open");
+    if(limit[0]>0){
+        scroll[0]=limit[0];
+        paint(nullptr);
+        const int before=scroll[0], node=WorldNodes+worldCount-1;
+        const bool wasOpen=expanded[node];
+        auto last=find_if(hits.rbegin(),hits.rend(),[](const Hit &h){
+            return h.r.left==13 && h.r.right-h.r.left==38 && h.r.bottom-h.r.top==26;
+        });
+        if(last==hits.rend())throw runtime_error("Missing world disclosure");
+        SendMessage(frame,WM_LBUTTONDOWN,0,MAKELPARAM(last->r.left+10,last->r.top+12));
+        paint(nullptr);
+        if(expanded[node]==wasOpen || scroll[0]!=min(before,limit[0]))
+            throw runtime_error("World disclosure lost Explorer scroll position");
+        expanded[node]=wasOpen;
+    }
+    expanded[ScenarioFiles]=false;
+    scroll[0]=0;
+    paint(nullptr);
     auto old = scenario::content(scenario::doc);
     showPage(1);
     int panelX=width-right+13;
     auto clickPanel=[&](int x,int row){
         paint(nullptr);
-        SendMessage(frame,WM_LBUTTONDOWN,0,MAKELPARAM(x,top+50+36+35+35*row+10));
+        SendMessage(frame,WM_LBUTTONDOWN,0,MAKELPARAM(x,top+50+36+70+35*row+10));
     };
-    for(weatherPage=0;weatherPage<5;++weatherPage)paint(nullptr);
+    for(weatherPage=0;weatherPage<6;++weatherPage)paint(nullptr);
     weatherPage=1;
     for(int mode=0;mode<3;++mode){
         SendMessage(frame,WM_COMMAND,85+mode,0);
@@ -1444,7 +1618,7 @@ void checkUI()
     run(90+Automatic);
     paint("earth-exposure.bmp");
     if(!previewOzone)throw runtime_error("Earth ozone default");
-    clickPanel(panelX+40,6);
+    clickPanel(panelX+40,5);
     if(previewOzone)throw runtime_error("Ozone inspector");
     SendMessage(frame,WM_COMMAND,88,0);
     SendMessage(frame,WM_INITMENUPOPUP,WPARAM(orbitMenu),0);
@@ -1460,6 +1634,24 @@ void checkUI()
     clickPanel(panelX+40,1);
     if(environment.seaState!=(seaBefore+1)%5)throw runtime_error("Weather ocean control");
     weatherPage=0;
+    const auto oldWeather=environment;
+    const bool oldUnits=displayUnits::imperial;
+    displayUnits::imperial=true;
+    environment.preset(0);
+    clickPanel(panelX+int((right-26)*.75),4);
+    if(!commit)throw runtime_error("Cloud base input");
+    SetWindowText(input,"1000");
+    SendMessage(input,WM_KEYDOWN,VK_RETURN,0);
+    if(abs(environment.cloudBase-304.8f)>.001f)throw runtime_error("Cloud base feet conversion");
+    displayUnits::imperial=oldUnits;
+    updateEnvironment(oldWeather,true);
+    paint(nullptr);
+    int sliderY=top+50+36+70+35*6+27;
+    SendMessage(frame,WM_LBUTTONDOWN,0,MAKELPARAM(panelX+8,sliderY));
+    SendMessage(frame,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(panelX+(right-26)/2,sliderY));
+    if(abs(environment.cloudCover-.5f)>.02f)throw runtime_error("Cloud coverage slider");
+    SendMessage(frame,WM_LBUTTONUP,0,MAKELPARAM(panelX+right-28,sliderY));
+    if(environment.cloudCover!=1)throw runtime_error("Cloud coverage endpoint");
     clickPanel(panelX+int((right-26)*.75),6);
     if(!commit)throw runtime_error("Weather coverage input");
     SetWindowText(input,"0.73");
@@ -1469,6 +1661,16 @@ void checkUI()
     if(scenario::doc.root.children.back().tag!="cloudLayer")throw runtime_error("Store clouds");
     scenario::history(true);
     if(scenario::content(scenario::doc)!=old)throw runtime_error("Undo clouds");
+    weatherPage=5;
+    environment.weather.ground={};
+    clickPanel(panelX+40,1);
+    if(environment.weather.ground.mode!=1)throw runtime_error("Ground weather preview");
+    scenario::storeSurfaceWeather();
+    if(scenario::doc.root.children.back().tag!="surfaceWeather" || environment.weather.ground.mode!=1)
+        throw runtime_error("Store ground weather");
+    scenario::history(true);
+    if(scenario::content(scenario::doc)!=old)throw runtime_error("Undo ground weather");
+    weatherPage=0;
     showPage(2);
     paint(nullptr);
     showPage(0);

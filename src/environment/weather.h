@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <algorithm>
 #include <istream>
 #include <ostream>
 #include <string>
@@ -10,6 +11,72 @@ struct SkyWeather {
     int mode=1,seed=2027;
     float region=150,fade=200,rate=1;
     bool seasonal=true,motion=true,layers=true,custom=false;
+    // Earth surface appearance and road grip. Independent of sky quality and cloud evolution.
+    struct Ground {
+        int mode=0; // 0 off, 1 calendar, 2 fixed snowline
+        float line=1800,snow=1,wet=0,cleared=.65f;
+        float lat=40.7f,lon=-111.7f,radius=0,fade=8;
+        float rise=0,meltHours=6;
+        float width=60; // Full elevation interval in metres, centered on the snowline.
+        float lineAt(double utcHours,double elapsedHours,int seed) const {
+            double u=elapsedHours/meltHours;
+            float melt=u<=0?0.f:u>=1?rise:float(rise*u*u*(3-2*u));
+            if(mode!=1)return line+melt;
+            // A smooth weather anomaly, evaluated once per frame. The shader
+            // applies latitude and hemisphere to this reference elevation.
+            double d=utcHours/24.+seed*.61803398875;
+            return 5000.f+float(155*std::sin(d*.96)+85*std::sin(d*1.83))+melt;
+        }
+        void check() const {
+            if(!(width>=1 && width<=10000))
+                throw std::runtime_error("Snow transition width must be 1 to 10000 metres.");
+            if(!(rise>=0 && rise<=3000 && meltHours>=.1f && meltHours<=168 &&
+                 mode>=0 && mode<=2 && line>=-1000 && line<=10000 &&
+                 snow>=0 && snow<=1 && wet>=0 && wet<=1 && cleared>=0 && cleared<=1 &&
+                 lat>=-90 && lat<=90 && lon>=-180 && lon<=180 &&
+                 radius>=0 && radius<=10000 && fade>=.1f && fade<=10000 &&
+                 (!radius || fade<=radius)))
+                throw std::runtime_error("Check ground conditions, radius and fade, snowline rise (0-3000 m) and melt time (0.1-168 hours).");
+        }
+        // Matches seasonalSurface and the road edge in pavementFinish. Use mean
+        // snow cover, excluding pixel-scale grain and cosmetic tire tracks.
+        struct RoadContact {
+            double wetness=0,snowCover=0;
+            double grip()const{
+                double exposed=1-.30*wetness;
+                return exposed+(.35-exposed)*snowCover;
+            }
+        };
+        RoadContact roadContact(double longitude,double latitude,double msl,double inset,
+                        double referenceLine,double winterPhase) const {
+            if(!mode || (!snow && !wet))return {};
+            auto smooth=[](double t){t=std::clamp(t,0.,1.);return t*t*(3-2*t);};
+            double weight=1;
+            if(radius>0){
+                constexpr double deg=.017453292519943295;
+                double x=std::sin((longitude-lon)*deg*.5),y=std::sin((latitude-lat)*deg*.5);
+                double a=y*y+std::cos(latitude*deg)*std::cos(lat*deg)*x*x;
+                double km=12742*std::asin(std::sqrt(std::clamp(a,0.,1.)));
+                weight=smooth((radius-km)/fade);
+                if(weight==0)return {};
+            }
+            if(mode==1){
+                double winter=winterPhase*(latitude<0?-1:1)*smooth((std::abs(latitude)-15)/20);
+                referenceLine-=105*std::max(0.,std::abs(latitude)-20)
+                    +(1450-570*std::clamp(winter,0.,1.))*winter;
+            }
+            double cover=weight*snow*smooth(.5+(msl-referenceLine)/width)
+                         *(1-cleared*smooth(inset/.6));
+            return {wet*weight,cover};
+        }
+        static float autumn(double hours){
+            return float(std::sin((hours/24.-25.)*(6.283185307179586/365.2425)));
+        }
+        static float winter(double hours){
+            // Camera epoch is 21 June 2026 UTC. Peak northern winter in mid-January.
+            return float(-std::cos((hours/24.-25.)*(6.283185307179586/365.2425)));
+        }
+    } ground;
     // Earth-only optical layer. Zero ceiling follows the local basin floor.
     struct Region {
         int mode=0; // disabled, departure, fixed geographic, connected basin
@@ -110,6 +177,7 @@ struct SkyWeather {
         return x;
     }
     void validate()const{
+        ground.check();
         if(!(mode>=0 && mode<=2 && seed>=0 && seed<=99999999 && region>=1 && region<=10000 &&
               fade>=1 && fade<=10000 && rate>=0 && rate<=20))
             throw std::runtime_error("Weather area must be 1-10000 km, evolution 0-20 and seed 0-99999999.");

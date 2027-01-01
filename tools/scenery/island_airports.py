@@ -4,6 +4,7 @@ See manuals/user/Airports.md and airports/NOTICE.md for attribution and licensin
 """
 from pathlib import Path
 import json, math, struct, sys
+from functools import lru_cache
 import xml.etree.ElementTree as ET
 sys.path[:0]=['build/taxi-tools','deps/python']
 import numpy as np
@@ -13,14 +14,19 @@ from PIL import Image,ImageDraw
 import shapely as sh
 from shapely.geometry import LineString, Polygon
 
-index=np.fromfile('data/hawaii/index.bin','<i2').reshape(144,312)
-elev=np.memmap('data/hawaii/terrain.bin','<i2',mode='r').reshape(-1,904,904)
+@lru_cache(maxsize=1)
+def hawaii_dem():
+    index=np.fromfile('data/hawaii/index.bin','<i2').reshape(144,312)
+    elev=np.memmap('data/hawaii/terrain.bin','<i2',mode='r').reshape(-1,904,904)
+    return index,elev
+
 def altitude(lon,lat):
+    index,elev=hawaii_dem()
     x,y=(lon+180)*12,(30-lat)*12
     page=index[y.astype(int),x.astype(int)]
     return np.where(page>0,elev[page-1,(y%1*900+2).astype(int),(x%1*900+2).astype(int)]/6.,-1.)
 
-def cook(folder):
+def cook(folder, *, sample_height=None, small=None):
     airport=ET.parse(folder/'Airport.xml')
     strips=airport.findall('Runway')
     features=json.loads((folder/'Layout.json').read_text())
@@ -45,7 +51,7 @@ def cook(folder):
     for kind,rings in faa:
         poly=Polygon(project(rings[0]),[project(r) for r in rings[1:]]).buffer(0)
         (aprons if kind=='Aprons' else roads).append(poly)
-    small=folder.name in ('PHMK','PHNY')
+    if small is None:small=folder.name in ('PHMK','PHNY')
     for tag,width,ref,area,points in features:
         pts=project(points)
         if tag=='apron' or area=='yes':
@@ -79,7 +85,9 @@ def cook(folder):
                 holds.append((p,cross))
     # Filter the 3DEP surface before blending it with the runway profiles.
     yy,xx=np.mgrid[4:H:8,4:W:8]
-    if folder.name=='KPVU':
+    if sample_height is not None:
+        z=sample_height(lon0+xx/east,lat0-yy/north)
+    elif folder.name=='KPVU':
         dem=np.memmap('data/slc.bin','<i2','r',shape=(10240,12288))
         z=dem[((41-lat0+yy/north)*10240/.95).astype(int),((lon0+112.5+xx/east)*12288/1.25).astype(int)]/8.
     else:
@@ -108,6 +116,22 @@ def cook(folder):
     sh.prepare(surface)
     dist[y,x]=np.where(sh.contains_xy(surface,*pts.T),exact,-exact)
     t=np.clip((dist[yy,xx]+40)/30,0,1)
+    # Retain the surveyed road grade through the outer apron feather.
+    # A paved taxiway always keeps full weight at its actual boundary.
+    path=folder/'GradeExclusion.geojson'
+    if path.exists():
+        feature=json.loads(path.read_text())
+        geom=feature["geometry"]
+        props=feature["properties"]
+        clear,fade=props["clearanceMetres"],props["fadeMetres"]
+        if geom["type"]!="LineString" or not (0<=clear<100 and 0<fade<=100):
+            raise ValueError(f"Invalid grade exclusion in {path}")
+        line=LineString(project(geom["coordinates"]))
+        if not line.is_valid or line.length<=0:
+            raise ValueError(f"Invalid road centreline in {path}")
+        gap=sh.distance(sh.points(xx+.5,yy+.5),line)
+        limit=np.maximum((gap-clear)/fade,1+dist[yy,xx]/10)
+        t=np.minimum(t,np.clip(limit,0,1))
     heights=np.stack([np.clip(z-datum,-160,160)*200,t*t*(3-2*t)*32767],axis=-1).round().astype('<i2')
     pixels=np.clip(np.rint(128+16*dist),0,255).astype('<u2')
     pixels+=mask(apron).astype('<u2')*65280

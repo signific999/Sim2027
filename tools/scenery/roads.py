@@ -16,6 +16,7 @@ oahu='--oahu' in sys.argv
 island=pair or kauai or big or oahu or '--maui' in sys.argv
 root=Path('data/hawaii/molokai-lanai' if pair else 'data/hawaii/kauai' if kauai else 'data/hawaii/big' if big else 'data/hawaii/oahu' if oahu else 'data/hawaii' if island else 'data')
 if '--stage-utah' in sys.argv and not island:root=Path('build/utah-stage')
+if '--stage-oahu' in sys.argv and oahu:root=Path('build/oahu-stage')
 root.mkdir(exist_ok=True)
 region='hawaii' if island else 'utah'
 side=2560 if pair or kauai else 4608 if big else 3328 if island else 2816
@@ -43,6 +44,9 @@ if not graph.exists() or '--extract' in sys.argv:
     graph.with_suffix('.tmp').replace(graph)
 origin=np.array([-157.34375,20.625] if pair else [-159.875,21.75] if kauai else [-156.0625,19.5] if big else [-158.375,21.125] if oahu else [-156.75,20.4375] if island else [-112.03125,40.1875])
 scale=np.array([103200.,110800.] if kauai else [104850.,110800.] if big else [103700.,110800.] if oahu else [104100.,110800.] if island else [84900.,111060.])
+def original_oahu(x,y):
+    return -157.974<x< -157.71 and 21.246<y<21.45
+
 ways=[]
 with gzip.open(graph,'rt') as f:
     for line in f:
@@ -57,7 +61,11 @@ with gzip.open(graph,'rt') as f:
         elif big:
             if not (-156.055<x< -154.96 and 19.53<y<20.04):continue
         elif oahu:
-            if not (-157.974<x< -157.71 and 21.246<y<21.45):continue
+            # The Oahu atlas and DEM span the island. Preserve service roads
+            # in the original airport/city network, limiting the expansion
+            # to through roads and residential streets.
+            if not (origin[0]<=x<origin[0]+side/4096 and origin[1]<=y<origin[1]+pageRows/4096):continue
+            if kind=='service' and not original_oahu(x,y):continue
         elif island:
             if not (-156.72<x< -155.95 and 20.55<y<21.06):continue
         elif -112.018<x< -111.45 and 40.19<y<40.867 and (
@@ -453,3 +461,77 @@ def underpasses(path):
         data[idx[mask]]=(z+weight*(target-z))[mask]
     buf.flush()
 if not island:underpasses(root/'roads.bin')
+
+def limit_arterials(path):
+    # A DEM can drop to the ravine floor beneath a long viaduct. Constrain
+    # adjacent control posts across way boundaries and parallel carriageways.
+    # As in the Utah cook, average upper/lower shortest-path envelopes.
+    lines=[]
+    for kind,*_,pts in ways:
+        if kind not in ('motorway','trunk','primary','secondary'):continue
+        _,x,y=pts[0]
+        if original_oahu(x,y):continue
+        p=(np.array([pt[1:] for pt in pts])-origin)*scale
+        if np.any(p<6*cell) or np.any(p>=(np.array([side,pageRows])-2)*tile):continue
+        lines.append(resample(p,4))
+    if not lines:return
+    line=np.vstack(lines)
+    raw=np.memmap(path,'<f4','r+')
+    pages=raw[:side*pageRows].view('<u4').reshape(pageRows,side)
+    data=raw[pages.size:]
+    keys=np.unique(np.rint(line/cell).astype(int),axis=0)
+    stride=side*4
+    ij=keys[:,1]*stride+keys[:,0]
+    packed=np.unique(np.concatenate([ij+i+j*stride for i in range(-6,7) for j in range(-6,7)]))
+    x,y=packed%stride,packed//stride
+    page=pages[y//4,x//4]
+    addr=page*4+4+x%4+4*(y%4)
+    q=np.c_[x,y]*cell
+    dist=cKDTree(line).query(q,workers=6)[0]
+    keep=(page!=0)&(data[addr]>0)&(dist<=35)
+    packed,addr,q,dist=packed[keep],addr[keep],q[keep],dist[keep]
+    core=np.flatnonzero(dist<=13)
+    nodes=packed[core]
+    n=len(nodes)
+    if n<6:raise ValueError('Missing arterial control posts')
+    edges=[]
+    for dx,dy in [(1,0),(0,1),(1,1),(-1,1)]:
+        other=nodes+dx+dy*stride
+        j=np.minimum(n-1,np.searchsorted(nodes,other))
+        i=np.flatnonzero(nodes[j]==other)
+        edges.append((i,j[i],np.full(len(i),.088*np.linalg.norm(cell*[dx,dy]))))
+    a,b,w=map(np.concatenate,zip(*edges))
+    def envelope(h):
+        graph=csr_matrix((np.r_[w,w,h],(np.r_[a,b,np.full(n,n)],np.r_[b,a,np.arange(n)])),shape=(n+1,n+1))
+        return dijkstra(graph,indices=n)[:n]
+    z=data[addr[core]].astype(float)
+    delta=(envelope(z)-envelope(5000-z)+5000)*.5-z
+    # Extend the correction across the shoulder, protecting the existing
+    # through-route grades and leaving ocean samples untouched.
+    gap,near=cKDTree(q[core]).query(q,k=6,workers=6)
+    kernel=1/np.maximum(.001,gap)**2
+    shift=(delta[near]*kernel).sum(axis=1)/kernel.sum(axis=1)
+    shift[core]=delta
+    weight=np.clip((35-dist)/22,0,1)*np.clip((tree.query(q,workers=6)[0]-50)/40,0,1)
+    data[addr]=np.maximum(np.minimum(data[addr],1.25),data[addr]+shift*(weight*weight*(3-2*weight)))
+    raw.flush()
+    # Exercise the tire-contact spline after rounding to the actual file
+    # precision. A bad change at either end of a mapped way must fail the cook.
+    uv=line/cell
+    x,y=np.floor(uv).astype(int).T
+    def weights(t):
+        return ((1-t)**3/6,2/3-t*t+t**3/2,2/3-(1-t)**2+(1-t)**3/2,t**3/6)
+    spline=np.zeros(len(line))
+    for i,wx in enumerate(weights(uv[:,0]-x),-1):
+        for j,wy in enumerate(weights(uv[:,1]-y),-1):
+            key=pages[(y+j)//4,(x+i)//4]
+            if not key.all():raise ValueError('Incomplete arterial grade page')
+            spline+=wx*wy*data[key*4+4+(x+i)%4+4*((y+j)%4)]
+    run=np.linalg.norm(np.diff(line,axis=0),axis=1)
+    run[np.cumsum(list(map(len,lines)))[:-1]-1]=0
+    valid=run>.5
+    grade=np.max(abs(np.diff(spline)[valid])/run[valid])
+    print('arterial grade check',len(line),'samples, max slope',grade)
+    if not (np.min(spline)>0 and grade<.15):raise ValueError('Wet or steep arterial')
+
+if oahu:limit_arterials(root/'roads.bin')

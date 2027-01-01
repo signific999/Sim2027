@@ -1,6 +1,14 @@
 # Sim2027
 
-**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/scout-001/Sim2027-Setup.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
+**[Download Sim2027 for Windows x64](https://github.com/signific999/Sim2027-Content/releases/download/rc8-001/Sim2027-Setup.exe)** · [Installation instructions and checksums](https://github.com/signific999/Sim2027-Content)
+
+## RC8 highlights
+
+Choose **Zurich and the Swiss Alps** in Content Manager (3.28 GiB download, 5.06 GiB installed). Restart and select Shared. Try `Run-Sim2027.cmd --earth-renderer shared --entry zurichfield` for an airport panorama. [Swiss starts, coverage and credits](https://github.com/signific999/Sim2027/blob/v2027-rc.8/manuals/user/Switzerland.md) | [Gallery](https://signific999.github.io/Sim2027/gallery.html#switzerland)
+
+The F-14B, F-15D, F-16, P-38 and P-51 each include a practice range scenario. Hawaii adds revised streets and lighting. New vegetation adds ground cover and broadleaf trees. RC8 also updates lunar relief, the simulator, FlightLab and both editors.
+
+Already installed? Close the simulator, open Sim2027-Content.exe, check for updates and select Install / verify. The manager retrieves unchanged packages from earlier releases.
 
 ## Drive Kestrel Scout independently
 
@@ -21,10 +29,10 @@ Open **Sim2027-Content.exe** to find new content, verify files or change update 
 **Windows signature notice.** The two installers are signed with the project's self-signed certificate. Windows may report an untrusted publisher. Verify the downloaded setup against the SHA-256 below. You do not need to install the certificate or change Windows trust settings.
 
 ```text
-00f4d6022111a97cb1241e6578a52ea84f9f6eb0e97e42fa0f2133211268ae2f  Sim2027-Setup.exe
+59f88f052ea7a53bb34bc4741b8862fdb53aa8e9506af282931802f85cdb0d51  Sim2027-Setup.exe
 ```
 
-[Manager guide and offline instructions](https://github.com/signific999/Sim2027/blob/v2027-rc.7.2/installer/ContentManager.md) · [Release files and checksums](https://github.com/signific999/Sim2027-Content/releases/tag/scout-001)
+[Manager guide and offline instructions](https://github.com/signific999/Sim2027/blob/v2027-rc.8/installer/ContentManager.md) · [Release files and checksums](https://github.com/signific999/Sim2027-Content/releases/tag/rc8-001)
 
 ## Raceta and Scout expedition
 
@@ -48,7 +56,7 @@ RC7 also updates aircraft cockpits, lighting, both editors and hardware detectio
 
 **Carrier and radar flights** bring new F-14B instruments and recorded approaches. Select F-14B, Truman and Hawaii together for `Replay-Truman-Recovery.cmd` in `scripts/launch`. Select F-14B and F-15D for RadarFlight.
 
-Allow 36 GiB free for a full installation, with extra room for backups during upgrades.
+Allow 42 GiB free for a full installation, with extra room for backups during upgrades.
 
 ## Optional planetary packs
 
@@ -69,7 +77,7 @@ Select all prerequisites for a scenario together during Install / verify, includ
 
 **RC4.2 VR switching** — Press **Ctrl+Tab** during a session to switch between desktop and OpenXR without restarting. If the headset uses a different GPU, start with `--vr`. Close Sim2027 before updating and select your existing installation folder.
 
-**[Fly Hawaii](manuals/user/Hawaii.md)** — Select Scenery / Hawaii in setup. Check Truman and F-14B as well for Truman, TrumanLaunch, MauiCarrier and MauiAirWing. The scenery adds a 1.20 GiB download and uses 2.31 GiB on disk.
+**[Fly Hawaii](manuals/user/Hawaii.md)** — Select Scenery / Hawaii in setup. Check Truman and F-14B as well for Truman, TrumanLaunch, MauiCarrier and MauiAirWing. The scenery adds a 1.25 GiB download and uses 2.35 GiB on disk.
 
 Choose **Cars and Trucks / [Kestrel 6×6 Expedition Rover](https://signific999.github.io/Sim2027/kestrel.html)** in Setup. The original Sim2027 rover adds a 362 KiB download. Start Free exploration on Earth to drive it. The lunar and Martian habitat scenarios require separate scenery.
 
@@ -79,7 +87,7 @@ Setup also offers the F-14B, F-15D, F-16, P-51 and R44 individually. Select F-14
 
 Sim2027 is a Windows x64 simulator for flight, driving, marine operations and planetary exploration. It uses Direct3D 12 for desktop rendering and OpenXR for VR. The repository builds the simulator, FlightLab, VehicleEditor and WorldEditor.
 
-**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Planets and moons](https://signific999.github.io/Sim2027/worlds.html) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [Content Manager downloads](https://github.com/signific999/Sim2027-Content/releases/tag/scout-001)
+**[Simulator overview](https://signific999.github.io/Sim2027/) | [Vehicle guides](https://signific999.github.io/Sim2027/#fleet) | [Planets and moons](https://signific999.github.io/Sim2027/worlds.html) | [Gallery](https://signific999.github.io/Sim2027/gallery.html) | [Interactive tour](https://signific999.github.io/Sim2027/tour.html)** | [Content Manager downloads](https://github.com/signific999/Sim2027-Content/releases/tag/rc8-001)
 
 **This is the source distribution.** It contains no executable downloads, vehicle packs, recordings or scenery. You can compile and run the simulator and FlightLab command-line startup tests without installing any of those packs. A playable installation requires separate compatible content.
 

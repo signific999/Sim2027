@@ -133,6 +133,64 @@ height. The Python check uses Pillow, compares repeated captures byte for
 byte and writes report.md and summary.json. Archive the output directory
 before repeating the same configuration.
 
+## Installed airport starts
+
+Both apps read sorted `airports/*/Airport.xml` definitions at startup. See
+`airports/KOGD/Airport.xml` for an example. An optional `Entry` is the
+destination ID of the first open runway start. Set `Name` to the display
+name and `Zone` to a Windows time zone ID. The existing ICAO and runway
+designators supply the rest of the label. Keep runway ordering stable.
+Subsequent ends append their exact designator to Entry. Closed runways
+are skipped. Omitting Entry leaves existing destinations unchanged.
+
+Launch coordinates come from the same WGS84 strip frame as wheel contact.
+The inset is 110 m beyond the displaced threshold, capped at one quarter
+of usable length. Heading is true degrees, clearance 2.1 m and pitch -5
+degrees. Default and installed ID collisions are errors. Existing personal
+entries retain their indices and override installed IDs with a diagnostic.
+Installed starts are read-only in World Editor. Restart after editing files.
+
+## Airport pavement residency
+
+Both renderers and World Editor use the same airport catalog. Strip profiles,
+fixture geometry, contact heights and taxiway line records remain available.
+CPU pavement masks use per-row runs with exclusive ends. Wheel queries
+interpolate the same four samples as the expanded GPU mask. This preserves
+the TXY1 rotated grid and TXY2 local metre frames without a recook.
+
+Within 24 km of an airport's bounds the scheduler requests its ground map.
+A resident map stays eligible to 32 km. Planning runs after roughly 0.005
+degrees of movement on either axis or immediately on missing local contact.
+Distances are horizontal and longitude wraps. Nearest fields enter first,
+up to eight, with a stable height-ordered pack on 32 m boundaries.
+The RG8 mask is cropped to the occupied rectangle within 8192 by 8192.
+A map that cannot fit retains its runway rendering and CPU contact.
+The segment texture is capped at 1024 by 16384 float4 records.
+
+One worker uploads the table, mask, grades and segments to a private
+queue. The frame thread discards stale plans and publishes all four views
+together after completion. No coverage binds empty views and releases the
+old textures. Teleporting directly onto an unloaded field may briefly wait
+for its map. The simulator still keeps CPU data for each installed field.
+The [airport lights](Airport-Lighting.md) use independent distance limits.
+The procedural clutter pass checks the shared airport index in all regions.
+
+Run `build\Release\Sim2027.exe --earth-renderer shared --airport-test northern-utah`
+for the atlas, contact and launch checks. Use `--airport-test lighting`
+for the long-range fixture checks.
+
+### Coarse lake corrections
+
+The optional `airports/WaterExclusions.txt` lists whitespace-separated
+integer x, y and HydroLAKES ID, one record per line. Lines starting with
+`#` are comments. Coordinates index the 240 cells per degree WGS84 grid
+east from -180 and south from +90. An exclusion only removes an exact
+one-cell run with the given ID before both CPU point queries and GPU
+patch assembly. It supplies no height and does not override the higher
+resolution regional reservoir survey. Unmatched records log a warning.
+Invalid coordinates or IDs reject the overlay. With no file, the original
+lake runs remain intact. Restart both apps after changes.
+
 ## Imagery packages
 
 ```powershell
@@ -148,6 +206,37 @@ Utah airport package adds about 953 MiB on disk. Setup includes it when
 present alongside its JSON sidecar. Other locally added packages stay local.
 Restart after changing packages. Missing or rejected stock refinement uses
 the original chain. Preserve all selected scenery regardless of hardware.
+
+### Startup globe imagery
+
+Install georeferenced ET01 files below `PlanetaryContent/Earth/Regions`
+and restart. The launcher reads the same validated, priority-ordered
+`planet::earth::tiles()` catalog as Shared Earth. No launcher raster entry,
+region coordinate check or extra image copy is required. Keep destination
+definitions and airport strips in their existing catalogs. An image alone
+does not define a selectable place. Include the layers and provenance in
+the intended installer group before testing an installed build.
+
+The orthographic preview culls by the visible cap, chooses mip levels from
+the projected pixel footprint and fades in layers from 24 to 6 source pixels
+per display pixel. It filters across gutters, applies a 32-source-pixel edge
+fade and composites by coverage. Transparent pixels reveal lower priorities,
+then the existing regional or global preview. One mapped page address per
+visible layer is cached for the draw. No simulator GPU residency is required.
+
+Run `python tests/world/launcher_map_test.py` after a Release build. It
+installs a temporary nested catalog across the date line, checks all three
+mips and tests alpha, priority and rejection of a malformed file. With
+local scenery, add `--installed` to check the Swiss and Northern Utah
+layers against source pixels and inspect the Hawaii and Utah fallbacks.
+The diagnostic writes unmarked views, views with pins and a zoom log to
+`build/launcher-map`. Open `index.html` there to review both versions.
+Clicking a runway pin or selecting a runway entry fits the strip endpoints
+when the current zoom is too wide. The route test follows grouped pins
+from the world view and exercises the same final camera framing.
+Include a new destination in the local test matrix
+when accepting a region. Check approach scale, runway scale and the edge
+of coverage in addition to the world view.
 
 ET01 uses a little-endian 52-byte header (Python `<4sIIi4dI`) with magic,
 column and row counts, signed priority, west, north, longitude span, latitude
@@ -436,3 +525,136 @@ Keep Classic available for regression comparisons. Outstanding checks
 include physical low-memory systems, cold storage, intermediate detail
 boundaries and the remaining Ultra frame spikes during Oahu descents.
 The low-memory override alone cannot qualify a machine.
+
+## Optional Utah roads
+
+See the [offline cook](Utah-Road-Cook.md). Shared indexes 1/8-degree cells relative to the base Utah grid. It keeps the original bridge and cut references intact. Missing or invalid supplemental cells fall back to base coverage. The Heber airport cook uses KHCR/GradeExclusion.geojson to reduce apron grade blending along Airport Road.
+
+The supplemental GPU set targets 64, 128, 256 or 512 MiB at policy thresholds of 5000, 8000 and 16000 MiB. Road detail levels 0 and 1 cap this at 64 and 128 MiB. Memory pressure lowers the tier. Uploads, retiring buffers and CPU staging can temporarily consume additional memory. Up to 24 nearby cells are selected. Above 35 km planning height the set clears. A low-altitude teleport to an unloaded cell can wait for publication.
+
+Run the Release simulator with `--earth-renderer shared --airport-test roads` for surface probes, malformed data, selection and the I-80 seam. Generate the replay with `python tools/diagnostics/road_regions.py`, run the simulator with `--earth-renderer shared --earth-budget 4096 --earth-route build/road-regions.txt balanced roads`, then use `python tools/diagnostics/road_regions.py --report balanced`. Compare settled frame costs separately from teleport latency. The override tests policy on the installed GPU.
+
+## Hawaii road residency
+
+The existing regional worker replaces one island atlas at a time. The CPU still uses the original directory and contact records. In Shared, a negative width in the first float4 of t50 selects the compact t49 layout. Its absolute value is the longitude extent in degrees. One directory word per 8 by 8 block points to 64 row-major page keys, with zero meaning absent. Both levels use 1024 words per GPU row. The first level has 512 blocks per degree. Page keys still address the original spline, deck and stripe records. This preserves the existing geographic frame and sea-level heights. Positive widths retain the original directory format.
+
+In Shared, island streetlights inside airport bounds are excluded on paved airport surfaces and within 150 m of runway axes from 1 km before the strip to 1 km beyond it. Water and elevation limits still apply. The streetlight file counts candidates before masking.
+
+Use [Hawaii](../user/Hawaii.md) for data sources and recooking. With the pack installed run the following commands from the repository root.
+
+```powershell
+python tests/world/hawaii_streets_test.py
+.\build\Release\Sim2027.exe --earth-renderer shared --airport-test hawaii-roads
+.\build\Release\Sim2027.exe --earth-renderer shared --hawaii-test
+python tools/diagnostics/road_regions.py --hawaii
+.\build\Release\Sim2027.exe --earth-renderer shared --earth-budget 4096 --earth-route build/hawaii-roads.txt balanced hawaii-roads
+python tools/diagnostics/road_regions.py --hawaii --report balanced
+```
+
+The surface test compares every packed directory entry with the CPU source. The replay checks residency, water and frame cost at 12 locations across six islands. It writes captures and timing logs under build-earth/hawaii-roads. Use ultra without the budget override for a native-budget comparison. Timings include the whole scene. Arrival latency includes terrain and imagery loading.
+
+## Swiss city packs
+
+The Shared renderer uses the layouts in src/world/scenery/city_layouts.inl. Each row specifies the directory dimensions in 1/4096 degree pages, southwest WGS84 corner in degrees, metres per degree east and north, folder and divider marking style. The regional worker stages one city pack at a time. Installed coverage takes precedence over nearby preload margins. Missing required files leave base coverage in use. City layouts use a negative quality code in t50, encoded as minus one minus the quality setting. The first five words in t49 hold the local metre scales, directory dimensions and divider selector. White uses dashed lane dividers on marked segments. DoubleYellow is the default for the older packs. Block offsets include this prefix. The 8 by 8 packing, surface contacts, 1/16384 degree grade posts and terrain interpolation otherwise follow the island path.
+
+See [Swiss scenery and attribution](../user/Switzerland.md), [regional elevation](Regional-Survey.md), [imagery](Swiss-Imagery.md) and [LSZH](../../airports/LSZH/Sources.md). Use the same Geofabrik Switzerland PBF throughout. Place it at build/switzerland.osm.pbf. Fetch the 18 Copernicus tiles as described in the elevation guide. Extract water polygons before preparing the elevation mosaic. Prepare LSZH before city geometry so the terminal footprints are excluded.
+
+```powershell
+python tools/terrain/swiss_water.py
+python tools/terrain/swiss_dem.py --cook
+python tools/scenery/swiss_cities.py --extract
+python tools/scenery/swiss_cities.py
+python tools/scenery/swiss_bridges.py --extract --dest data
+python tools/terrain/swiss_rivers.py
+python tools/scenery/swiss_bridges.py --only oberland --river build/swiss-rivers/interlaken.riv --dest data
+python tests/world/swiss_rivers_test.py
+python tests/world/swiss_bridges_test.py --river build/swiss-rivers/interlaken.riv
+Copy-Item build/swiss-rivers/interlaken.riv data/surveys/interlaken.riv
+python tools/diagnostics/swiss_crossings.py --root data
+python tests/world/swiss_cities_test.py
+python tools/diagnostics/swiss_grades.py --root data --max-grade 15
+python tests/world/swiss_road_audit_test.py
+python tools/scenery/swiss_road_audit.py --root data
+.\build\Release\Sim2027.exe --earth-renderer shared --airport-test swiss
+python tools/diagnostics/swiss_tour.py
+.\build\Release\Sim2027.exe --earth-renderer shared --earth-budget 4096 --earth-route build/swiss-tour.txt balanced swiss
+.\build\Release\Sim2027.exe --earth-renderer shared --earth-route build/swiss-tour.txt ultra swiss
+```
+
+The city cook uses osmium, NumPy, SciPy, rasterio, Pillow and Shapely 2.1 or later. For parallel cooks run one process per layout with --only and the folder stem, then cook bridges last. The city pass regenerates roadside.bin. OSM tunnels and access-restricted streets are omitted. The street layer has no independent contact. Selected surface roads use the EGM2008 survey and cubic road atlas. The cook clips crossing ways at the 60 m inset. After blending intersections it fits the shared height controls between upper and lower slope envelopes on an eight-neighbour graph. Constraints relax on outer shoulders to preserve switchbacks. Corrections taper to zero within 30 m of the pavement edge. Zero elevation controls remain missing. Check both tire splines and rendered triangles along the clipped centrelines at intervals of at most 3 m. This check excludes water, airport and deck overrides. For road-only work use --roads-only --output with a staging directory containing the matching surveys/switzerland.dem. Run swiss_bridges.py with --source and --dest pointing there and verify both files together before installing. The bridge cook adds estimated raised spans at selected river crossings in Zürich, Lucerne, the Bernese Oberland and Gotthard. Wheel contact checks the elevated surface from above and leaves water in place below. Building meshes are ranked by approximate volume and limited to 620,000 faces per pack.
+
+For a reviewed residential continuation, record the two OSM endpoint IDs,
+half width and landing distance in metres in `tools/scenery/swiss_approaches.json`.
+The abutment ID fixes direction even for a reversed way. The south end of
+Brienzstrasse uses an 8 m landing, two vertical curves and a level exit at
+Höheweg. This is an estimated profile on the existing road lattice. The
+unmarked asphalt shares the deck's pavement material, with the stripe
+transition applied to aligned approaches. Rebuild the road and bridge
+packs together and replay the saved location with `--session-view`.
+
+The broader audit writes `build/swiss-road-audit/flags.csv` and `summary.json`.
+Its review thresholds are 15% grade, 10% crossfall across 3 m and an
+8 percentage point change between successive intervals of up to 5 m.
+Check the local streets around a changed shoulder as well as the approach.
+Use `--only oberland --near 7.865233 46.690016 100 --dest build/road-grade/local`
+for a 100 m half-width box at the south landing. The audit excludes deck
+footprints. Terrain-only and partially graded streets can follow steep
+DEM slopes. Inspect flags against vehicle contact before changing profiles.
+
+### Local street and bridge approach finishing
+
+After the Swiss base road and bridge cooks, keep a clean copy of the five
+`swiss/<area>/{roads,roadside}.bin` pairs, span reports and initial audit
+in the same baseline directory. Keep the OSM extraction and water polygons
+unchanged between passes. Use a fresh output directory each time. The
+following commands assume the baseline is in `build/network-grade/before`.
+
+```powershell
+$base = 'build/network-grade/before'
+$work = 'build/network-grade/cook'
+python tools/scenery/swiss_road_audit.py --root $base --reports $base --dest $base
+python tools/scenery/swiss_road_finish.py --source $base --reports $base --work $work
+$out = "$work/final"
+python tools/diagnostics/swiss_grades.py --root $out --max-grade 15
+python tools/diagnostics/swiss_road_delta.py --before $base --after $out --dest $out
+python tools/diagnostics/swiss_approach_review.py --before $base --after $out --dest $out
+python tools/scenery/swiss_mountain_review.py --before $base --after $out --dest $out
+python tools/scenery/swiss_road_audit.py --root $out --reports $base --dest $out
+python tests/world/swiss_road_banks_test.py --root $out
+python tests/world/swiss_quay_test.py --root $out
+python tests/world/swiss_road_audit_test.py
+```
+
+The initial review uses the original runs within 75 m of a deck end.
+OSM endpoint IDs and WGS84 review locations in `swiss_approach_sites.csv`
+identify the priority corridors. The broad pass fits connected local streets
+on the existing cubic lattice before the constrained approach pass adjusts
+shared controls. The signs of the grades matter when checking a crest.
+Retain tight turn apexes and sustained mountain climbs. Review new flags
+and main-road triangle errors alongside the total flagged distance.
+
+City road page header w is an optional numeric 16-bit dry-bank mask.
+Bit x + 4y identifies a height post on the 4×4 page, from the southwest.
+At the nearest 1/16384° post, a set bit suppresses coarse DEM1 water.
+RIV1 still takes precedence. Zero restores the existing survey behaviour.
+Missing or invalid heights on set bits are rejected at load. Both contact
+and the shared renderer read the same page. The shoreline cook requires
+the mapped landward side of the road along the reviewed Lucerne corridors.
+
+At Bahnhofstrasse in Interlaken, the surveyed Aare reaches inside a wheel
+path. The final cook adds RDS1 driving triangles and edge support while
+retaining the river. The dry approach uses an estimated 9% rise. The
+fixed-run review interpolates the added surfaces and records underlying
+terrain separately in the CSV. At site 25 the terrain reaches 16.3%,
+the driving surface reaches 10.3% over the reviewed intervals and the
+change between adjacent grades still exceeds the 8 percentage point limit.
+
+Install the verified final road pairs together. Run the native Swiss test
+after installation. It writes `build/swiss/road-contact.csv` at fixed
+intervals from the original 42 runs, including water and deck overrides.
+The full audit excludes intervals touching elevated decks. Compare the
+original samples as well as this new scan. Daylight replays are in
+`tests/world/swiss-road-view.txt`, `swiss-bank-view.txt` and
+`swiss-quay-view.txt`. Use the Shared Earth route runner at ultra quality.
+
+The 20-view replay, including four views across the Matterhorn imagery transition, writes to build-earth/swiss. Each case starts with a stationary readiness check, then two warm-up frames and 27 moving frames. Log arrival latency separately from the settled GPU time. The 4096 override only tests memory policy.

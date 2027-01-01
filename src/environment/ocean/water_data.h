@@ -33,7 +33,38 @@ struct WaterAtlas
                r.id<1 || r.id>1427688 || r.code<2000 || r.code>30000) throw runtime_error("Invalid lake run");
             prev=r.y;
         }
+        // A single coarse lake cell may cover a whole apron. Match the
+        // source ID and exact one-cell extent, never a region or a box.
+        // Apply once before CPU queries and GPU patch generation diverge.
+        const filesystem::path path="airports/WaterExclusions.txt";
+        if(filesystem::exists(path)){
+            ifstream input(path);
+            if(!input)throw runtime_error("Cannot open "+path.string());
+            applyExclusions(runs,input);
+        }
         buildSaltShore();
+    }
+    static void applyExclusions(vector<Run>& data,istream &input){
+        vector<size_t> removeRows;
+        string line;
+        while(getline(input,line)){
+            if(line.empty() || line.front()=='#')continue;
+            int x,y,id;
+            string extra;
+            istringstream row(line);
+            if(!(row>>x>>y>>id) || row>>extra || unsigned(x)>=86400 || unsigned(y)>=43200 ||
+               id<=0 || id>1427688 || removeRows.size()>=4096)
+                throw runtime_error("Invalid water exclusion: "+line);
+            auto it=lower_bound(data.begin(),data.end(),y,[](Run r,int key){return r.y<key;});
+            while(it!=data.end() && it->y==y && !(it->id==id && it->x==x && it->end==x+1))++it;
+            if(it==data.end() || it->y!=y){
+                cerr<<"Skipped unmatched water exclusion: "<<line<<endl;
+                continue;
+            }
+            removeRows.push_back(size_t(it-data.begin()));
+        }
+        for(auto index:removeRows)data[index].id=0;
+        if(!removeRows.empty())erase_if(data,[](Run r){return r.id==0;});
     }
     // banks.bin already marks 3DEP samples below 1278.72 m. Flood from
     // open lake at the survey edges, including the arm east of Antelope

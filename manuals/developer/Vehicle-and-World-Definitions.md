@@ -59,7 +59,7 @@ The three numbers are wheel elements, operator positions and startup profiles in
 
 ## World path from destination to visible and physical surface
 
-**Body → coverage → destination → scenario** are separate choices. [session.h](../../src/world/session.h) defines Body, names, radii, site slots, gravity, height decoding, material numbers, atmosphere classification and preset destinations. [world_entries.h](../../src/world/world_entries.h) accepts additional camera locations on eligible bodies using numeric body IDs. Reordering the enum risks changing old saves. The Truman scenario selects Oahu, a swell, a floating ship, the pilot and a Tomcat on Cat1. It composes working systems. It cannot define catapult mechanics or the Oahu survey.
+**Body → coverage → destination → scenario** are separate choices. [session.h](../../src/world/session.h) defines Body, names, radii, site slots, gravity, height decoding, material numbers, atmosphere classification and preset destinations. [world_entries.h](../../src/world/world_entries.h) accepts additional camera locations on eligible bodies using numeric body IDs. Reordering the enum risks changing old saves. The [Truman scenario](../../scenarios/Truman.xml) selects Oahu, a swell, a floating ship, the pilot and a Tomcat on Cat1. It composes working systems. It cannot define catapult mechanics or the Oahu survey.
 
 | Layer | Current inputs | Compiled decisions and implications |
 |---|---|---|

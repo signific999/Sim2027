@@ -21,7 +21,8 @@ by ETag and byte range, then builds MercuryMDIS.orb and Mercury.regions.
 Omit both fetch switches to rebuild from build/mercury-input. The roughly
 4 GiB source cache stays out of the runtime installation. Distribute the
 14 generated files together in data/orbit, about 347 MiB in addition to
-the existing installation. Choose Mercury surveys in RC7 Setup to install these files with Surfaces and Orbital Atlas.
+the existing installation. This is a local pack, separate from the old
+orbital atlas installer catalog.
 
 ## What sets the height
 

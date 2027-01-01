@@ -182,11 +182,15 @@ inline double friction(Surface s)
     constexpr double mu[] = {1.0, .62, .48, .09, .75, .46};
     return mu[int(s)];
 }
+struct TireSurface {
+    float wetness=0,snowCover=0;
+};
 struct Ground
 {
     double height = 0;
     V normal = Z;
-    Surface material = Surface::Pavement; V velocity{}; double looseSand=0;
+    Surface material = Surface::Pavement; V velocity{}; double looseSand=0; double tireGrip=1;
+    TireSurface tireSurface;
 };
 struct Environment
 {
@@ -239,6 +243,7 @@ struct Wheel
     double lateralN=0, longitudinalN=0, utilization=0, roadAngle=0, absPressure=1;
     double corneringSlope=7, brakeGripLimit=0, taxiCornering=1.35;
     Surface surface=Surface::Pavement;
+    TireSurface tireSurface;
     V steeredMount(double radians) const
     {
         if (!steers || !axleOffset)
@@ -275,6 +280,7 @@ struct Aero
     double waveStart=0,wavePeak=0,waveEnd=0,peakDrag=1,endDrag=1;
     double liftScale=1,downwash=.65;
     double flapMaxLift=0, incidenceDrag=.85;
+    double liftArmY=0; // lateral displacement of aggregate lift in body metres
 };
 struct RoadDynamics {
     double dirtGrip=1,grassGrip=1,rockGrip=1;
@@ -385,6 +391,7 @@ struct Vehicle
         }
         for (auto &wheel : spec.wheels)
         {
+            wheel.tireSurface={};
             wheel.lateralN=wheel.longitudinalN=wheel.utilization=0;
             if (u.gear < .99)
             {
@@ -436,6 +443,7 @@ struct Vehicle
             wheel.slipSpeed=hypot(slip,wheel.sideSlip);
             wheel.groundSpeed=hypot(vel.dot(forward),vel.dot(side));
             wheel.surface=g.material;
+            if(wheel.load>0)wheel.tireSurface=g.tireSurface;
             // A rolling aircraft tire builds side force with slip angle. Blend
             // into the static slip-speed law near walking speed.
             double cornering=1.35;
@@ -448,6 +456,7 @@ struct Vehicle
                 wheel.utilization=f.usage;
             }else wheel.utilization=traction.length()/max(.01,friction(g.material)*wheel.load);
             if(g.material==Surface::Regolith)traction=traction*(1-.24*g.looseSand);
+            if(g.tireGrip!=1)traction=traction*g.tireGrip;
             wheel.longitudinalN=traction.dot(forward);wheel.lateralN=traction.dot(side);
             b.apply(g.normal * wheel.load + traction, contactArm);
             double I = max(1., sprung * .09 * wheel.radius * wheel.radius);

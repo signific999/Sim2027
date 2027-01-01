@@ -7,7 +7,7 @@ From the Sim2027 folder, start on a floating pontoon with
 ## Change the water during a session
 
 * **Ctrl+F7** while the camera is over water cycles that body's target through 0 calm, 1 moderate, 2 choppy, 3 rough, 4 storm, then restores automatic or scenario conditions. Allow three seconds for the transition. The console prints the body ID and preset. One temporary preset can be active at a time. Over ocean, this affects all open ocean.
-* **Ctrl+F8** applies WaterLive.xml immediately, replacing the previous live rules and clearing the temporary preset. The supplied file makes Deer Creek rough. Save `<Water/>` and press Ctrl+F8 to restore the scenario. A failed parse leaves the last settings active. Live edits do not change startup settings.
+* **Ctrl+F8** applies [WaterLive.xml](../../WaterLive.xml) immediately, replacing the previous live rules and clearing the temporary preset. The supplied file makes Deer Creek rough. Save `<Water/>` and press Ctrl+F8 to restore the scenario. A failed parse leaves the last settings active. Live edits do not change startup settings.
 
 ## Directional swell
 
@@ -33,7 +33,7 @@ With an explicit Swell, the sea-state setting controls offshore swell height whi
 
 ## Author a scenario
 
-Put one Water block directly under the scenario element. The same block can be the whole live file. Look up named water bodies in the ID list. IDs distinguish lakes with the same name. Use Ctrl+F7 to identify unnamed lakes.
+Put one Water block directly under the scenario element. The same block can be the whole live file. Look up named water bodies in [the ID list](../../data/lake-names.tsv). IDs distinguish lakes with the same name. Use Ctrl+F7 to identify unnamed lakes.
 
 ```xml
 <Water>
