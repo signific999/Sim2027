@@ -1,6 +1,7 @@
 """Regenerate GitHub Pages from the repository root with python website/build.py."""
 from pathlib import Path
 from html import escape
+from technology import technology
 from worlds import systems, giants
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
@@ -208,7 +209,7 @@ page('index.html','Overview',f"""
 <section id="{label.lower()}"><small>New in {label}</small><h2>From canyon roads to changing skies</h2>
 <div class="features">
 <article>{image('vesper-front','Sapphire-blue Vesper GT on the Alpine Loop')}<h3>Drive the Vesper GT</h3><p>Take the five-speed coupe through Little Cottonwood Canyon. Switch between the driver and chase views to judge the next bend.</p><a class="textlink" href="vesper.html">See the Vesper GT &rarr;</a></article>
-<article>{image('store-pair','Two stores separate from an F-14B')}<h3>Aircraft and pilot scenarios</h3><p>Inspect the <a href="sidewinder.html">Sidewinder</a> and <a href="sparrow.html">Sparrow</a> on a loaded Tomcat. For formation practice, install the P-51 and open ExpertPilot.</p><a class="textlink" href="{repo}/blob/main/manuals/developer/ExpertPilot.md">Fly with a second Mustang &rarr;</a></article>
+<article>{image('store-pair','Two stores separate from an F-14B')}<h3>Aircraft and pilot scenarios</h3><p>Inspect the <a href="sidewinder.html">Sidewinder</a> and <a href="sparrow.html">Sparrow</a> on a loaded Tomcat. For an independent wingman exercise, install the P-51 and open ExpertPilot.</p><a class="textlink" href="{repo}/blob/main/manuals/developer/ExpertPilot.md">Fly with a second Mustang &rarr;</a></article>
 <article>{image('canyon-snow','Snow on a Utah canyon road')}<h3>Weather and pavement</h3><p>Try WasatchWeather with the F-15D. In WorldEditor, compare a wet departure with a snowy arrival. Natural temperature uses a historical climate atlas. New tire sounds reflect water, snow and slush.</p><a class="textlink" href="{repo}/blob/main/manuals/user/Airport-Surfaces.md">Set airport conditions &rarr;</a></article>
 </div><p>Open Controls in the launcher to see actions available for your selected vehicle. <a class="textlink" href="{repo}/blob/main/manuals/user/InputMappings.md">Configure controls &rarr;</a></p></section>
 <section id="switzerland"><small>RC8 &middot; Optional scenery</small><h2>Z&uuml;rich and the Swiss Alps</h2>
@@ -236,15 +237,7 @@ page('index.html','Overview',f"""
 <section id="fleet"><small>Vehicle guide</small><h2>Choose your vehicle</h2>
 <p>Choose a vehicle to see its controls, capabilities and camera views. The AH-64 and Corvette are previews only.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
-<section id="technology"><small>Technical overview</small><h2>How the simulation works</h2>
-<div class="systems">
-<article><h3>Flight performance</h3><p>FlightLab lets you compare simulated aircraft performance with measured data. At 19,800 ft in a standard atmosphere, the clean P-38 reached 401.3 mph true airspeed in the calibration run. The 1944 flight test recorded 402.5 mph at the same power setting.</p><a href="{repo}/blob/main/manuals/user/FlightLab.md">See the P-38 tests</a></article>
-<article><h3>Grip and braking</h3><p>Braking and cornering draw on the same tire grip. Vehicle Lab reports each wheel's brake command and how much of its available grip it uses. Export a test to CSV to compare lateral acceleration and path error as the tires break away.</p><a href="{repo}/blob/main/manuals/user/VehicleLab.md">Explore vehicle tests</a></article>
-<article><h3>Wind, water and deck motion</h3><p>Set the surface wind in knots and the direction it blows from. Change the swell direction independently to put waves on Truman's beam or bow. On final approach in the F-14B, watch the landing area move against the horizon.</p><a href="{repo}/blob/main/manuals/user/Water.md">Try a beam sea</a></article>
-<article><h3>Atmosphere and visibility</h3><p>Regional haze reduces contrast over distance. Local fog can obscure a valley floor while the ridges stay clear. Volumetric lighting shows how sunlight scatters through the air as you climb out of the layer.</p><a href="{repo}/blob/main/manuals/user/Weather.md">Set up Utah valley fog</a></article>
-<article><h3>Planetary terrain</h3><p>Explore surface relief from orbit and then inspect it at rover height. The world guide identifies simulated terrain and distinguishes solid surfaces from the giant planets, where the close views show cloud tops and there is no landing surface.</p><a href="worlds.html">Compare altitude views</a></article>
-<article><h3>Recording and replay</h3><p>Press <kbd>Ctrl+Shift+F1</kbd> to record every unit in a scene, including parked vehicles. The recorder follows completed simulation updates. Replay a carrier recovery from another camera with the same scenario and assets installed.</p><a href="{repo}/blob/main/manuals/user/Recording-and-Playback.md">Review a flight</a></article>
-</div></section>
+{technology(repo, picture)}
 <section id="hardware"><small>Before you install</small><h2>Hardware requirements</h2>
 <div class="hardware-grid">
 <div><h3>Desktop</h3><p>Use 64-bit Windows and a GPU with a Direct3D 12 driver supporting Shader Model 6.0. Allow <strong>{space} GiB free</strong> for a full install, plus space for upgrade backups. Select fewer regions and vehicles to save space.</p>

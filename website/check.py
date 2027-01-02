@@ -6,6 +6,7 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, unquote
 from worlds import systems, giants
+from technology import topics, labs
 
 root = Path(__file__).resolve().parents[1]
 docs = root / 'docs'
@@ -81,6 +82,18 @@ assert guide('https://github.com/signific999/Sim2027') in overview, 'Rebuild the
 assert release in overview and overview.count('What comes with '+label+'?') == 1
 for section in ('hardware', 'technology', 'switzerland', 'content', label.lower()):
     assert f'href="#{section}"' in overview and f'id="{section}"' in overview, section
+
+anchors = {row[0] for row in topics}
+assert len(anchors) == len(topics) == 15
+assert overview.count('<summary>Under the hood</summary>') == len(topics)
+assert overview.count('<small>Try it yourself</small>') == len(topics)
+for anchor, _, shot, *_ in topics:
+    assert overview.count(f'id="{anchor}"') == 1 and f'href="#{anchor}"' in overview
+    assert f'views/{shot}.webp' in overview
+assert set(labs) == {'motion', 'orbits', 'streaming'}
+for key in labs:
+    assert f'data-lab="{key}"' in overview and f'id="{key}-result"' in overview
+assert 'src="technology.js"' in overview
 
 gallery = (docs / 'gallery.html').read_text('utf8')
 for view in ('ch-kloten', 'ch-eiger', 'ch-aletsch'):
