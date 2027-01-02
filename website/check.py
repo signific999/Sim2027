@@ -1,5 +1,6 @@
 """Check generated guides against the native body list and vehicle inventory."""
 from pathlib import Path
+from content import guide, setup, label, release, data as snapshot
 import sys
 import re
 from html.parser import HTMLParser
@@ -74,7 +75,11 @@ class References(HTMLParser):
                 assert 'id="'+ref.fragment+'"' in target.read_text('utf8'), (page, value)
 
 overview = (docs / 'index.html').read_text('utf8')
-for section in ('hardware', 'technology', 'switzerland'):
+readme = (root / 'README.md').read_text('utf8')
+assert setup in readme and snapshot['setup'] in readme, 'Review the installer link and hash against README.md'
+assert guide('https://github.com/signific999/Sim2027') in overview, 'Rebuild the release guide'
+assert release in overview and overview.count('What comes with '+label+'?') == 1
+for section in ('hardware', 'technology', 'switzerland', 'content', label.lower()):
     assert f'href="#{section}"' in overview and f'id="{section}"' in overview, section
 
 gallery = (docs / 'gallery.html').read_text('utf8')
@@ -84,5 +89,8 @@ for aircraft, scenario in [('f14b','F14B'), ('f15d','F15D'), ('f16','F16'), ('p3
     assert scenario+'Range.xml' in (docs / (aircraft+'.html')).read_text('utf8'), aircraft
 
 for page in docs.glob('*.html'):
-    References().feed(page.read_text('utf8'))
+    html = page.read_text('utf8')
+    if page.name != 'tour.html':  # The standalone tour has no site header.
+        assert setup in html, f'Check download link on {page}'
+    References().feed(html)
 print(f'Checked {len(slugs)} vehicle guides and {len(entries)} worlds with {len(seen)} distinct images.')

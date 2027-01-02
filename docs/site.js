@@ -84,3 +84,61 @@ viewer.onkeydown = event => {
   if (event.key === 'ArrowRight') move(1);
 };
 viewer.onclick = event => { if (event.target === viewer) viewer.close(); };
+
+const planner = document.querySelector('#planner');
+if (planner) {
+  const {options, groups} = JSON.parse(document.querySelector('#package-data').textContent);
+  const activity = planner.querySelector('#activity');
+  const boxes = [...planner.querySelectorAll('input')];
+  const size = bytes => (bytes / 1073741824).toFixed(2) + ' GiB';
+  function updatePlan() {
+    const selected = boxes.filter(box => box.checked).map(box => box.value);
+    const included = new Set(['core', 'runtime', ...selected]);
+    for (const id of included) {
+      for (const dep of options[id].requires) included.add(dep);
+    }
+    const extra = [];
+    for (const box of boxes) {
+      box.disabled = !box.checked && included.has(box.value);
+      box.indeterminate = box.disabled;
+      if (box.disabled) extra.push(options[box.value].name);
+    }
+    let download = 0, disk = 0;
+    for (const [group, bytes] of Object.entries(groups)) {
+      const match = group.startsWith('auto:')
+        ? group.slice(5).split(',').every(id => included.has(id))
+        : included.has(group);
+      if (match) {
+        download += bytes[0];
+        disk += bytes[1];
+      }
+    }
+    document.querySelector('#transfer').textContent = size(download);
+    document.querySelector('#disk').textContent = size(disk);
+    const selection = document.querySelector('#selected');
+    selection.textContent = selected.length ? 'Add these packs to Earth Starter and the runtime' : 'Earth Starter and the Windows runtime are included.';
+    if (selected.length) {
+      const list = document.createElement('ul');
+      for (const id of selected) {
+        const row = document.createElement('li');
+        row.textContent = options[id].name;
+        list.append(row);
+      }
+      selection.append(list);
+    }
+    document.querySelector('#extras').textContent = extra.length ? 'Content Manager also includes ' + extra.join(', ') + '.' : '';
+    document.querySelector('#activity-tip').textContent = activity.selectedOptions[0].dataset.tip || 'Choose Earth Starter above to reset your selection.';
+  }
+  function applyActivity() {
+    const ids = activity.value.split(' ');
+    for (const box of boxes) box.checked = ids.includes(box.value);
+    updatePlan();
+  }
+  activity.addEventListener('change', applyActivity);
+  for (const box of boxes) box.addEventListener('change', () => {
+    activity.value = 'custom';
+    updatePlan();
+  });
+  activity.selectedIndex = 0;
+  applyActivity();
+}

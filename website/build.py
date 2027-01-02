@@ -4,7 +4,7 @@ from html import escape
 from worlds import systems, giants
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
-release=repo+'-Content/releases/tag/rc9-001'
+from content import guide, setup, label, space
 # Slug, category, title, type, description, second paragraph, field exercise, screenshots
 fleet=[
 ('f14b','Air','F-14B Tomcat','Variable-sweep fighter',
@@ -176,7 +176,7 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/rc9-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
+<nav>{nav}</nav><a class="download" href="{setup}">Download Sim2027 ↓</a></header>
 <main>{content}</main>
 <footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose vehicles, scenery and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>
@@ -204,8 +204,8 @@ page('index.html','Overview',f"""
 <p>Bank over Utah in the P-38 Lightning, take the helm off Oʻahu or land on the Moon. Explore Sim2027 from pavement level to orbit.</p>
 <div class="buttons"><a class="primary" href="tour.html">Start the tour →</a><a class="secondary" href="#fleet">Explore vehicles</a></div></div></div>
 <div class="wrap">
-<div class="overview-links"><a href="#rc9">New in RC9</a><a href="#switzerland">Switzerland</a><a href="#technology">Technical overview</a><a href="#hardware">Hardware requirements</a><a href="#content">Installation</a></div>
-<section id="rc9"><small>New in RC9</small><h2>From canyon roads to changing skies</h2>
+<div class="overview-links"><a href="#{label.lower()}">New in {label}</a><a href="#switzerland">Switzerland</a><a href="#technology">Technical overview</a><a href="#hardware">Hardware requirements</a><a href="#content">Installation</a></div>
+<section id="{label.lower()}"><small>New in {label}</small><h2>From canyon roads to changing skies</h2>
 <div class="features">
 <article>{image('vesper-front','Sapphire-blue Vesper GT on the Alpine Loop')}<h3>Drive the Vesper GT</h3><p>Take the five-speed coupe through Little Cottonwood Canyon. Switch between the driver and chase views to judge the next bend.</p><a class="textlink" href="vesper.html">See the Vesper GT &rarr;</a></article>
 <article>{image('store-pair','Two stores separate from an F-14B')}<h3>Aircraft and pilot scenarios</h3><p>Inspect the <a href="sidewinder.html">Sidewinder</a> and <a href="sparrow.html">Sparrow</a> on a loaded Tomcat. For formation practice, install the P-51 and open ExpertPilot.</p><a class="textlink" href="{repo}/blob/main/manuals/developer/ExpertPilot.md">Fly with a second Mustang &rarr;</a></article>
@@ -247,7 +247,7 @@ page('index.html','Overview',f"""
 </div></section>
 <section id="hardware"><small>Before you install</small><h2>Hardware requirements</h2>
 <div class="hardware-grid">
-<div><h3>Desktop</h3><p>Use 64-bit Windows and a GPU with a Direct3D 12 driver supporting Shader Model 6.0. Allow <strong>42 GiB free</strong> for a full install, plus space for upgrade backups. Select fewer regions and vehicles to save space.</p>
+<div><h3>Desktop</h3><p>Use 64-bit Windows and a GPU with a Direct3D 12 driver supporting Shader Model 6.0. Allow <strong>{space} GiB free</strong> for a full install, plus space for upgrade backups. Select fewer regions and vehicles to save space.</p>
 <h3>Optional VR</h3><p>Connect a compatible headset and activate its OpenXR runtime. Press <kbd>Ctrl+Tab</kbd> to switch between desktop and VR during a session. If the headset uses a different GPU, launch with <code>--vr</code>.</p>
 <h3>Tested PC</h3><p>Intel Core i9, 64 GB RAM and GeForce RTX 4090. Minimum CPU and memory requirements have yet to be benchmarked.</p></div>
 <div class="presets"><h3>Which preset will I get?</h3>
@@ -260,20 +260,7 @@ page('index.html','Overview',f"""
 <tr><th scope="row">Low</th><td colspan="3">Below Balanced</td></tr></tbody></table>
 <p>Satellite imagery depends on memory alone. For example, 8 CPU threads, 16 GiB RAM and 12 GiB VRAM start at High with Ultra imagery. Lower imagery resolution in the launcher to save VRAM.</p></div>
 </div><a class="textlink" href="#content">Choose what to install &darr;</a></section>
-<section id="content"><small>Content and tools</small><h2>What comes with RC9?</h2>
-<p><strong>Content Manager 2</strong> adds the standalone Scout option. If you have the original manager, open it and check for updates. For a first installation, download setup and choose an installation folder. Confirm your packs and select Install / verify. Open Sim2027-Content.exe to see new packs and manage updates. Run-Sim2027.cmd checks daily. Only the manager updates automatically.</p>
-<p>The installers use a self-signed certificate. Windows may show an untrusted publisher warning. <a class="textlink" href="{release}">Check the installer SHA-256 and release notes →</a></p>
-<p>Choose <a href="scout.html">Kestrel Scout 6×6</a> under Cars and Trucks to drive it independently. Add Surfaces for Titan. The <a href="scout-carrier.html">Raceta Scout Expedition</a> includes the rover automatically. For Mercury, choose Mercury surveys to add regional terrain and orbital imagery.</p>
-<p>Fly the <a href="p38.html">P-38 Lightning</a> or select Venus surveys for regional radar and stereo terrain. Setup adds Surfaces and Orbital Atlas automatically. Select Kestrel too for a drive at Venera 13.</p>\n<p>Select Scenery / Moon and Copernicus (4.47 GiB download, 7.94 GiB installed). Select Kestrel and Armored Car + EV with Moon for Copernicus. Select Explorer with Moon for LunarOrbit.</p>
-<p>Select Scenery / Mars and Jezero (3.78 GiB download, 7.94 GiB installed). Select Kestrel with Mars to explore Meridian House in Jezero. Moon and Orbital Atlas are independent options.</p>
-<p>Select Solar System / Surfaces to include the Orbital Atlas and 826 MiB of additional terrain. Explore Mercury, Venus, Io, Europa, Enceladus, Ganymede, Callisto, Mimas, Tethys, Dione and Rhea. On Titan, visit the Huygens channel, equatorial dunes and northern shore. Select Armored Car + EV with Surfaces to install the three Titan rover launch scripts.</p>
-<p>RC4.3 improves the Great Salt Lake shoreline and low-gravity rover handling. Setup includes ten more manuals.</p>
-<p>Select Solar System / Orbital Atlas for 16 orbital views, including the moons of Jupiter and Saturn. Open scripts/launch/Run-Solar-System.cmd, then use Page Up and Page Down to change destinations. The optional 875 MiB download includes the orbital textures.</p>
-<p>Press <kbd>Ctrl+Tab</kbd> to switch between desktop and OpenXR during a session. RC4.2 also updates desktop mirroring in VR.</p>
-<p>Choose <a href="kestrel.html">Kestrel 6×6 Expedition Rover</a> under Cars and Trucks for a 362 KiB download. Drive it on Earth in Free exploration.</p>
-<p>RC4 adds Bavaria Sport, Armored Car with its electric variant, and Raceta. Choose Bavaria Sport, Hawaii and Truman together for the TrumanElevator scenario. Earth Starter pairs the Trainer with Utah scenery and global elevation data. Choose Marine / USS Harry S. Truman in setup and start TrumanPacific to command the carrier. Demo Vehicles groups Trainer and six optional samples. Choose F-14B, F-15D, F-16, P-38, P-51 or R44 individually. Select both F-14B and Truman for the TomcatPacific catapult start. Select Scenery / Hawaii together with Truman and the F-14B for four carrier scenarios off Oahu and Maui. FlightLab, VehicleEditor and WorldEditor are available in the tools pack.</p>
-<p>Download the Windows installer and allow 42 GiB free for a full installation. Choose Install / verify, then open Run-Sim2027.cmd. Select the tools pack to run FlightLab experiments with these five aircraft.</p>
-<a class="textlink" href="{release}">Read the release notes ↗</a></section></div>""",'Overview')
+{guide(repo)}</div>""",'Overview')
 page('gallery.html','Gallery',f"""
 <div class="wrap"><section><small>{len(gallery)} simulator captures</small><h1>Screenshot gallery</h1>
 <p>Visit <a class="textlink" href="worlds.html">Planets and moons</a> for paired views. Open a frame to see the full view. Use the arrow keys to move between images and Escape to return.</p>

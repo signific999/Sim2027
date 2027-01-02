@@ -1,0 +1,307 @@
+{
+  "catalog": "a7caae44f15e64c90a4480dcf57fa25005bc4220764e87bc563a363551f5ed52",
+  "groups": {
+    "aircraft-stores": [
+      76749,
+      130667
+    ],
+    "auto:mars,vehicle-ArmoredCar": [
+      835,
+      406
+    ],
+    "auto:mars,vehicle-Kestrel": [
+      1331,
+      693
+    ],
+    "auto:mars,vehicle-Raceta": [
+      262,
+      101
+    ],
+    "auto:moon,vehicle-ArmoredCar": [
+      562,
+      257
+    ],
+    "auto:moon,vehicle-Kestrel": [
+      571,
+      267
+    ],
+    "auto:moon,vehicle-Kestrel,vehicle-ArmoredCar": [
+      898,
+      586
+    ],
+    "auto:moon,vehicle-Raceta": [
+      262,
+      102
+    ],
+    "auto:solar-terrain,vehicle-ArmoredCar": [
+      4605,
+      2456
+    ],
+    "auto:solar-terrain,vehicle-Kestrel": [
+      4461,
+      2136
+    ],
+    "auto:tools,vehicle-ArmoredCar": [
+      244,
+      90
+    ],
+    "auto:vehicle-ArmoredCar,vehicle-F14B,vehicle-R44": [
+      681,
+      1296
+    ],
+    "auto:vehicle-Bavaria": [
+      343,
+      295
+    ],
+    "auto:vehicle-Bavaria,vehicle-Truman,hawaii": [
+      426,
+      460
+    ],
+    "auto:vehicle-F14B,vehicle-F15D": [
+      819,
+      977
+    ],
+    "auto:vehicle-F14B,vehicle-F15D,vehicle-F16": [
+      372,
+      396
+    ],
+    "auto:vehicle-F14B,vehicle-Truman": [
+      354,
+      323
+    ],
+    "auto:vehicle-F14B,vehicle-Truman,hawaii": [
+      14411032,
+      30275346
+    ],
+    "auto:vehicle-F15D": [
+      533,
+      691
+    ],
+    "auto:vehicle-Raceta": [
+      1085,
+      765
+    ],
+    "auto:vehicle-Raceta,solar-terrain": [
+      526,
+      327
+    ],
+    "auto:vehicle-Scout,solar-terrain": [
+      266,
+      91
+    ],
+    "core": [
+      5912267871,
+      10864048579
+    ],
+    "hawaii": [
+      1340747274,
+      2521035319
+    ],
+    "mars": [
+      4056548777,
+      8526903170
+    ],
+    "mercury": [
+      190980688,
+      363506558
+    ],
+    "moon": [
+      4800498095,
+      8527005557
+    ],
+    "orbit": [
+      917787283,
+      2113939111
+    ],
+    "runtime": [
+      21448426,
+      18447236
+    ],
+    "scenery-switzerland": [
+      3523048660,
+      5432438216
+    ],
+    "solar-terrain": [
+      866025861,
+      1188046254
+    ],
+    "tools": [
+      21811193,
+      16559485
+    ],
+    "vehicle-ArmoredCar": [
+      11293172,
+      12551857
+    ],
+    "vehicle-Bavaria": [
+      2586686,
+      1519545
+    ],
+    "vehicle-F14B": [
+      162192398,
+      161477206
+    ],
+    "vehicle-F15D": [
+      81139539,
+      81104744
+    ],
+    "vehicle-F16": [
+      57051902,
+      56439658
+    ],
+    "vehicle-Kestrel": [
+      376699,
+      452137
+    ],
+    "vehicle-P38": [
+      540930709,
+      546014004
+    ],
+    "vehicle-P51": [
+      13824179,
+      18561074
+    ],
+    "vehicle-R44": [
+      37418020,
+      39561315
+    ],
+    "vehicle-Raceta": [
+      476321615,
+      322880117
+    ],
+    "vehicle-Scout": [
+      406021,
+      485374
+    ],
+    "vehicle-Truman": [
+      131023042,
+      134109807
+    ],
+    "vehicle-VesperGT": [
+      40282693,
+      41068225
+    ],
+    "venus": [
+      367767205,
+      675227641
+    ]
+  },
+  "options": {
+    "aircraft-stores": {
+      "name": "Aircraft stores - Sidewinder and Sparrow",
+      "requires": []
+    },
+    "core": {
+      "name": "Earth Starter",
+      "requires": []
+    },
+    "hawaii": {
+      "name": "Scenery / Hawaii",
+      "requires": []
+    },
+    "mars": {
+      "name": "Scenery / Mars and Jezero",
+      "requires": []
+    },
+    "mercury": {
+      "name": "Mercury surveys (includes Surfaces and Orbital Atlas)",
+      "requires": [
+        "solar-terrain"
+      ]
+    },
+    "moon": {
+      "name": "Scenery / Moon and Copernicus",
+      "requires": []
+    },
+    "orbit": {
+      "name": "Solar System / Orbital Atlas (16 destinations)",
+      "requires": []
+    },
+    "runtime": {
+      "name": "Windows x64 runtime",
+      "requires": []
+    },
+    "scenery-switzerland": {
+      "name": "Zurich and the Swiss Alps",
+      "requires": []
+    },
+    "solar-terrain": {
+      "name": "Solar System / Surfaces (includes Orbital Atlas)",
+      "requires": [
+        "orbit"
+      ]
+    },
+    "tools": {
+      "name": "Editors + FlightLab (lab needs separate .veh)",
+      "requires": []
+    },
+    "vehicle-ArmoredCar": {
+      "name": "Armored Car + EV",
+      "requires": []
+    },
+    "vehicle-Bavaria": {
+      "name": "Bavaria Sport",
+      "requires": []
+    },
+    "vehicle-F14B": {
+      "name": "F-14B Tomcat",
+      "requires": [
+        "aircraft-stores"
+      ]
+    },
+    "vehicle-F15D": {
+      "name": "F-15D Eagle",
+      "requires": [
+        "aircraft-stores"
+      ]
+    },
+    "vehicle-F16": {
+      "name": "F-16 Fighting Falcon",
+      "requires": [
+        "aircraft-stores"
+      ]
+    },
+    "vehicle-Kestrel": {
+      "name": "Kestrel 6x6 Expedition Rover",
+      "requires": []
+    },
+    "vehicle-P38": {
+      "name": "P-38 Lightning",
+      "requires": []
+    },
+    "vehicle-P51": {
+      "name": "P-51 Mustang",
+      "requires": []
+    },
+    "vehicle-R44": {
+      "name": "R44",
+      "requires": []
+    },
+    "vehicle-Raceta": {
+      "name": "Raceta + Scout rover and cargo pods",
+      "requires": [
+        "vehicle-Scout"
+      ]
+    },
+    "vehicle-Scout": {
+      "name": "Kestrel Scout 6x6",
+      "requires": []
+    },
+    "vehicle-Truman": {
+      "name": "USS Harry S. Truman",
+      "requires": []
+    },
+    "vehicle-VesperGT": {
+      "name": "Vesper GT",
+      "requires": []
+    },
+    "venus": {
+      "name": "Venus surveys (includes Surfaces and Orbital Atlas)",
+      "requires": [
+        "solar-terrain"
+      ]
+    }
+  },
+  "setup": "fd1e577fdbb0d5b7d38bbc9cf7431b3a55c3e547230d657b49e17bea13fbdfb0",
+  "tag": "rc9-001"
+}
