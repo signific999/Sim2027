@@ -45,7 +45,7 @@ fleet=[
 ('vesper','Ground','Vesper GT','Rear-wheel-drive coupe \u00b7 Preview',
 'The Vesper GT is a sapphire-blue coupe with a low roofline, a sculpted nose and a long rear hatch. From the driver\'s seat, the blue fenders frame the road ahead.',
 'The front wheels steer and the wider rear tires put power down through a five-speed gearbox. Compare the view over the hood with the chase camera to see how closely the rear wheels follow the inside of a bend.',
-'Preview only. The Vesper GT is not available in Content Manager. In a development installation with the Vesper files, select Cars and Trucks / Vesper GT in Free exploration and choose the Alpine Loop on Earth.',
+'Cleared for release. The Vesper GT is not yet available in Content Manager. In a development installation with the Vesper files, select Cars and Trucks / Vesper GT in Free exploration and choose the Alpine Loop on Earth.',
 'vesper-front:On the Alpine Loop|vesper-seat:Driver view in Little Cottonwood Canyon|vesper-chase:Little Cottonwood from behind'),
 ('corvette','Ground','Corvette C6','Sports car · Preview',
 'The Corvette is a preview only and is unavailable for download. On Utah’s Alpine Loop, the Corvette’s long hood frames a narrow ribbon of pavement. Look through the bend toward the next stand of trees to judge how early to turn.',
@@ -108,7 +108,7 @@ gallery=[
 ('lightning','Flight','Silver over Salt Lake','Sunlight runs along the polished wing and engine nacelles as the P-38 Lightning banks over the valley.'),
 ('oahu-sunbreak','Atmosphere','A break over O\u02bbahu','The sun peeks through a gap in the clouds, lighting their edges above the island.'),
 ('lake-ember','Atmosphere','An orange horizon','A narrow band of orange separates the clouds from their reflection on Great Salt Lake.'),
-('vesper-front','Roads','Vesper GT on the Alpine Loop','Development preview. The Vesper GT is not available for download.'),
+('vesper-front','Roads','Vesper GT on the Alpine Loop','Preview of the upcoming Vesper GT.'),
 ('car','Roads','Through the Alpine Loop','The Corvette follows SR 92 toward Sundance. Watch the double yellow line turn away between the pines.'),
 ('fog-top','Atmosphere','Above the fog bank','At 620 m above Center Street in Provo, fog conceals the valley floor while the Wasatch peaks stand in clear air.'),
 ('interchange','Roads','I-15 meets I-215','From above eastbound I-215, trace each loop to its merge. The two freeways cross at different heights.'),
@@ -184,7 +184,7 @@ for i,(slug,group,name,kind,lead,detail,exercise,views) in enumerate(fleet):
     page(slug+'.html',name,f"""
     <div class="wrap"><div class="trail"><a href="index.html#fleet">← All vehicles</a><a href="{after[0]}.html">Next · {after[2]} →</a></div>
     <div class="vehicle"><article><small>{kind}</small><h1>{name}</h1><p class="intro">{lead}</p><p>{detail}</p>
-    <aside><small>{'Availability' if slug in ('ah64','vesper') else 'Try it in the simulator'}</small><p>{exercise}</p></aside>{'<a class="textlink" href="gallery.html#roads">Explore the road network →</a>' if slug in ('corvette','bavaria','armored') else ''}</article>
+    <aside><small>{'Availability' if slug in ('ah64','vesper') else 'Try it in the simulator'}</small><p>{exercise}</p></aside>{'<a class="textlink" href="gallery.html#roads">Explore the road network →</a>' if slug in ('corvette','bavaria','armored','vesper') else ''}</article>
     <div class="shots">{photos}</div></div></div>""",'Vehicles')
 page('index.html','Overview',f"""
 <div class="hero"><div><small>Desktop &amp; OpenXR · Windows</small><h1>Sim<span>2027</span></h1>
@@ -215,7 +215,7 @@ page('index.html','Overview',f"""
 <a class="textlink" href="worlds.html">Explore all {sum(len(group) for _,group in systems)} worlds →</a></div>
 <a href="worlds.html#io">{image('io-high','Io from orbit')}</a><a href="worlds.html#io">{image('io-low','The plume at Pele on Io')}</a></section>
 <section id="fleet"><small>Vehicle guide</small><h2>Choose your vehicle</h2>
-<p>Choose a vehicle to see its controls, capabilities and camera views. The AH-64, Corvette and Vesper GT are previews only.</p>
+<p>Choose a vehicle to see its controls, capabilities and camera views. The Vesper GT is cleared for release and awaiting publication. The AH-64 and Corvette are previews only.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
 <section id="technology"><small>Technical overview</small><h2>How the simulation works</h2>
 <div class="systems">

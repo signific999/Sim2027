@@ -57,8 +57,8 @@ for slug, image in cards:
     assert re.search(r'src="([^"]+)"',image)[1] in page, slug
 
 vesper = (docs / 'vesper.html').read_text('utf8')
-assert 'Preview only' in vesper and 'not available in Content Manager' in vesper
-assert 'Vesper GT are previews only' in index
+assert 'Cleared for release' in vesper and 'not yet available in Content Manager' in vesper
+assert 'Vesper GT is cleared for release' in index
 
 class References(HTMLParser):
     def handle_starttag(self, tag, attrs):
