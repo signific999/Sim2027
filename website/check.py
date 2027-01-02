@@ -27,7 +27,7 @@ for name in entries:
         seen.add(data)
 
 # IDs here are coverage fixtures, not simulator selection rules.
-required = {'AH64':'ah64','Bavaria':'bavaria','Corvette':'corvette','ArmoredCar':'armored',
+required = {'VesperGT':'vesper','AH64':'ah64','Bavaria':'bavaria','Corvette':'corvette','ArmoredCar':'armored',
             'F14B':'f14b','F15D':'f15d','F16':'f16','P38':'p38','P51':'p51','R44':'r44',
             'Truman':'truman','Kestrel':'kestrel','Scout':'scout','Raceta':'raceta'}
 # The compact F-15D shares its guide with the native definition.
@@ -55,6 +55,10 @@ for slug, image in cards:
     page = (docs / (slug+'.html')).read_text('utf8')
     assert '<article>' in page and '<p class="intro">' in page and 'class="picture"' in page, slug
     assert re.search(r'src="([^"]+)"',image)[1] in page, slug
+
+vesper = (docs / 'vesper.html').read_text('utf8')
+assert 'Preview only' in vesper and 'not available in Content Manager' in vesper
+assert 'Vesper GT are previews only' in index
 
 class References(HTMLParser):
     def handle_starttag(self, tag, attrs):
