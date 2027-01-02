@@ -38,7 +38,9 @@ bool manipulable(const E &e)
 
 vector<Document> undo, redo;
 unique_ptr<pilot::Scene> preview;
-string filename, baseline;
+filesystem::path sourcePath;
+// Compare editor state with normalized XML, but detect outside writes byte for byte.
+string baseline, sourceBytes;
 HMENU menu;
 
 bool active()
@@ -98,11 +100,7 @@ bool dirty()
 {
     return active() && content(doc) != baseline;
 }
-bool discard(HWND h)
-{
-    return !dirty() || MessageBox(h, "Discard unsaved scenario changes?", "Scenario",
-                                  MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
-}
+bool discard(HWND h);
 optional<Launch> previousEnvironment;
 bool previousFog=false,previousClouds=false;
 void clear()
@@ -119,7 +117,8 @@ void clear()
     preview.reset();
     undo.clear();
     redo.clear();
-    filename.clear();
+    sourcePath.clear();
+    sourceBytes.clear();
     baseline.clear();
 }
 void write(const filesystem::path &path, const string &text)
@@ -155,10 +154,16 @@ void apply(Document next, bool remember = true, bool opening = false)
     auto skyNodes=[](const Document &d){
         string result;
         for(auto &e:d.root.children)
-            if(e.tag=="Water" || e.tag=="cloudLayer" || e.tag=="airRegion" || e.tag=="surfaceWeather" || e.tag=="volumetrics")result+=xml(e);
+            if(e.tag=="dynamicWeather" || e.tag=="Water" || e.tag=="cloudLayer" || e.tag=="airRegion" || e.tag=="surfaceWeather" || e.tag=="volumetrics")result+=xml(e);
         return result;
     };
-    bool skyChanged=opening || skyNodes(next)!=skyNodes(doc);
+    bool hasConditions=next.root.attr("conditions")=="1" || doc.root.attr("conditions")=="1";
+    bool skyChanged=opening || skyNodes(next)!=skyNodes(doc) || (hasConditions && next.root.attrs!=doc.root.attrs);
+    if(!next.root.attr("startUtc").empty() && (opening || next.root.attr("startUtc")!=doc.root.attr("startUtc")))
+    {
+        v.c.hour=config.epochHours();
+        v.c.startHour=v.c.hour-config.editor.meltOffset;
+    }
     pilot::Scene::PreviewUnits reusable;
     if(preview && !skyChanged && next.root.attr("entry")==doc.root.attr("entry")){
         // Use the complete authored element as the key. A profile, transform
@@ -201,9 +206,8 @@ void apply(Document next, bool remember = true, bool opening = false)
     preview = move(scene);
     checkDeckClearance();
 }
-void storeCloudLayer()
+void writeCloudLayer(Document &next)
 {
-    auto next=doc;
     auto &children=next.root.children;
     auto it=find_if(children.begin(),children.end(),[](auto &e){return e.tag=="cloudLayer";});
     if(it==children.end()){
@@ -229,11 +233,14 @@ void storeCloudLayer()
     attrs["seasonal"]=to_string(a.seasonal);
     attrs["motion"]=to_string(a.motion);
     attrs["layers"]=to_string(a.layers);
+}
+void storeCloudLayer(){
+    auto next=doc;
+    writeCloudLayer(next);
     scenario::apply(move(next));
 }
-void storeSurfaceWeather()
+void writeGround(Document &next)
 {
-    auto next=doc;
     auto &children=next.root.children;
     auto ground=find_if(children.begin(),children.end(),[](auto &e){return e.tag=="surfaceWeather";});
     if(ground==children.end()){
@@ -255,6 +262,136 @@ void storeSurfaceWeather()
     values["rise"]=number(g.rise);
     values["meltHours"]=number(g.meltHours);
     values["snowWidth"]=number(g.width);
+    auto &ap=g.airport;
+    values["airportOverride"]=ap.enabled?"1":"0";
+    auto writeAirport=[](auto &attrs,const auto &r){
+        attrs["airport"]=r.id;
+        attrs["taxiMode"]=to_string(r.taxiMode);
+        for(auto p:{&r.runway,&r.taxi}){
+            string prefix=p==&r.runway?"runway":"taxi";
+            attrs[prefix+"Wet"]=number(p->wet);
+            attrs[prefix+"WaterMm"]=number(p->water);
+            attrs[prefix+"Snow"]=number(p->snow);
+            attrs[prefix+"Ice"]=number(p->ice);
+            attrs[prefix+"Treatment"]=to_string(p->treatment);
+        }
+    };
+    writeAirport(values,ap.rule(0));
+    auto &rules=ground->children;
+    int index=1;
+    for(auto it=rules.begin();it!=rules.end();){
+        if(it->tag!="airportSurface"){++it;continue;}
+        if(index>=ap.count)it=rules.erase(it);
+        else{writeAirport(it->attrs,ap.rule(index++));++it;}
+    }
+    while(index<ap.count){
+        auto &child=rules.emplace_back();
+        child.tag="airportSurface";
+        writeAirport(child.attrs,ap.rule(index++));
+    }
+}
+void storeSurfaceWeather()
+{
+    auto next=doc;
+    writeGround(next);
+    if(content(next)==content(doc))return;
+    // Ground sliders update the live renderer directly. Avoid reloading vehicles during a drag.
+    if(undo.size()>=64)undo.erase(undo.begin());
+    undo.push_back(doc);
+    redo.clear();
+    doc=move(next);
+}
+void captureConditions()
+{
+    auto next=doc;
+    writeCloudLayer(next);
+    writeGround(next);
+    auto &a=environment.weather;
+    auto &p=next.root.attrs;
+    auto date=Astronomy_UtcFromTime(Astronomy_AddDays(Astronomy_MakeTime(2026,6,21,0,0,0),v.c.hour/24+.000000001));
+    char time[48];
+    sprintf_s(time,"%04d-%02d-%02dT%02d:%02dZ",date.year,date.month,date.day,date.hour,date.minute);
+    p["startUtc"]=time;
+    p["conditions"]="1";
+    if(a.humidity>=0)p["humidity"]=number(a.humidity);else p.erase("humidity");
+    auto &d=a.dynamic;
+    auto &profile=a.windProfile;
+    erase_if(next.root.children,[](const E &e){return e.tag=="dynamicWeather";});
+    E timeline;
+    timeline.tag="dynamicWeather";
+    timeline.attrs={{"elapsedHours",number(v.c.hour-v.c.startHour)},{"enabled",to_string(d.enabled)},{"autoSurface",to_string(d.autoSurface)},{"autoFog",to_string(d.autoFog)},
+        {"temperature",number(d.temperature)},{"lapse",number(d.lapse)},{"precipitation",number(d.precipitation)},
+        {"drying",number(d.drying)},{"lon",number(d.lon)},{"lat",number(d.lat)},{"radius",number(d.radius)},
+        {"fade",number(d.fade)},{"east",number(d.east)},{"north",number(d.north)},
+        {"gustKts",number(profile.gustKts)},{"gustRate",number(profile.gustRate)},{"variability",number(profile.variability)},
+        {"vertical",number(profile.vertical)},{"turbulence",number(profile.turbulence)}};
+    {
+        auto &m=a.thermal;
+        E e;e.tag="temperature";
+        e.attrs={
+            {"mode",to_string(m.mode)},
+            {"inversion",to_string(m.inversion)},
+            {"daily",to_string(m.daily)},
+            {"surfaces",to_string(m.surfaces)},
+            {"solar",to_string(m.solar)},
+            {"adjustment",number(m.adjustment)},
+            {"range",number(m.range)},
+            {"strength",number(m.strength)},
+            {"ceiling",number(m.ceiling)},
+            {"anomaly",number(m.anomaly)},
+            {"lon",number(m.lon)},
+            {"lat",number(m.lat)},
+            {"radius",number(m.radius)},
+            {"fade",number(m.fade)},
+            {"east",number(m.east)},
+            {"north",number(m.north)},
+            {"start",number(m.start)},
+            {"duration",number(m.duration)},
+        };
+        timeline.children.push_back(move(e));
+    }
+    for(int i=0;i<d.count;i++){
+        auto &k=d.keys[i];
+        E e;e.tag="key";
+        e.attrs={{"hour",number(k.hour)},{"temperature",number(k.temperature)},{"humidity",number(k.humidity)},
+            {"precipitation",number(k.precipitation)},{"cover",number(k.cover)},{"speed",number(k.speed)},
+            {"from",number(k.from)},{"visibility",number(k.visibility)}};
+        timeline.children.push_back(move(e));
+    }
+    for(int i=0;i<profile.count;i++){
+        auto &l=profile.layers[i];
+        E e;e.tag="windLayer";
+        e.attrs={{"height",number(l.height)},{"speed",number(l.speed)},{"from",number(l.from)}};
+        timeline.children.push_back(move(e));
+    }
+    next.root.children.push_back(move(timeline));
+    p["seaState"]=number(environment.seaState);
+    p["whitecaps"]=number(environment.whitecaps);
+    p["windMode"]=number(a.windMode);
+    p["windKts"]=number(a.windKts);
+    p["windFrom"]=number(a.windFrom);
+    p["clarity"]=number(a.clarity);
+    p["airPreset"]=number(a.airPreset);
+    p["visibilityKm"]=number(a.visibilityKm);
+    p["ceilingM"]=number(a.ceilingM);
+    p["depthM"]=number(a.depthM);
+    p["featherM"]=number(a.featherM);
+    p["confined"]=number(a.confined);
+    auto &children=next.root.children;
+    erase_if(children,[](const E &e){return e.tag=="airRegion";});
+    for(auto &r:a.regions)if(r.mode){
+        const char *modes[]={"","departure","fixed","basin"};
+        E e;
+        e.tag="airRegion";
+        e.attrs={{"mode",modes[r.mode]},{"lat",number(r.lat)},{"lon",number(r.lon)},
+            {"radius",number(r.radiusKm)},{"fade",number(r.fadeKm)},{"visibility",number(r.visibility)},
+            {"ceiling",number(r.ceiling)},{"depth",number(r.depth)},{"transition",number(r.transition)},
+            {"valleys",number(r.valleys)}};
+        children.push_back(move(e));
+    }
+    if(content(next)==content(doc))return;
+    pathInScene.clear();
+    next.selected=-1;
     scenario::apply(move(next));
 }
 void history(bool back)
@@ -280,6 +417,113 @@ fleet::Session *unitById(const string &id)
 {
     if(preview)for(auto &u:preview->units)if(u.id==id)return u.sim.get();
     return nullptr;
+}
+E *expertNode(E &vehicle)
+{
+    for(auto &node:vehicle.children)if(node.tag=="expertPilot")return &node;
+    return nullptr;
+}
+void addExpert(int index)
+{
+    auto next=doc;
+    auto &item=next.root.children.at(index);
+    auto sim=unitById(item.attr("id"));
+    if(!sim || item.attr("state")!="airborne" || sim->vehicle.spec.kind!=dyn::Kind::Wing ||
+       sim->hold.configured || sim->hold.legacySteering || sim->recovery.active)
+        throw runtime_error("Choose an airborne fixed wing without a drone, flight profile hold or recovery.");
+    E pilot;
+    pilot.tag="expertPilot";
+    pilot.attrs["objective"]="route";
+    auto tas=(sim->vehicle.body.velocity-sim->environment().wind).length();
+    pilot.attrs["airspeed"]=number(tas);
+    item.children.push_back(move(pilot));
+    scenario::apply(move(next));
+}
+void removeExpert(int index)
+{
+    auto next=doc;
+    erase_if(next.root.children.at(index).children,[](auto &n){return n.tag=="expertPilot";});
+    scenario::apply(move(next));
+}
+void editExpert(int index,const string &key,const string &value,const string &subject={})
+{
+    auto next=doc;
+    auto &item=next.root.children.at(index);
+    auto pilot=expertNode(item);
+    if(!pilot)throw runtime_error("Expert pilot not found");
+    if(key=="objective"){
+        if(value!="pursue" && value!="evade")pilot->attrs.erase("decisionSeed");
+        if(value=="escort")pilot->attrs["subject"]=subject;
+        else pilot->attrs.erase("subject");
+    }
+    pilot->attrs[key]=value;
+    scenario::apply(move(next));
+}
+// Start on a circle tangent to the starting heading. Give the pilot twice
+// the still-air turn radius at 20 degrees of bank to acquire each leg.
+void createPatrol(int index)
+{
+    auto next=doc;
+    auto &item=next.root.children.at(index);
+    auto pilot=expertNode(item);
+    auto sim=unitById(item.attr("id"));
+    if(!pilot || !pilot->children.empty() || !sim || !sim->expert)
+        throw runtime_error("A sample patrol needs an empty route.");
+    double speed=sim->expert->speed;
+    double r=max(1000.,2*speed*speed/(sim->environment().gravity*tan(20*rad)));
+    if(!(r<=99000))throw runtime_error("Lower the target airspeed before creating a patrol within 200 km.");
+    double course=sim->heading;
+    for(int i=1;i<=16;++i){
+        double angle=i*2*dyn::pi/16;
+        double forward=r*sin(angle),right=r*(1-cos(angle));
+        E point;
+        point.tag="waypoint";
+        point.attrs={{"east",number(forward*sin(course)+right*cos(course))},
+                     {"north",number(forward*cos(course)-right*sin(course))},
+                     {"altitude",item.attr("altitude")},{"radius",number(min(5000.,.12*r))}};
+        pilot->children.push_back(move(point));
+    }
+    pilot->attrs["objective"]="patrol";
+    pilot->attrs.erase("decisionSeed");
+    pilot->attrs.erase("subject");
+    scenario::apply(move(next));
+}
+// Edit only the selected aircraft's overrides. Keep the vehicle profile and
+// any legacy airTarget geometry intact, including when the master is off.
+void setFlightControl(int index,const string &key,const string &value)
+{
+    auto next=doc;
+    auto &aircraft=next.root.children.at(index);
+    if(expertNode(aircraft))throw runtime_error("Remove the expert pilot before using drone controls.");
+    auto &items=aircraft.children;
+    auto overrideNode=find_if(items.begin(),items.end(),[](auto &n){return n.tag=="autopilot";});
+    if(overrideNode==items.end()){
+        auto sim=unitById(aircraft.attr("id"));
+        if(!sim || !sim->canHold())throw runtime_error("Flight control unavailable");
+        items.emplace_back();
+        overrideNode=prev(items.end());
+        overrideNode->tag="autopilot";
+        // Setting power alone must not silently engage the autopilot.
+        if(!sim->hold.configured){
+            if(!sim->hold.legacySteering && key!="enabled")overrideNode->attrs["enabled"]="0";
+            if(key=="throttle")overrideNode->attrs["autoTrim"]="0";
+        }
+    }
+    overrideNode->attrs[key]=value;
+    scenario::apply(move(next));
+}
+void resetFlightControls(int index)
+{
+    auto next=doc;
+    erase_if(next.root.children.at(index).children,[](auto &n){return n.tag=="autopilot";});
+    scenario::apply(move(next));
+}
+void toggleStartPaused()
+{
+    auto next=doc;
+    if(next.root.attr("startPaused")=="1")next.root.attrs.erase("startPaused");
+    else next.root.attrs["startPaused"]="1";
+    scenario::apply(move(next));
 }
 bool onDeck(const E &e){return e.attr("state")=="deck";}
 bool flying(const E &e){return e.attr("state")=="airborne" || e.attr("state")=="spaceborne";}
@@ -451,6 +695,7 @@ bool pickDeck(E &e,Ray ray)
         }
     }
     if(id.empty())return false;
+    e.attrs.erase("roadDeck");
     e.attrs["state"]="deck";
     e.attrs["host"]=id;
     e.attrs["forward"]=number(point.x);
@@ -474,6 +719,9 @@ void draw()
     }
     auto c = v.c;
     TemporaryPose pose;
+    // A pilot starts the simulator in Follow. Orbiting the walker here would
+    // offset every scene mesh from the camera used for terrain and markers.
+    preview->mode = "Normal";
     preview->walker = c;
     preview->viewed = -1;
     if(!v.map || !activeLevel())leaveLayout();
@@ -553,8 +801,14 @@ void draw()
             live::draft.push_back(m);
     }
 }
-void open(E root)
+void open(const filesystem::path &path)
 {
+    // Keep the source stable while the XML reader and the overwrite guard read it.
+    ifstream file(path.c_str(),ios::binary,_SH_DENYWR);
+    if(!file)throw runtime_error("Cannot open "+path.string());
+    auto root=E::read(path);
+    string bytes(istreambuf_iterator<char>(file),{});
+    file.close();
     leaveLayout();
     if (root.tag != "scenario")
         throw runtime_error("Expected a scenario.");
@@ -563,8 +817,9 @@ void open(E root)
     go(index);
     apply({root}, false, true);
     pathInScene.clear();
-    filename.clear();
-    baseline.clear();
+    sourcePath=path;
+    sourceBytes=move(bytes);
+    baseline=content(doc);
     undo.clear();
     redo.clear();
     for (int i = 0; i < int(doc.root.children.size()); i++)
@@ -599,12 +854,26 @@ Camera location(const E &e)
     c.yaw = p.heading * rad;
     return pilot::Scene::location(e, c);
 }
+void setRoadSurface(E &e,double altitude)
+{
+    if(e.tag!="vehicle")return;
+    if(e.attr("state","parked")=="parked"){
+        auto c=location(e);
+        if(world->picksRoadDeck(c.lon,c.lat,altitude)){
+            e.attrs["roadDeck"]="1";
+            return;
+        }
+    }
+    e.attrs.erase("roadDeck");
+}
 void place(E &e, V point)
 {
     e.attrs.erase("east");
     e.attrs.erase("north");
     e.attrs["lat"] = number(latitude(point));
     e.attrs["lon"] = number(longitude(point));
+    // Use the picked elevation even if the camera moved before Add.
+    setRoadSurface(e,point.length()-v.radius());
 }
 void focus()
 {
@@ -646,27 +915,26 @@ void requireID(const string &id)
 }
 void persist(Document next, const string &name, filesystem::path dir = "scenarios")
 {
-    requireID(name);
-    string file = name + ".xml";
-    filesystem::path dest = dir / file;
+    bool replace=!sourcePath.empty() && dir==sourcePath.parent_path() && name==sourcePath.stem().string();
+    if(!replace)requireID(name);
+    filesystem::path dest = replace ? sourcePath : dir / (name+".xml");
     auto text = content(next);
     Scratch temp{dir / (".world-editor-" + to_string(GetCurrentProcessId()) + ".tmp")};
     write(temp.path, text);
     auto check = E::read(temp.path);
     if (check.tag != "scenario" || check.children.size() != next.root.children.size())
         throw runtime_error("Invalid scenario XML");
-    bool replace = file == filename;
     if (replace)
     {
         ifstream in(dest, ios::binary);
-        if (!in || string(istreambuf_iterator<char>(in), {}) != baseline)
+        if (!in || string(istreambuf_iterator<char>(in), {}) != sourceBytes)
             throw runtime_error("File changed externally. Use Save As.");
     }
     if (!MoveFileExW(temp.path.c_str(), dest.c_str(),
                      MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0)))
         throw runtime_error("Could not save. Choose a new file name or check write permissions.");
-    filename = file;
-    baseline = text;
+    sourcePath=dest;
+    sourceBytes=baseline=text;
     doc = move(next);
 }
 struct Form
@@ -748,7 +1016,7 @@ void enableFields(HWND h)
         EnableWindow(GetDlgItem(h,id+1000),IsWindowEnabled(GetDlgItem(h,id)));
     SetDlgItemText(h,206,deck?"Relative HDG (deg)":"Heading (deg)");
     SetDlgItemText(h,320,deck?"Choose host, level and station. Free placement uses ship-relative offsets.":
-        state=="airborne"?"Altitude is above sea level. Leave speed blank for automatic speed.":
+        state=="airborne"?"Blank speed is automatic. Set throttle and drone autopilot in the Inspector.":
         flight?"Altitude is above sea level. Positive climb values move up.":
         state=="floating"?"Place a buoyant vessel on water. Speed is along its heading.":
         "The vehicle rests on the surface. Heading is clockwise from north.");
@@ -810,7 +1078,7 @@ INT_PTR CALLBACK dialog(HWND h, UINT msg, WPARAM key, LPARAM arg)
             auto &f = *reinterpret_cast<Form *>(arg);
             if (f.saving)
             {
-                SetDlgItemText(h, 301, filesystem::path(filename).stem().string().c_str());
+                SetDlgItemText(h, 301, sourcePath.stem().string().c_str());
                 SetDlgItemText(h, 302, doc.root.attr("description").c_str());
                 return TRUE;
             }
@@ -925,13 +1193,17 @@ INT_PTR CALLBACK dialog(HWND h, UINT msg, WPARAM key, LPARAM arg)
             if(SendDlgItemMessage(h,311,CB_GETCURSEL,0,0)>0)a["profile"]=field(h,311);
             else a.erase("profile");
             if(!f.adding && id!=f.item.attr("id"))
-                for(auto &other:next.root.children)
+                for(auto &other:next.root.children){
                     if(other.attr("host")==f.item.attr("id"))other.attrs["host"]=id;
+                    if(auto p=expertNode(other);p && p->attr("subject")==f.item.attr("id"))p->attrs["subject"]=id;
+                }
             if (state != f.item.attr("state", "parked"))
             {
                 a.erase("verticalSpeed");
                 a.erase("bank");
                 a.erase("throttle");
+                if(state!="airborne")
+                    erase_if(e.children,[](auto &n){return n.tag=="autopilot";});
             }
             if (!onDeck(e) && (f.adding || onDeck(f.item) || field(h, 304) != number(location(f.item).lat) ||
                 field(h, 305) != number(location(f.item).lon)))
@@ -941,6 +1213,10 @@ INT_PTR CALLBACK dialog(HWND h, UINT msg, WPARAM key, LPARAM arg)
                 a["lat"] = num(304, 90);
                 a["lon"] = num(305, 180);
             }
+            if(state!="parked")a.erase("roadDeck");
+            else if(f.item.attr("state","parked")!=state ||
+                    field(h,304)!=number(location(f.item).lat) || field(h,305)!=number(location(f.item).lon))
+                setRoadSurface(e,v.c.alt);
             a["heading"] = num(306, 360);
             if (state == "spaceborne" || state == "airborne")
             {
@@ -1018,23 +1294,71 @@ bool form(HWND h, Form f)
 }
 bool save(HWND h, bool as = false)
 {
-    if (as || filename.empty())
+    if (as || sourcePath.empty())
         return form(h, {true, false, {}});
     if (dirty())
-        persist(doc, filesystem::path(filename).stem().string());
+        persist(doc,sourcePath.stem().string(),sourcePath.parent_path());
+    return true;
+}
+INT_PTR CALLBACK changesDialog(HWND h,UINT msg,WPARAM key,LPARAM run)
+{
+    if(msg==WM_INITDIALOG){
+        SetDlgItemTextW(h,301,sourcePath.empty()?L"Untitled scenario":sourcePath.filename().c_str());
+        if(!run){
+            SetDlgItemTextA(h,302,"Save your changes before closing?");
+            SetDlgItemTextA(h,IDYES,"&Save");
+            SetDlgItemTextA(h,IDNO,"&Don't save");
+        }
+        return TRUE;
+    }
+    if(msg!=WM_COMMAND)return FALSE;
+    int id=LOWORD(key);
+    if(id!=IDYES && id!=IDNO && id!=IDCANCEL)return FALSE;
+    EndDialog(h,id);
+    return TRUE;
+}
+int askChanges(HWND h,bool run)
+{
+    auto result=DialogBoxParamA(GetModuleHandle(nullptr),MAKEINTRESOURCEA(207),h,changesDialog,run);
+    if(result==-1)throw runtime_error("Cannot open scenario confirmation.");
+    return int(result);
+}
+bool discard(HWND h)
+{
+    if(!dirty())return true;
+    try{
+        int answer=askChanges(h,false);
+        return answer==IDNO || (answer==IDYES && save(h));
+    }catch(const exception &e){
+        MessageBoxA(h,e.what(),"Save scenario",MB_ICONWARNING);
+        return false;
+    }
+}
+bool prepareRun(HWND h,int (*prompt)(HWND,bool)=askChanges)
+{
+    if(sourcePath.empty())return save(h);
+    if(dirty()){
+        int answer=prompt(h,true);
+        if(answer==IDYES)return save(h);
+        if(answer!=IDNO)return false;
+    }
+    if(!filesystem::is_regular_file(sourcePath))
+        throw runtime_error("The scenario file is missing. Use Save As to save a new copy.");
     return true;
 }
 void launch(HWND h)
 {
-    if (!save(h))
+    if (!prepareRun(h))
         return;
     auto date =
         Astronomy_UtcFromTime(Astronomy_AddDays(Astronomy_MakeTime(2026, 6, 21, 0, 0, 0), v.c.hour / 24 + .000000001));
-    char args[256];
-    sprintf_s(args, "--scenario %s --zone UTC --date %04d-%02d-%02d --time %02d:%02d", filename.c_str(), date.year,
-              date.month, date.day, date.hour, date.minute);
+    char timeArgs[96];
+    sprintf_s(timeArgs," --zone UTC --date %04d-%02d-%02d --time %02d:%02d",date.year,
+              date.month,date.day,date.hour,date.minute);
+    string args="--scenario \""+sourcePath.filename().string()+"\"";
+    if(E::read(sourcePath).attr("startUtc").empty())args+=timeArgs;
     auto exe = filesystem::absolute("build/Release/Sim2027.exe");
-    if (INT_PTR(ShellExecuteA(h, "open", exe.string().c_str(), args, filesystem::current_path().string().c_str(),
+    if (INT_PTR(ShellExecuteA(h, "open", exe.string().c_str(), args.c_str(), filesystem::current_path().string().c_str(),
                               SW_SHOWNORMAL)) <= 32)
         throw runtime_error("Unable to start Sim2027.");
 }
@@ -1062,7 +1386,7 @@ string title()
 {
     if (!active())
         return {};
-    string t = filename.empty() ? "Untitled" : filename;
+    string t = sourcePath.empty() ? "Untitled" : sourcePath.filename().string();
     if (dirty())
         t += " *";
     if (gesture.valid && gesture.mode == 2)
@@ -1087,6 +1411,7 @@ void command(HWND h, int id)
             E pilot;
             pilot.tag = "pilot";
             doc.root.children.push_back(pilot);
+            if(environment.weather.ground.mode || environment.weather.ground.airport.enabled)writeGround(doc);
             live::follow = -1;
             return;
         }
@@ -1223,6 +1548,58 @@ void testHandles(HWND h)
 }
 void testStartControls(HWND h,string name)
 {
+    if(name=="F16Range"){
+        auto original=content(doc);
+        int index=doc.selected;
+        auto id=doc.root.children.at(index).attr("id");
+        if(id!=doc.pilotNode().attr("vehicle"))throw runtime_error("Expected pilot startup aircraft");
+        auto initial=unitById(id)->hold.enabled;
+        setFlightControl(index,"throttle","0.67");
+        if(unitById(id)->hold.enabled!=initial)throw runtime_error("Throttle edit changed drone state");
+        setFlightControl(index,"enabled","1");
+        setFlightControl(index,"altitude","4580");
+        setFlightControl(index,"heading","24");
+        auto &hold=unitById(id)->hold;
+        if(!hold.enabled || hold.throttle!=.67 || hold.heading!=24 || hold.altitude!=4580)
+            throw runtime_error("Flight control overrides were not applied");
+        resetFlightControls(index);
+        if(content(doc)!=original)throw runtime_error("Reset changed the startup profile");
+        int legacy=int(doc.root.children.size())-1;
+        auto other=doc.root.children.at(legacy).attr("id");
+        setFlightControl(legacy,"enabled","0");
+        auto &overrideHold=unitById(other)->hold;
+        if(overrideHold.enabled || overrideHold.legacySteering)throw runtime_error("Legacy drone override ignored");
+        history(true);
+        toggleStartPaused();
+        if(doc.root.attr("startPaused")!="1")throw runtime_error("Start paused toggle failed");
+        history(true);
+        if(content(doc)!=original)throw runtime_error("Undo changed the range setup");
+    }
+    if(name=="ExpertPilot"){
+        auto original=content(doc);
+        int index=doc.selected;
+        auto id=doc.root.children.at(index).attr("id");
+        auto other=doc.root.children.back().attr("id");
+        addExpert(index);
+        createPatrol(index);
+        if(auto &p=unitById(id)->expert;!p || !p->mind || p->route.size()!=16 || p->mind->objective!="patrol")
+            throw runtime_error("Editor patrol failed to load");
+        editExpert(index,"objective","escort",other);
+        editExpert(index,"caution","0.8");
+        editExpert(index,"commitment","0.25");
+        editExpert(index,"airspeed","121");
+        if(auto &p=unitById(id)->expert;!p || !p->mind || p->mind->subject!=other || p->mind->caution!=.8 ||
+           p->mind->commitment!=.25 || p->speed!=121 || p->route.size()!=16)
+            throw runtime_error("Expert edit lost a setting or route");
+        bool rejected=false;
+        try{setFlightControl(index,"enabled","1");}catch(const runtime_error &){rejected=true;}
+        if(!rejected)throw runtime_error("Expert and drone both enabled");
+        editExpert(index,"objective","route");
+        if(expertNode(doc.root.children.at(index))->attrs.contains("subject"))
+            throw runtime_error("Stale escort subject after objective change");
+        removeExpert(index);
+        if(content(doc)!=original)throw runtime_error("Removing the expert changed the scenario");
+    }
     if(name=="TrumanElevator"){
         double upper=unitById("Sedan")->origin.alt;
         auto next=doc;
@@ -1299,10 +1676,80 @@ void testStartControls(HWND h,string name)
         v=saved;
     }
 }
+void testBridgePlacement()
+{
+    constexpr double lon=7.86514482586,lat=46.6901843174;
+    if(!scenery::RiverPatch::at(lon,lat) || !roads::region(lon,lat))return;
+    auto saved=v;
+    const double surface=world->startSurface(lon,lat,true);
+    v.map=true;
+    v.c.lon=lon;v.c.lat=lat;v.c.alt=surface+60;
+    auto point=v.pick(*world,0,0);
+    if(!point)throw runtime_error("Missing scenario bridge pick");
+    E car;
+    car.tag="vehicle";
+    car.attrs={{"id","BridgeCar"},{"type","Corvette"},{"heading","175.1"}};
+    if(filesystem::exists("vehicles/VesperGT/VesperGT.veh"))car.attrs["type"]="VesperGT";
+    place(car,*point);
+    exerciseDialog=true;
+    bool added=form(nullptr,{false,true,car});
+    exerciseDialog=false;
+    auto checkDeck=[&]{
+        auto s=unitById("BridgeCar");
+        if(!s || s->origin.alt<=surface || s->origin.alt>surface+2 || s->flooding ||
+           doc.root.children.at(doc.selected).attr("roadDeck")!="1")
+            throw runtime_error("Scenario vehicle missed the bridge deck");
+    };
+    if(!added)throw runtime_error("Bridge vehicle dialog failed: "+testError);
+    checkDeck();
+    Scratch file{filesystem::path("build")/("bridge-start-"+to_string(GetCurrentProcessId())+".xml")};
+    write(file.path,content(doc));
+    open(file.path);
+    checkDeck();
+    if(preview->occupied<0)throw runtime_error("Bridge test needs a pilot");
+    auto carOrigin=unitById("BridgeCar")->origin;
+    v.map=false;
+    for(double bearing:{55.,235.}){
+        v.c=carOrigin;
+        v.c.translate(-sin(bearing*rad)*7,-cos(bearing*rad)*7);
+        v.c.alt+=3;
+        v.c.pitch=-atan2(3.,7.);
+        v.c.yaw=bearing*rad;
+        draw();
+        if(gpu->meshes.empty())throw runtime_error("Missing bridge car mesh");
+        auto p=gpu->meshes.front().transform.origin;
+        // Hiding an unrelated layer uses the filtered scene, which has no
+        // active pilot. Both paths must submit the same world-space pose.
+        visible[2]=false;
+        draw();
+        visible[2]=true;
+        auto q=gpu->meshes.at(0).transform.origin;
+        if(abs(p.x-q.x)+abs(p.y-q.y)+abs(p.z-q.z)>.001f)
+            throw runtime_error("Pilot camera displaced the bridge car");
+        captureBridgeView(bearing<180?"bridge-front":"bridge-rear");
+    }
+    auto next=doc;
+    next.pilotNode().attrs.erase("vehicle");
+    apply(move(next));
+    if(!preview->units.front().parked)throw runtime_error("Cached bridge vehicle not anchored");
+    auto below=Chart(lon,lat).up*(v.radius()+world->ground(lon,lat));
+    place(car,below);
+    if(car.attrs.contains("roadDeck"))throw runtime_error("Under-bridge pick raised onto deck");
+    auto invalid=doc;
+    invalid.root.children.at(doc.selected).attrs["roadDeck"]="invalid";
+    bool rejected=false;
+    try{apply(move(invalid));}catch(const runtime_error &){rejected=true;}
+    if(!rejected)throw runtime_error("Invalid scenario roadDeck accepted");
+    checkDeck();
+    clear();
+    v=saved;
+}
 void test(HWND h)
 {
     go(placeIndex("runway"));
     command(nullptr, 40);
+    testBridgePlacement();
+    if(!active())command(nullptr,40);
     E item;
     item.tag = "vehicle";
     item.attrs["id"] = "EditorTest";
@@ -1346,11 +1793,11 @@ void test(HWND h)
         throw runtime_error("Light creation " + testError);
     Scratch sceneryFile{filesystem::path("build") / ("scenery-test-" + to_string(GetCurrentProcessId()) + ".xml")};
     write(sceneryFile.path, content(doc));
-    open(E::read(sceneryFile.path));
+    open(sceneryFile.path);
     if (preview->areas.size() != 2 || !preview->areas[1].items[0].light)
         throw runtime_error("Scenery round trip");
     clear();
-    open(E::read("scenarios/SaltLake.xml"));
+    open("scenarios/SaltLake.xml");
     if (preview->units.size() != 4 || preview->occupied != 0)
         throw runtime_error("Pilot load failed");
     auto next = doc;
@@ -1382,11 +1829,69 @@ void test(HWND h)
     persist(doc, name, "build");
     if (content({E::read(saved.path)}) != content(doc))
         throw runtime_error("Scenario save failed");
+    write(saved.path, "<!-- original formatting -->\n" + xml(doc.root));
+    open(saved.path);
+    auto noPrompt = [](HWND,bool)->int { throw runtime_error("Unexpected save prompt"); };
+    if (dirty() || sourcePath != saved.path || !prepareRun(nullptr,noPrompt))
+        throw runtime_error("Opened scenario should run unchanged");
     next = doc;
     next.root.attrs["description"] = "Salt Lake & test";
-    persist(next, name, "build");
+    apply(next);
+    if (!dirty() || prepareRun(nullptr,[](HWND,bool){return IDCANCEL;}) ||
+        !prepareRun(nullptr,[](HWND,bool){return IDNO;}) || !dirty() ||
+        E::read(saved.path).attr("description") == "Salt Lake & test")
+        throw runtime_error("Cancel or run saved version lost edits or changed disk");
+    history(true);
+    if (dirty()) throw runtime_error("Undo should restore saved state");
+    history(false);
+    if (!prepareRun(nullptr,[](HWND,bool){return IDYES;}) || dirty())
+        throw runtime_error("Save and run failed");
     if (E::read(saved.path).attr("description") != "Salt Lake & test")
         throw runtime_error("Scenario overwrite failed");
+    write(saved.path, "<!-- external edit -->\n" + xml(doc.root));
+    bool rejected = false;
+    try { persist(doc,name,"build"); }
+    catch (const runtime_error &) { rejected = true; }
+    if (!rejected) throw runtime_error("External edit overwritten");
+    environment.weather.ground.mode=2;
+    environment.weather.ground.wet=1;
+    environment.weather.ground.snow=0;
+    auto &airport=environment.weather.ground.airport;
+    airport.enabled=true;airport.id="KSLC";airport.taxiMode=2;
+    airport.runway.water=4;airport.runway.treatment=1;airport.taxi.ice=.5f;
+    airport.count=2;airport.rule(1).id="KPVU";airport.rule(1).runway.snow=.8f;
+    environment.weather.dynamic.enabled=true;
+    environment.weather.dynamic.count=2;
+    environment.weather.dynamic.keys[1].hour=5;
+    environment.weather.dynamic.keys[1].precipitation=3;
+    environment.weather.humidity=.8f;
+    environment.weather.windProfile.count=1;
+    environment.weather.windProfile.layers[0].speed=28;
+    environment.weather.windKts=24;
+    environment.weather.airPreset=3;
+    environment.seaState=4;
+    environment.weather.thermal.mode=2;environment.weather.thermal.anomaly=-7;
+    environment.weather.thermal.inversion=1;environment.weather.thermal.start=1;
+    v.c.hour=37.5;v.c.startHour=36;
+    captureConditions();
+    Launch restored;
+    write(saved.path,content(doc));
+    restored.selectScenario(saved.path.string());
+    restored.scenarioClouds();
+    auto &g=restored.weather.ground;
+    if(abs(restored.epochHours()-37.5)>.001 || restored.weather.windKts!=24 ||
+       restored.weather.airPreset!=3 || restored.seaState!=4 || restored.editor.meltOffset!=1.5 ||
+       restored.weather.thermal.mode!=2 || restored.weather.thermal.anomaly!=-7 ||
+       restored.weather.thermal.inversion!=1 || restored.weather.thermal.start!=1 ||
+       restored.weather.dynamic.count!=2 || restored.weather.dynamic.keys[1].precipitation!=3 ||
+       restored.weather.windProfile.layers[0].speed!=28 || restored.weather.humidity!=.8f ||
+       !g.airport.enabled || g.airport.id!="KSLC" || g.airport.taxiMode!=2 ||
+       g.airport.runway.water!=4 || g.airport.runway.treatment!=1 || g.airport.taxi.ice!=.5f ||
+       g.airport.count!=2 || g.airport.rule(1).id!="KPVU" || g.airport.rule(1).runway.snow!=.8f ||
+       g.roadContact(0,0,100,0,1800,0).wetness!=1)
+        throw runtime_error("Scenario conditions did not survive launch");
+    history(true); // Leave the unconfigured document for the panel tests.
+    if(dirty())throw runtime_error("Undo capture did not restore the scenario");
     focus();
 }
 } // namespace scenario

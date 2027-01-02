@@ -118,8 +118,8 @@ void Rig::power(Vehicle &v, const Environment &env, double dt)
         double core=dry*e.dry*lerp(dryFactor,wetFactor,e.burner);
         core*=light*light;
         double augment=e.burner*e.extra*wetFactor;
-        core*=e.jetHealth;
-        augment*=e.jetHealth;
+        core*=e.jetHealth*damageSystems.powerLimit();
+        augment*=e.jetHealth*damageSystems.powerLimit();
         double flow=(core*e.rate+augment*e.abRate)/3600;
         if (running && e.idlePph > 0)
             flow = max(flow, light*e.idlePph / 3600);
@@ -160,7 +160,8 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
         }
     }
     time += dt;
-    animate(dt);
+    double actuatorTime=dt*damageSystems.pressure;
+    animate(actuatorTime);
     auto &b = v.body;
     V f = b.attitude.rotate(X), left = b.attitude.rotate(Y), up = b.attitude.rotate(Z);
     V local = b.attitude.inverse().rotate(b.velocity-env.wind);
@@ -173,7 +174,7 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
                       : flapActuator >= 0 ? actuators.at(flapActuator).value
                                           : 0;
         double target=scheduledSweep(machNow,flap);
-        sweep += clamp(target - sweep, -sweepRate * dt, sweepRate * dt);
+        sweep += clamp(target - sweep, -sweepRate * actuatorTime, sweepRate * actuatorTime);
         v.sweepDegrees=sweep;
     }
     auto velocityUnits = [](double value, const string &units) {
@@ -290,6 +291,10 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
         }
         const auto &s = g.source;
         int i = g.index;
+        // Park powered indicators on bus loss. Pitot, static and mechanical
+        // engine instruments continue to follow their physical sources.
+        if(!damageSystems.powered() && (s=="RadarAltitude" || s=="FuelQty" ||
+            s=="FuelFlow" || s=="EngineTemp"))return 0.;
         if(approach){
             if(s=="ApproachFrequency")return approach->mhz;
             if(s=="ApproachCourse")return round(approach->course);
@@ -308,9 +313,11 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
         if (s == "EngineTemp")
         {
             auto &e = engines.at(i);
-            if(e.egtLag>0)return max(0.,e.indicatedEgt);
-            return e.spool < e.mil ? lerp(e.egtIdle, e.egtMil, e.spool / e.mil)
+            double nominal=e.egtLag>0 ? max(0.,e.indicatedEgt)
+                 : e.spool < e.mil ? lerp(e.egtIdle, e.egtMil, e.spool / e.mil)
                                    : lerp(e.egtMil, e.egtAb, (e.spool - e.mil) / (1 - e.mil));
+            // Illustrative thermal excursion using the engine's authored EGT span.
+            return nominal + damageSystems.temperature * max(0.,e.egtAb-e.egtMil);
         }
         if (s == "TwoAxisInputController")
             return i % 2 ? input.pitch : input.roll;
@@ -602,6 +609,14 @@ Controls Rig::evaluate(Controls input, Vehicle &v, const Camera &origin, const E
     // unswept vertex each step so that sweep never accumulates.
     for(auto &c:movingContacts){
         V p=c.rest;
+        for(auto &part:damageProfile.surfaces)if(part.sweepNode==c.node&&c.node>=0){
+            auto &tip=nodes[part.node];
+            double cut=tip.pivot.y;
+            if((p.y-cut)*cut>0){
+                if(tip.separated)p.y=cut;
+                else p.z+=tip.flex.height(p.y);
+            }
+        }
         for(int id=c.node;id>=0;id=nodes[id].parent){
             auto &n=nodes[id];
             p=n.pivot+n.shift+n.rotation.rotate(p-n.pivot);
@@ -770,7 +785,7 @@ double Rig::trimPanels(Vehicle &v,const Camera &origin,const Environment &env)
         f[3]=m.x; f[4]=m.y; f[5]=m.z;
         return f;
     };
-    solveBalance(x,lo,hi,residual);
+    trimResidual=solveBalance(x,lo,hi,residual);
     if(flcs.installed){
         flcs.autoTrim=flcs.previousSpeed=0;
         flcs.trim=flcs.servo={x[3],x[4],x[5]};

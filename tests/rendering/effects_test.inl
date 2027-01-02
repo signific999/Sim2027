@@ -1,4 +1,4 @@
-if(mode=="--effects-test"){
+if(mode=="--effects-test"||mode=="--vapor-test"){
     using namespace dyn;
     auto check=[](bool v,const char *msg){if(!v)throw runtime_error(msg);};
     auto target=gpu.make({D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,1440,900,1,1,gpu.format,{1,0},
@@ -25,7 +25,7 @@ if(mode=="--effects-test"){
         auto frame=camera.frame(world,1.6f,0);
         for(int i=0;i<4;i++)gpu.render(target.Get(),frame);
         dump(gpu,target,"build/fx-"+name+".rgba");
-        if(name=="fire"||name=="F14B"){
+        if(name=="fire"||name=="F14B"||name=="vapor"){
             vector<double> times[2];
             auto saved=gpu.sprites;
             auto lights=gpu.lights;
@@ -34,7 +34,11 @@ if(mode=="--effects-test"){
             fx.detail=3;
             for(int i=0;i<50;i++){
                 if(i%2){gpu.sprites=saved;gpu.lights=lights;}
-                else {gpu.sprites.clear();gpu.lights=baseLights;}
+                else if(name=="vapor"){
+                    gpu.sprites=saved;
+                    erase_if(gpu.sprites,[](auto &v){return v.axis.w>=16;});
+                    gpu.lights=lights;
+                }else {gpu.sprites.clear();gpu.lights=baseLights;}
                 double time=gpu.render(target.Get(),frame);
                 if(i>=8)times[i%2].push_back(time);
             }
@@ -42,6 +46,10 @@ if(mode=="--effects-test"){
         }
         cout<<name<<" "<<gpu.sprites.size()<<" instances"<<endl;
     };
+    if(mode=="--vapor-test"){
+#include "vapor_test.inl"
+        return 0;
+    }
     for(string name:{"F14B","F15D","Explorer"}){
         start(name);
         auto &s=*scene.driver();
@@ -74,6 +82,33 @@ if(mode=="--effects-test"){
             }
             gpu.ao=ao;
         }
+    }
+    start("F15D");
+    {
+        auto &jet=*scene.driver();
+        auto &v=jet.vehicle;
+        auto saved=gpu.weather.ground;
+        auto &g=gpu.weather.ground;
+        g={};g.airport.enabled=true;g.airport.runway.water=4;
+        auto oldWorld=world.roadWeather;world.roadWeather=g;
+        advance(90);
+        v.body.velocity=v.body.attitude.rotate(X)*62;
+        for(auto &w:v.spec.wheels)if(w.load>0){
+            w.groundSpeed=62;w.slipSpeed=9;
+        }
+        fx.pool.clear();fx.detail=2;
+        for(int i=0;i<36;i++){
+            jet.origin.translate(v.body.velocity.x/60,v.body.velocity.y/60);
+            fx.update(scene.units,world,camera,1./60);
+        }
+        check(any_of(fx.pool.begin(),fx.pool.end(),[&](auto &p){return p.kind==fx.Spray && p.growth>1;}),
+              "Missing fast aircraft spray");
+        capture("runway-spray");
+        auto sprites=gpu.sprites;
+        auto selectGround=[&](int on){if(on)gpu.sprites=sprites;else gpu.sprites.clear();};
+        const char *groundLabel="Aircraft wet rollout particles";
+#include "tests/rendering/ground_benchmark.inl"
+        g=saved;world.roadWeather=oldWorld;fx.pool.clear();
     }
     start("Bavaria");
     auto &s=*scene.driver();
@@ -145,7 +180,12 @@ if(mode=="--effects-test"){
     fx.pool.clear();
     wheel.tireSurface={1,1};
     for(int i=0;i<60;i++)fx.update(scene.units,world,camera,1./60);
-    check(fx.pool.empty(),"Snow-covered tire emitted water or smoke");
+    check(!fx.pool.empty() && all_of(fx.pool.begin(),fx.pool.end(),[&](auto &p){return p.kind==fx.Fragment;}),
+          "Slush displacement");
+    fx.pool.clear();wheel.tireSurface={0,1};
+    for(int i=0;i<60;i++)fx.update(scene.units,world,camera,1./60);
+    check(!fx.pool.empty() && fx.pool.front().gravity>0,"Snow displacement");
+    fx.pool.clear();
     wheel.tireSurface={1,0};wheel.groundSpeed=0;
     fx.update(scene.units,world,camera,.1);
     check(fx.pool.empty(),"Parked tire spray");
@@ -165,5 +205,38 @@ if(mode=="--effects-test"){
     check(fx.jets.size()==1&&fx.jets.front().rocket,"projectile emitter");
     fx.hit(camera,{},1,true);
     check(!fx.pool.empty(),"impact event");
+    {
+        pilot::Effects test;
+        vector<pilot::Unit> empty;
+        test.moisture.condensation=0;
+        test.update(empty,world,camera,0);
+        test.storeLaunch(camera,X*100);
+        check(!test.pool.empty()&&!test.lamps.empty(),"Store launch flash");
+        auto pos=camera;
+        for(int i=0;i<90;++i){
+            pos.translate(2,0);
+            test.update(empty,world,pos,1./60);
+            test.storeTrail(pos,X*120,X,1./60,false,1);
+            test.storeTrail(pos,X*120,X,1./60,false,2);
+        }
+        check(test.trails.size()==2 && test.trails[0].points.size()>4 &&
+              test.trails[0].points.size()<=68 && test.trails[0].points.front().p.x<-100,
+              "Moving anchor or shared store trails");
+        test.update(empty,world,pos,.1);
+        check(test.jets.empty()&&!test.trails.empty(),"Smoke should outlive motor");
+        test.storeBurst(pos,X*100,false,false);
+        auto has=[&](auto kind){return any_of(test.pool.begin(),test.pool.end(),
+                                              [&](auto &p){return p.kind==kind;});};
+        check(has(test.Flame)&&has(test.Cloud)&&has(test.SkinChip)&&has(test.Glow),"Air burst layers");
+        test.storeBurst(pos,{},true,true);
+        check(has(test.Column)&&has(test.Foam)&&has(test.Ripple)&&has(test.Drop),"Water burst layers");
+        for(int i=0;i<70;++i)test.update(empty,world,pos,.1);
+        check(test.trails.empty()&&test.pool.empty(),"Store effect expiry");
+        test.detail=0;
+        test.storeLaunch(pos,{});
+        test.storeTrail(pos,X*120,X,1./60,true,3);
+        test.storeBurst(pos,{},true,false);
+        check(test.trails.empty()&&test.pool.empty()&&test.lamps.empty()&&test.jets.empty(),"Store effects off");
+    }
     return 0;
 }

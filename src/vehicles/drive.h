@@ -1,5 +1,6 @@
 #pragma once
 #include "pcfs.h"
+#include "expert_pilot.h"
 #include "src/world/planetary/lunar_site.h"
 #include "src/world/planetary/meridian.h"
 namespace fleet
@@ -46,9 +47,15 @@ inline V delta(const Camera &a, const Camera &b)
     double drop = 2 * pow(sin((other - lat) * .5), 2) + cos(other) * cos(lat) * oneMinusCos;
     return {east * r, north * r, b.alt - a.alt - r * drop};
 }
+#include "damage.inl"
 struct Session
 {
+    VehicleDamage damage;
+#include "flight_hold.inl"
+    optional<ExpertPilot> expert;
+#include "expert_controls.inl"
     shared_ptr<Rig> rig;
+    #include "store_flight.inl"
     struct GunState {int fired=0; double cooldown=0,flash=0,spin=0,phase=0;};
     array<GunState,16> guns{};
     bool gunsArmed=false, safetyHeld=false;
@@ -100,7 +107,7 @@ struct Session
 #include "src/vehicles/carrier/recovery.inl"
     vector<Region> regions = surfaceMap();
     double windSurface=0,windTime=0;
-    Environment environment() const
+    Environment environment(const World *weatherWorld=nullptr) const
     {
         double r = bodyRadius(origin.planet);
         double g = surfaceGravity(origin.planet);
@@ -118,6 +125,14 @@ struct Session
             env.wind={-flow*(1+.045*gust*sin(phase)),gust*2*sin(phase*.72),gust*.6*cos(phase*1.9)};
         }
         if(origin.planet==Body::Earth && (vehicle.spec.kind==Kind::Wing || vehicle.spec.kind==Kind::Rotor)){
+            env.isaOffsetK=weatherTemperature.offsetK(origin.alt);
+            if(weatherWorld && weatherWorld->roadWeather.track.model.mode){
+                auto &track=weatherWorld->roadWeather.track;
+                auto [shelter,exposure]=weatherWorld->thermalTerrain(origin.lon,origin.lat,track.utc);
+                auto p=track.profile(origin.lon,origin.lat,track.elapsed,shelter,exposure);
+                double h=clamp(origin.alt,-1000.,11000.);
+                env.isaOffsetK=clamp(p.air(h)-(15.-h*.0065),-80.,80.);
+            }
             auto flow=windField.sample(sea::weather.velocity(),origin.lon,origin.lat,origin.alt,windTime);
             auto wind=flow.atHeight(origin.alt-windSurface);
             env.wind={wind.east,wind.north,wind.up};
@@ -174,6 +189,7 @@ struct Session
         windTime=w.waterTime;
         if(model.raceta){
             rig=model.native;
+            damage.bind(rig->damageProfile);
             cargo.modular=rig->mountPod.kg>0;
             cargo.originalMass=b.mass;cargo.originalTensor=b.inertia;
             readScreens();
@@ -188,8 +204,8 @@ struct Session
             return;
         }
         auto kind = model.spec.kind;
-        auto env = environment();
-        double density = air(env.planet, env.altitude).density;
+        auto env = environment(&w);
+        double density = env.atmosphere().density;
         bool parked = !inFlight && (kind == Kind::Car || origin.alt - ground < 5 || (kind != Kind::Space && density < .1));
         if (parked)
         {
@@ -198,7 +214,7 @@ struct Session
                 clearance = max(clearance, wheel.radius - wheel.mount.z);
             if(model.native&&model.native->hasProps)clearance=model.native->groundPose(vehicle);
             origin.alt = ground + clearance;
-            env=environment();
+            env=environment(&w);
             const auto &hull=model.spec.hull;
             auto column=w.water(origin.lon,origin.lat);
             if (column.wet() && hull.volume && ground<=column.level)
@@ -242,7 +258,11 @@ struct Session
             rig->radarFeet=(origin.alt-ground)/.3048;
             lever=u.throttle=rig->trimHelicopter(vehicle,origin,env,parked);
             }
+            damage.bind(rig->damageProfile);
             rig->startup(parked,profile,&vehicle);
+            auto initial=profile.empty()?rig->airProfile:profile;
+            if(!parked && !initial.empty() && rig->profiles.at(initial).hold)
+                hold=*rig->profiles.at(initial).hold;
             if(parked && rig->heli.running && !rig->heli.shafts.empty()){
                 // Initialize hot starts at the torque required by the unloaded disks.
                 auto &h=rig->heli;
@@ -282,15 +302,20 @@ struct Session
                 e.spool = lever;
             u.throttle = lever;
             rig->evaluate(u, vehicle, origin, env, 0);
+            if(!inFlight && hold.configured)initializeHold(false);
         }
     }
-    Surface material(double lon, double lat,double *inset=nullptr) const
+    Surface material(double lon, double lat,double *inset=nullptr,int *airport=nullptr,bool *runway=nullptr,int *thermalMaterial=nullptr) const
     {
         if (origin.planet != Body::Earth)
             return vehicle.manualCar ? Surface::Regolith : Surface::Rock;
-        if (airfield::catalog().paved(lon,lat)) return Surface::Pavement;
+        const auto &catalog=airfield::catalog();
+        if(auto site=catalog.at(lon,lat);site && site->paved(lon,lat,runway,inset)){
+            if(airport)*airport=int(site-catalog.sites.data())+1;
+            return Surface::Pavement;
+        }
         if(roads::region(lon,lat)){
-            auto road=roads::atlas(lon,lat).material(lon,lat,false,inset);
+            auto road=roads::atlas(lon,lat).material(lon,lat,false,inset,thermalMaterial);
             if(road==roads::Atlas::Material::Compacted)return Surface::Dirt;
             if(road==roads::Atlas::Material::Paved)return Surface::Pavement;
         }
@@ -389,11 +414,25 @@ struct Session
             if(closing>0 && closing==vehicle.impactSpeed)vehicle.impactPoint=wheel.mount;
         }
     }
+    // Cast down from above the contact compression zone. Never lift a
+    // vehicle onto an overhead roof from underneath.
+    static double roofAt(const World &w,const Camera &p,double top,double bottom,V &normal){
+        if(p.planet!=Body::Earth||!w.buildings||top<=bottom)return bottom;
+        double first=2;
+        bool roof=false;
+        if(w.buildings->intersect(p.lon,p.lat,top,{0,0,bottom-top},first,normal,roof)&&roof)
+            return top+(bottom-top)*first;
+        return bottom;
+    }
     void advance(double dt, World &w)
     {
         if (rig) rig->car.turnSignals.advance(dt);
-        if (rig)
-            rig->radarFeet = max(0., origin.alt - w.ground(origin.lon, origin.lat)) / .3048;
+        bool buildings=origin.planet==Body::Earth&&bool(w.buildings);
+        if (rig){
+            V normal;
+            double surface=roofAt(w,origin,origin.alt,w.ground(origin.lon,origin.lat),normal);
+            rig->radarFeet=max(0.,origin.alt-surface)/.3048;
+        }
         if(model.raceta){
             avTime+=dt;terrainTimer-=dt;
             updateSurvey(w);
@@ -404,8 +443,10 @@ struct Session
         }
         vehicle.impactSpeed=0;
         const auto &weather=w.roadWeather;
-        const bool weatherTires=origin.planet==Body::Earth && (vehicle.manualCar || vehicle.spec.road.enabled)
-            && weather.mode && (weather.wet || weather.snow);
+        const bool roadVehicle=vehicle.manualCar || vehicle.spec.road.enabled;
+        const bool weatherTires=origin.planet==Body::Earth && (roadVehicle || vehicle.spec.kind==Kind::Wing ||
+            vehicle.spec.kind==Kind::Rotor || vehicle.spec.wings) &&
+            (weather.airport.enabled || (weather.mode && (weather.wet || weather.snow)));
         const double hour=origin.hour+w.waterTime/3600.;
         const double line=weatherTires?weather.lineAt(hour,hour-w.roadWeatherStart,w.roadWeatherSeed):0;
         const double winter=weatherTires?weather.winter(hour):0;
@@ -417,7 +458,7 @@ struct Session
             double r = bodyRadius(origin.planet);
             // All vehicles use the same simulation clock, including substeps.
             windTime=w.waterTime-elapsed+step;
-            auto env = environment();
+            auto env = environment(&w);
             if(rig)rig->submerged=immersion;
             if(explorer())expeditionStep(step);
             if(rig && rig->flcs.active){
@@ -428,11 +469,24 @@ struct Session
             }
             V arm=host?delta(host->origin,origin)+host->vehicle.body.velocity*(elapsed-step):V{};
             auto demand=(orders.course || orders.speed)?bridgeCommand(step):u;
+            if(hold.enabled && expert)expertControls(demand,env,step);
+            else if(hold.enabled)holdControls(demand,step);
             if(recovery.active && host)demand=flyRecovery(arm);
-            Controls commands = rig ? rig->evaluate(demand, vehicle, origin, env, step) : u;
+            if(rig && rig->damageSystems.active){
+                // Use the last delivered engine command so shut-down engines cool.
+                double load=0;
+                for(auto &e:rig->engines)
+                    if(e.enabled && (e.jet||!e.prop.disks.empty()) && (!e.metered||e.pounds>0))
+                        load=max(load,e.throttle*(e.jet?e.jetHealth:e.propHealth));
+                rig->stepDamageSystems(step,(b.velocity-env.wind).length(),load,vehicle.fuel);
+            }
+            if(damage.total())damage.tick(*this,demand,step);
+            if(!damage.surfaces.empty())damage.stepSurfaces(*rig,vehicle,origin,w,env,step,model.spec);
+            Controls commands = rig ? rig->evaluate(demand, vehicle, origin, env, step) : demand;
             applyWater(w,env.gravity,w.waterTime-elapsed+step);
             V before = b.velocity;
             deckForces(arm,commands);
+            if(rig&&!rig->stores.empty())storeDrag(env);
             if(commands.gear>=.99){
                 if(origin.planet==Body::Earth)roadsideForces();
                 else rockForces(w);
@@ -459,17 +513,32 @@ struct Session
                 at.translate(center.x, center.y);
                 auto roadContact=[&](double msl,V normal,double sand=0.,bool pavedSpan=false){
                     double inset=.6;
-                    auto surface=pavedSpan && !weatherTires?Surface::Pavement:material(at.lon,at.lat,&inset);
+                    int airport=0;
+                    bool runway=false;
+                    int pavement=1;
+                    auto surface=pavedSpan && !weatherTires?Surface::Pavement:material(at.lon,at.lat,&inset,&airport,&runway,&pavement);
+                    if(pavedSpan)airport=0;
                     if(pavedSpan)surface=Surface::Pavement;
                     Ground g{msl-origin.alt,normal,surface,{},sand};
-                    if(weatherTires && surface==Surface::Pavement){
-                        auto contact=weather.roadContact(at.lon,at.lat,msl,inset,line,winter);
+                    if(weatherTires && surface==Surface::Pavement && (roadVehicle || airport)){
+                        if(pavedSpan)pavement=3;
+                        else if(airport)pavement=runway?4:2;
+                        auto terrain=weather.track.model.mode?w.thermalTerrain(at.lon,at.lat,weather.track.utc):pair<double,double>{.5,1.};
+                        auto inherited=weather.roadContact(at.lon,at.lat,msl,inset,line,winter,pavement,terrain.first,terrain.second);
+                        auto contact=weather.pavementContact(airport,runway,inherited);
                         g.tireGrip=contact.grip();
-                        g.tireSurface={float(contact.wetness),float(contact.snowCover)};
+                        g.tireSurface={float(contact.wetness),float(contact.snowCover),float(contact.ice),float(contact.water)};
                     }
                     return g;
                 };
                 auto column=w.water(at.lon,at.lat);
+                if(buildings){
+                    V normal;
+                    double point=origin.alt+center.z;
+                    double lower=max(column.level,point-2.);
+                    double roof=roofAt(w,at,min(origin.alt,point+.45),lower,normal);
+                    if(roof>lower)return roadContact(roof,normal,0,true);
+                }
                 if (column.wet()){
                     // Wheels approaching a mapped span from above meet its deck.
                     // Water and the submerged bed remain intact below it.
@@ -516,6 +585,7 @@ struct Session
             b.attitude = transport * b.attitude;
             b.velocity = transport.rotate(b.velocity);
             b.L = transport.rotate(b.L);
+            double previousAltitude=origin.alt;
             origin.alt += b.position.z;
             b.position = {};
             // Limit penetration after a hard impact or inverted landing.
@@ -526,6 +596,15 @@ struct Session
                 if(!overWater)column.bed=atlas.level(origin.lon,origin.lat,column.bed,origin.alt);
                 else if(auto deck=atlas.flyover(origin.lon,origin.lat,origin.alt);deck.height>column.level){
                     column.bed=deck.height;
+                    overWater=false;
+                }
+            }
+            if(buildings){
+                V normal;
+                double base=overWater?column.level:column.bed;
+                double roof=roofAt(w,origin,max(previousAltitude,origin.alt),base,normal);
+                if(roof>base){
+                    column.bed=roof;
                     overWater=false;
                 }
             }
@@ -548,6 +627,28 @@ struct Session
         }
     }
 #include "src/input/car_controls.inl"
+    // Legacy seat keys and named input may both produce the same pulse.
+    // Collapse them before dispatch so a toggle never cancels itself.
+    void radarControls(auto pressed,auto keyDown)
+    {
+        auto &radar=*rig->radar;
+        array<bool,106> fired{};
+        auto dispatch=[&](int code){
+            if(!fired[code] && (code<100 || rig->headingScreen))
+                radar.command(code);
+            fired[code]=true;
+        };
+        int mod=int(keyDown(VK_SHIFT))+2*int(keyDown(VK_CONTROL));
+        for(auto &key:radar.keys){
+            bool down=keyDown(key.vk);
+            if(down && !key.held && mod==key.mod && !keyDown(VK_MENU))
+                dispatch(key.command);
+            key.held=down;
+        }
+#define RADAR_ACTION(id, name, code) if(pressed(input::id))dispatch(code);
+#include "src/input/radar_actions.inl"
+#undef RADAR_ACTION
+    }
     void controls(double dt)
     {
         deckKeys();
@@ -581,17 +682,9 @@ struct Session
                         rig->actuators[id].command("ActuatorToggleTrigger");
                 }
             }
-            if(rig->radar && focused){
-                auto &radar=*rig->radar;
-                int mod=(GetAsyncKeyState(VK_SHIFT)<0)+2*(GetAsyncKeyState(VK_CONTROL)<0);
-                for(auto &key:radar.keys){
-                    bool down=GetAsyncKeyState(key.vk)<0;
-                    if(down && !key.held && mod==key.mod && GetAsyncKeyState(VK_MENU)>=0)
-                        radar.command(key.command);
-                    key.held=down;
-                }
-            }
-            accessoryControls();
+            if(rig->radar)
+                radarControls(pressed,[](int key){return input::focused && GetAsyncKeyState(key)<0;});
+            accessoryControls(nullptr,{pressed(Auxiliary1),pressed(Auxiliary2)});
             if (drivetrain && !rig->car.fixtures.empty()) {
                 using D=Automobile::Indicators::Direction;
                 auto &signals=rig->car.turnSignals;
@@ -725,6 +818,10 @@ struct Session
         gpu.bridgeScreen=d.words;
     }
     void rotorDisplays(GPU &gpu){
+        if(rig && !rig->damageSystems.powered()){
+            gpu.bridgeScreen.clear();
+            return;
+        }
         if(rig && (rig->attitudeScreen || rig->headingScreen ||
             (rig->radar && (rig->radar->ddd.period || rig->radar->tid.period)))){pilotDisplays(gpu);return;}
         if(rig && rig->flcs.installed){falconDisplays(gpu);return;}

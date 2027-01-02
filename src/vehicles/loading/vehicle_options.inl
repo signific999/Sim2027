@@ -46,6 +46,7 @@ inline VehicleOptions vehicleOptions(const fs::path &file,const E &root){
     if(root.attrs.contains("FlyByWire") && (root.attr("FlyByWire")!="F16" || root.attrs.contains("FlightSystem")))
         throw runtime_error("Invalid or incompatible FlyByWire '"+root.attr("FlyByWire")+"'");
     VehicleOptions o;
+    o.inputActions=input::parseActions(root);
     o.sound=soundProfile(file,root);
     auto &aero=root.child("Aerodynamics");
     if(aero.attrs.contains("MainSoundBlades")){

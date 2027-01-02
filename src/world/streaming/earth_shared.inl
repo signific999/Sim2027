@@ -1,6 +1,7 @@
 // Earth Shared uses the same shading and contact conventions as Classic.
 // Workers own their inputs and never capture World, GPU or session pointers.
 struct SurfaceBatch {
+    shared_ptr<const BuildingIndex> buildings;
     unique_ptr<GPU> transfers,geometry;
     Patch elevation;
     int utah=-1,hawaii=-1;
@@ -177,7 +178,10 @@ void streamShared(GPU& gpu,double lon,double lat,double altitude,double zoom){
             gpu.publishEarth(*ready.transfers,staleRoads);
             if(ready.geometry)gpu.publishEarth(*ready.geometry,staleRoads);
             gpu.utahSkip=ready.utah;gpu.islandSkip=ready.hawaii;
-            if(ready.roadChange && !staleRoads)residentRoads=ready.roads;
+            if(ready.roadChange && !staleRoads){
+                residentRoads=ready.roads;
+                buildings.swap(ready.buildings);
+            }
             ++published;
         }else if(ready.transfers)++discarded;
         if(ready.transfers)retire(move(ready));
@@ -201,7 +205,7 @@ void streamShared(GPU& gpu,double lon,double lat,double altitude,double zoom){
             auto &g=*b.transfers;
             g.openEarthWorker(device,primary);
             g.cancelEarth=cancel;
-            auto geometry=[=](GPU& target){
+            auto geometry=[=,&b](GPU& target){
                 target.cancelEarth=cancel;
                 target.checkEarthRequest();
                 if(islands && hi>=0 && !retainDem)HawaiianIslands::get().uploadTerrain(target);
@@ -219,6 +223,7 @@ void streamShared(GPU& gpu,double lon,double lat,double altitude,double zoom){
                     }
                     snapshot->patch=Patch::load(int((x+180)*240),clamp(int((90-y)*240),1024,42176));
                     snapshot->uploadRoads(target,road);
+                    b.buildings=move(snapshot->buildings);
                 }
             };
             future<unique_ptr<GPU>> auxiliary;

@@ -1,5 +1,19 @@
 # Performance capture
 
+## Automatic session logs
+
+Normal desktop and VR sessions write local files under `%LOCALAPPDATA%\Sim2027\Performance`. Open the latest Flight TXT after exiting normally. The matching CSV includes simulated coordinates. Nothing is uploaded. Set `SIM2027_PERF_LOG=0` before launch to disable logging or `1` to include utility flights such as `--smoke`. The separate detailed profiler below remains opt-in.
+
+The TXT separates the first five seconds of the main loop, active driving or flying, and paused frames by display mode. Time is elapsed real time from loop startup. The CSV groups completed loops by end second and splits at mode or phase changes. Short windows can give noisy FPS. Skipped loops such as minimized desktop waits are excluded from measured time. FPS counts submissions per measured second.
+
+1. Find a high `missed_slots` or `worst_ms` near the incident. OpenXR gaps are based on predicted display times between submissions. They cannot measure compositor reprojection, encoding or headset transport loss. Desktop has no OpenXR period.
+2. Compare `gpu_peak_ms` and `gpu_over_period` to `period_ms` (12.5 ms at 80 Hz). Existing GPU timestamps can lag CPU activity. Zero valid samples means timing was unavailable. A peak near budget suggests investigating graphics load.
+3. Check update, streaming, pacing or OpenXR wait, and presentation peaks. Waiting can be normal pacing. VR presentation here times the desktop mirror. The stages exclude some work such as render submission and fence waits. Peaks can occur on different frames. Columns from `worst_end_s` onward describe the longest loop in the window, including per-eye or desktop dimensions, location, weather configuration and surface history band count.
+
+A below-normal priority worker drains a 4,096-frame queue. Full queues drop samples instead of waiting. Check the final drop count. A forced exit may leave only completed CSV windows and an unfinished summary. The worker keeps up to 12 recent session pairs and stops recording at approximately 32 MiB per CSV. Logging failures do not prevent flight.
+
+Build the focused test using the command in `tests/performance/session_log_test.cpp`. Run `build\logtest.exe` without arguments for synthetic checks and a queue microbenchmark. An optional argument accepts the specific 48-second Provo capture with 88 startup gaps and one later gap.
+
 The normal launcher does not enable profiling. Build the current source, then work from a simulator root containing the assets. For the first measurements the isolated executable was built in `build/source-check-ulkadz5j/build/Release`. The normal Release directory and public source snapshot were left alone.
 
 ## Capture a run

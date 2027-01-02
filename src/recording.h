@@ -84,6 +84,9 @@ inline void state(Archive &a,fleet::Session &s){
     a.match(s.rig?1:0);
     if(!s.rig)return;
     auto &r=*s.rig;
+    // Older snapshots and clean recording frames have no system payload.
+    // Reset here so seeking backwards clears failures from later frames.
+    if(a.reading)r.damageSystems={};
     a(r.steering,r.time,r.gLoad,r.submerged,r.deckDark,r.launchCommand,
       r.flcs.active,r.flcs.autoTrim,r.flcs.previousSpeed,r.flcs.curvatureG,r.flcs.loadBias,r.flcs.pitchStick);
     auto &car=r.car;
@@ -113,7 +116,8 @@ inline void state(Archive &a,fleet::Session &s){
     a.match(unsigned(h.hubs.size()));
     for(auto &x:h.hubs)a(x.coning,x.collective,x.lon,x.lat,x.turn,x.CT,x.bc,x.bs,x.reference,x.base,x.state,
         x.trim,x.rejected,x.load.force,x.load.moment,x.load.shaft);
-    check(unsigned(f.page[0])<4 && unsigned(f.page[1])<4 && f.range>0);
+    unsigned pages=f.installed&&(r.radar||!r.stores.empty())?5:4;
+    check(unsigned(f.page[0])<pages && unsigned(f.page[1])<pages && f.range>0);
     a.match(unsigned(r.engines.size()));
     for(auto &e:r.engines){
         a(e.enabled,e.pounds,e.burner,e.indicatedEgt,e.throttle,e.spool,e.flow,e.rpm,e.force,e.startSeconds);
@@ -127,8 +131,11 @@ inline void state(Archive &a,fleet::Session &s){
     a.match(unsigned(r.sections.size()));
     for(auto &x:r.sections)a(x.active,x.current,x.velocity,x.input,x.value);
     // Rendering composes these local transforms down the authored hierarchy.
-    a.match(unsigned(r.nodes.size()));
-    for(auto &n:r.nodes){
+    // Synthetic fracture geometry has no independent animation channels.
+    unsigned animated=unsigned(r.nodes.size())-r.partitionNodes;
+    a.match(animated);
+    for(unsigned i=0;i<animated;i++){
+        auto &n=r.nodes[i];
         bool moved=n.rotation.w!=1 || n.rotation.v.dot(n.rotation.v)!=0 || n.shift.dot(n.shift)!=0 || n.uv.dot(n.uv)!=0;
         a(moved,n.hidden,n.scaled);
         if(moved)a(n.rotation,n.shift,n.uv);
@@ -136,7 +143,17 @@ inline void state(Archive &a,fleet::Session &s){
         if(n.scaled)for(int i=0;i<3;i++)a(n.stretch[i],n.stretchAxis[i]);
         else if(a.reading)fill_n(n.stretch,3,0.);
     }
-    a.match(r.radar?1:0);
+    unsigned installed=r.radar?1:0;
+    a(installed);
+    if(a.reading&&!installed&&r.radar&&r.radar->airSearch){
+        // Prior Eagle and Falcon recordings end their rig state here.
+        auto keys=move(r.radar->keys);
+        auto &sensor=r.radar.emplace();
+        sensor.airSearch=true;
+        sensor.keys=move(keys);
+        return;
+    }
+    check(installed==unsigned(bool(r.radar)));
     if(r.radar){
         auto &d=*r.radar;
         int mode=d.mode,last=d.last;
@@ -190,12 +207,130 @@ struct Shot {
         if(auto s=scene.driver();s && s->rig)s->rig->selectView(station);
     }
 };
+// Per-unit recording payloads are length delimited. Older frames end
+// immediately after state(). Only resumable snapshots reconstruct dry mass.
+inline void structure(Archive &a,fleet::Session &unit,bool resume,bool extended=true){
+    auto &d=unit.damage;
+    unsigned count=unsigned(d.surfaces.size());
+    a(count);
+    if(!count&&d.jet)return; // legacy jets predate structural bindings
+    check(count==d.surfaces.size()||(count==2&&d.surfaces.size()>2)||
+          (count==4&&d.surfaces.size()==6&&d.surfaces.front().binding.sweepNode>=0));
+    if(!d.surfaces.empty())a(unit.vehicle.massMoment);
+    for(unsigned i=0;i<count;i++){
+        auto &f=d.surfaces[i];
+        string key=f.binding.id;
+        a(key,f.damage,f.detached);
+        check(key==f.binding.id&&f.damage>=0&&f.damage<=1);
+        if(f.detached){
+            auto &b=f.body;
+            a(f.retired,f.age,f.location.lon,f.location.lat,f.location.alt,
+              b.attitude,b.velocity,b.L);
+            check(f.damage==1&&f.age>=0&&f.age<91&&abs(f.location.lat)<=90&&
+                    abs(f.location.lon)<=360&&abs(f.location.alt)<1e8&&
+                    abs(b.attitude.w*b.attitude.w+b.attitude.v.dot(b.attitude.v)-1)<.001);
+            if(a.reading){
+                b.mass=f.binding.mass;b.inertia=f.inertia();
+                if(resume)unit.vehicle.spec.dry-=b.mass;
+                f.location.planet=unit.origin.planet;
+            }
+        }
+        if(a.reading){
+            f.impact=f.rupture=false;
+            f.frozen.clear();
+            if(f.detached&&f.binding.cap>=0)f.frozen.resize(f.binding.members.size());
+            f.releasedFlex={};
+            f.releasedBend=.56;
+            if(!f.detached&&f.binding.removesPanel())
+                unit.vehicle.spec.panels[f.binding.panel].area=unit.model.spec.panels[f.binding.panel].area;
+        }
+    }
+    // Version 14 snapshots and length-delimited recording payloads store
+    // just the frozen local transforms of separated controls.
+    if(extended&&(resume||!a.reading||a.pos<a.data.size())){
+        for(unsigned i=0;i<count;i++){
+            auto &f=d.surfaces[i];
+            if(!f.detached)continue;
+            a(f.releasedBend,f.releasedFlex.slope,f.releasedFlex.offset);
+            check(abs(f.releasedBend)<=1&&abs(f.releasedFlex.slope)<=1&&abs(f.releasedFlex.offset)<110);
+            if(f.binding.cap<0)continue;
+            a.match(unsigned(f.binding.members.size()));
+            check(f.frozen.size()==f.binding.members.size());
+            for(auto &p:f.frozen){
+                a(p.offset,p.q);
+                check(p.offset.length()<250&&abs(p.q.w*p.q.w+p.q.v.dot(p.q.v)-1)<.001);
+            }
+        }
+    }
+    if(a.reading&&!d.surfaces.empty()){
+        for(auto &f:d.surfaces)f.pose(*unit.rig,unit.vehicle);
+        d.updateWingLift(*unit.rig,unit.vehicle,unit.model.spec);
+    }
+}
+inline void systemDamage(Archive &a,fleet::Session &unit){
+    check(bool(unit.rig));
+    auto &s=unit.rig->damageSystems;
+    a(s.active);
+    if(!s.active)return;
+    for(auto &severity:s.damage){
+        a(severity);
+        check(severity>=0 && severity<=1);
+    }
+    a(s.pressure,s.voltage,s.temperature,s.leakRate);
+    for(double x:{s.pressure,s.voltage,s.temperature})check(x>=0 && x<=1);
+    check(s.leakRate>=0 && s.leakRate<=4.6);
+}
+#include "competition_recording.inl"
+inline void storeState(Archive &a,fleet::Session &s,bool resume,size_t roster,bool guidance=true){
+    unsigned n=s.rig?unsigned(s.rig->stores.size()):0;
+    a.match(n);
+    if(!n)return;
+    for(auto &item:s.rig->stores){
+        string key=item.name;
+        a(key,item.attached);
+        check(key==item.name);
+        if(resume&&a.reading&&!item.attached)s.vehicle.spec.dry-=item.mass;
+    }
+    a(s.storeClock);
+    check(abs(s.storeClock)<.009);
+    unsigned count=unsigned(s.flights.size());
+    a(count);check(count<=n);
+    if(a.reading)s.flights.resize(count);
+    vector<bool> used(n);
+    for(auto &f:s.flights){
+        if(a.reading)f.at=s.origin;
+        a(f.station,f.at.lon,f.at.lat,f.at.alt,f.attitude,f.velocity,f.wind,f.age);
+        check(unsigned(f.station)<n&&!used[f.station]&&!s.rig->stores[f.station].attached);
+        used[f.station]=true;
+        check(abs(f.at.lat)<=90 && f.age>=0 && f.age<30 &&
+              abs(f.attitude.w*f.attitude.w+f.attitude.v.dot(f.attitude.v)-1)<.001);
+    }
+    // Keep the v23 store list intact. Recording payloads are delimited by
+    // unit, so old frames end exactly here even with multiple stores aloft.
+    bool legacy=resume?!guidance:(a.reading && a.pos==a.data.size());
+    for(auto &f:s.flights){
+        if(legacy){
+            if(a.reading){
+                f.target=-1;
+                f.guided=false;
+                f.course=f.attitude.rotate(dyn::X);
+            }
+            continue;
+        }
+        a(f.target,f.guided,f.course);
+        check(f.target==-1 || (f.target>=0 && size_t(f.target)<roster));
+        check((!f.guided || f.target>=0) && abs(f.course.dot(f.course)-1)<.001);
+    }
+}
 struct Frame {
+    optional<CourseReview> competition;
     Shot original;
     double time=0,hour=0,water=0;
     int player=-1;
     vector<Sample> units;
     void capture(pilot::Scene &scene,double seconds,double utc,double waves){
+        competition.reset();
+        if(scene.competitionActive())competition.emplace().capture(scene);
         original.take(scene);
         time=seconds;hour=utc;water=waves;player=scene.occupied;
         units.clear();
@@ -218,6 +353,11 @@ struct Frame {
                 x.sink=q.inverse().rotate(ship.velocityAt(arm)-x.velocity).z;
             }
             state(x.payload,s);
+            bool systems=s.rig && s.rig->damageSystems.active;
+            bool stores=s.rig&&!s.rig->stores.empty();
+            if(!s.damage.surfaces.empty() || systems || stores)structure(x.payload,s,false);
+            if(systems||stores)systemDamage(x.payload,s);
+            if(stores)storeState(x.payload,s,false,scene.units.size());
         }
     }
     void encode(Archive &a){
@@ -233,6 +373,14 @@ struct Frame {
                 x.payload.data.assign(a.data.begin()+a.pos,a.data.begin()+a.pos+n);a.pos+=n;
             }else a.data.insert(a.data.end(),x.payload.data.begin(),x.payload.data.end());
         }
+        if(a.reading){
+            competition.reset();
+            if(a.pos<a.data.size())competition.emplace();
+        }
+        if(competition){
+            check(units.size()==2);
+            competition->encode(a);
+        }
         check(!a.reading || a.pos==a.data.size());
     }
     // Use the launch catalog for both folder IDs and specific .veh variants.
@@ -243,6 +391,7 @@ struct Frame {
             if(!binary_search(installed.begin(),installed.end(),x.type))throw runtime_error("Missing vehicle "+x.type);
             auto sim=make_shared<fleet::Session>(fleet::load(filesystem::path("vehicles")/x.type),x.parked,"");
             sim->type=x.type;sim->origin.planet=Body(x.body);
+            if(sim->rig)sim->damage.bind(sim->rig->damageProfile);
             scene->units.push_back({x.id,sim,x.parked});
         }
         apply(*scene);
@@ -250,12 +399,21 @@ struct Frame {
     }
     void apply(pilot::Scene &scene){
         check(units.size()==scene.units.size());
+        scene.recordedStandings=competition?competition->card.status(units[0].id,units[1].id):string{};
         for(size_t i=0;i<units.size();++i){
             auto &x=units[i];auto &u=scene.units[i];auto &s=*u.sim;
             check(x.id==u.id && x.type==s.type && x.body==int(s.origin.planet));
             s.origin.lon=x.lon;s.origin.lat=x.lat;s.origin.alt=x.alt;s.origin.hour=hour;
             u.parked=x.parked;
-            auto &a=x.payload;a.pos=0;a.reading=true;state(a,s);check(a.pos==a.data.size());
+            auto &a=x.payload;a.pos=0;a.reading=true;state(a,s);
+            if(a.pos<a.data.size())structure(a,s,false);
+            if(a.pos<a.data.size())systemDamage(a,s);
+            if(a.pos<a.data.size())storeState(a,s,false,scene.units.size());
+            else if(s.rig&&!s.rig->stores.empty()){
+                s.flights.clear();s.storeClock=0;
+                for(auto &item:s.rig->stores)item.attached=true;
+            }
+            check(a.pos==a.data.size());
             if(s.isDeck())s.refreshDeck(0);
             s.occupiedRails.clear();s.occupiedWires.clear();
             s.host=x.host<0?nullptr:scene.units[x.host].sim.get();
@@ -341,6 +499,7 @@ struct Writer {
     }
 };
 struct Tape {
+    optional<CourseReview> priorReview;
     struct Entry {double time;streamoff offset;unsigned size,raw,sum,events;};
     vector<Entry> index;
     vector<pair<bool,int>> previous;
@@ -355,6 +514,7 @@ struct Tape {
     bool active()const{return in.is_open();}
     bool saving()const{return writer.saving();}
     void close(){
+        priorReview.reset();
         writer.finish();in.close();in.clear();index.clear();previous.clear();events.clear();frame={};cursor=rate=markIn=markOut=0;current=0;loop=false;
     }
     void start(const wchar_t *path){
@@ -363,6 +523,8 @@ struct Tape {
     void append(){
         Archive a;frame.encode(a);check(a.data.size()<=limit);
         unsigned flags=0;
+        if(frame.competition && priorReview)flags|=frame.competition->changes(*priorReview);
+        priorReview=frame.competition;
         for(size_t i=0;i<frame.units.size();++i){
             auto &x=frame.units[i];
             if(i<previous.size()){
@@ -426,7 +588,9 @@ struct Tape {
         if(cursor==0 || cursor==index.back().time)rate=0;
     }
 };
+#include "competition_capture.inl"
 struct Panel : Tape {
+    HWND standings=nullptr,profileLine=nullptr;
     HWND window=nullptr,slider=nullptr,label=nullptr;
     HWND seconds=nullptr,loopButton=nullptr,detail=nullptr,landing=nullptr;
     bool stop=false,drag=false;
@@ -451,8 +615,19 @@ struct Panel : Tape {
             x.lineup,x.glide,x.sink,x.wire+1);
         else if(x.wire>=0)sprintf_s(metrics,"Wire %d",x.wire+1);
         auto flags=index[current].events;
-        if(flags)strcat_s(metrics,flags&2?"   Wire catch":flags&4?"   Release":"   Wheel contact");
-        SetWindowTextA(landing,metrics);
+        if(flags&7)strcat_s(metrics,flags&2?"   Wire catch":flags&4?"   Release":"   Wheel contact");
+        if(frame.competition && standings){
+            auto &c=*frame.competition;
+            auto result=c.card.status(frame.units[0].id,frame.units[1].id);
+            SetWindowTextA(standings,result.c_str());
+            auto info=frame.units[first].id+"  "+c.detail(first);
+            SetWindowTextA(landing,info.c_str());
+            auto &p=c.pilots[first];
+            char profile[256];
+            sprintf_s(profile,"Match %.2f s    Caution %.2f    Commitment %.2f    Target %.1f m/s    %s%s%s",
+                c.card.elapsed,p.caution,p.commitment,p.speed,flags&16?"Decision  ":"",flags&8?(c.card.pursuer>=0?"Range  ":"Gate  "):"",flags&32?"Finish":"");
+            SetWindowTextA(profileLine,profile);
+        }else SetWindowTextA(landing,metrics);
         if(frame.units.size()==1){SetWindowTextA(detail,x.id.c_str());return;}
         if(x.body!=y.body){SetWindowTextA(detail,"Different bodies");return;}
         Camera a,b;
@@ -497,7 +672,7 @@ struct Panel : Tape {
         wc.lpszClassName=L"SimRecordingPanel";wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
         wc.hbrBackground=GetSysColorBrush(COLOR_BTNFACE);RegisterClassW(&wc);
         window=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,save?L"Recording":L"Playback",
-            WS_CAPTION|WS_SYSMENU|WS_POPUP,50,65,650,save?80:simulator?263:229,owner,nullptr,wc.hInstance,nullptr);
+            WS_CAPTION|WS_SYSMENU|WS_POPUP,50,65,650,save?80:(simulator?263:229)+(frame.competition?56:0),owner,nullptr,wc.hInstance,nullptr);
         check(window!=nullptr);SetWindowLongPtr(window,GWLP_USERDATA,LONG_PTR(this));
         auto child=[&](const wchar_t *cls,const wchar_t *text,int x,int y,int width,int id){
             auto c=CreateWindowW(cls,text,WS_VISIBLE|WS_CHILD,x,y,width,26,window,HMENU(INT_PTR(id)),wc.hInstance,nullptr);
@@ -523,6 +698,11 @@ struct Panel : Tape {
             child(L"BUTTON",L"< Event",7,163,61,22);
             child(L"BUTTON",L"Event >",69,163,61,23);
             landing=child(L"STATIC",L"",139,169,492,0);
+            if(frame.competition){
+                int y=simulator?230:196;
+                standings=child(L"STATIC",L"",9,y,622,0);
+                profileLine=child(L"STATIC",L"",9,y+26,622,0);
+            }
             first=frame.player<0?0:frame.player;
             second=first?0:1;
         }
@@ -594,7 +774,7 @@ struct Panel : Tape {
     void finish(){
         cuts.clear();direction=0;
         if(window)DestroyWindow(window);
-        window=slider=label=nullptr;stop=drag=false;command=0;target=-1;
+        window=slider=label=standings=profileLine=nullptr;stop=drag=false;command=0;target=-1;
         close();bool failed=writer.failed.exchange(false);
         if(failed)MessageBoxA(nullptr,"The recording could not be finalized.","Recording",MB_ICONWARNING);
     }

@@ -320,17 +320,41 @@ float4 opticalGlass(float3 ray,float4 glass){
    }
  }else{
    float2 velocity=bodies[4].xy;
-   if(mode==5)d=falconFlight(p,f,nav,cue);
+   // The Falcon normally uses cue.z for waypoint distance and nav.w
+   // for radar height. Keep altitude and suppress waypoint-only symbology
+   // when the aircraft supplies a missile sight direction instead.
+   bool storeSight=bodies[7].x<0;
+   if(mode==5)d=falconFlight(p,f,nav,storeSight?float4(0,0,0,cue.w):cue);
    else if(mode==2){
      d=ribbonFlight(p,f,nav.xyz,velocity,bodies[4].z>0);
    }else{
      d=tapeFlight(p,f,nav.xyz,velocity,bodies[4].z>0,cue.w);
    }
-   if(cue.z>0)d=min(d,abs(length(p-cue.xy)-nav.w));
+   if(cue.z>0&&(mode!=5||storeSight))d=min(d,abs(length(p-cue.xy)-(storeSight?.012:nav.w)));
    // Fixed practice sight in the combiner tangent plane. Keep navigation
    // and radar cue channels intact. A boxed count indicates armed feed.
    float3 gun=bodies[7].xyz;
-   if(gun.x>0){
+   if(gun.x<0){
+     // Missile sight. I/R, count, master arm box and lock underline.
+     float2 q=p-float2(0,.034);
+     if(abs(q.x)<.021 && abs(q.y)<.014)d=1;
+     float2 t=q+float2(.011,0);
+     d=min(d,readout(q-float2(.011,0),gun.y,2,2));
+     if(abs(gun.z)<1.5){
+       d=min(d,stroke(t,float2(0,-.005),float2(0,.005)));
+       d=min(d,stroke(float2(t.x,abs(t.y)),float2(-.003,.005),float2(.003,.005)));
+     }else{
+       d=min(d,stroke(t,float2(-.003,-.005),float2(-.003,.005)));
+       d=min(d,stroke(float2(t.x,abs(t.y-.0025)),float2(-.003,.0025),float2(.003,.0025)));
+       d=min(d,stroke(t,float2(.003,0),float2(.003,.005)));
+       d=min(d,stroke(t,float2(-.003,0),float2(.003,-.005)));
+     }
+     if(gun.x<-1){
+       float2 border=abs(q)-float2(.018,.008);
+       d=min(d,abs(max(border.x,border.y)));
+     }
+     if(gun.z>0)d=min(d,stroke(q,float2(-.018,-.011),float2(.018,-.011)));
+   }else if(gun.x>0){
      // Clear a small window in the pitch ladder behind the counter.
      float2 q=p-float2(0,.034);
      if(abs(q.x)<.019 && abs(q.y)<.013)d=1;

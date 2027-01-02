@@ -18,6 +18,8 @@ struct Viewport : fleet::VehicleViewport
     unique_ptr<Document> guest;
     bool unsupported=false;
     bool visible[Types] = {true, true, false, true, true, true, true};
+    bool moveGizmo=false;
+    int hoverAxis=0;
     bool project(V pos, P &p) const
     {
         auto a = pos - eye;
@@ -27,6 +29,81 @@ struct Viewport : fleet::VehicleViewport
         p = {float(width * .5 + focal * a.dot(right) / z), float(height * .5 - focal * a.dot(up) / z)};
         return true;
     }
+    // Project the tangent of each body axis at the selected point, including
+    // perspective away from the centre of the viewport. The same handles
+    // drive the overlay, hit testing and single-axis drag.
+    struct AxisHandle
+    {
+        P direction;
+        double slope;
+        float length;
+        P at(P center,float distance) const
+        {
+            return {center.X+distance*direction.X,center.Y+distance*direction.Y};
+        }
+    };
+    static constexpr V axes[]={X,Y,Z};
+    array<AxisHandle,3> handles(V pos) const
+    {
+        array<AxisHandle,3> result{};
+        auto a=pos-eye;
+        double depth=max(.08,a.dot(forward));
+        for(int i=0;i<3;i++){
+            V v=axes[i]-a*(axes[i].dot(forward)/depth);
+            double x=v.dot(right),y=-v.dot(up);
+            double slope=hypot(x,y);
+            auto &h=result[i];
+            h.length=80;
+            h.slope=slope;
+            if(slope>=.15)h.direction={float(x/slope),float(y/slope)};
+        }
+        for(int i=0;i<3;i++){
+            auto &h=result[i];
+            if(h.slope<.15){
+                // End-on axes have no reliable screen tangent. A short,
+                // dashed drag tab occupies the gap opposite the other two.
+                auto &b=result[(i+1)%3].direction;
+                auto &c=result[(i+2)%3].direction;
+                float n=max(.001f,hypotf(b.X+c.X,b.Y+c.Y));
+                h.direction={-(b.X+c.X)/n,-(b.Y+c.Y)/n};
+                h.length=51;
+            }
+            for(int j=0;j<i;j++){
+                P d=result[j].direction;
+                if(h.direction.X*d.X+h.direction.Y*d.Y>.955f)
+                    h.length=46;
+            }
+        }
+        return result;
+    }
+    int pickAxis(V pos,int x,int y) const
+    {
+        P center;
+        if(!moveGizmo || !project(pos,center))return 0;
+        float dx=x-center.X,dy=y-center.Y;
+        if(hypotf(dx,dy)<=10)return 7;
+        auto arrows=handles(pos);
+        int hit=0;
+        float best=9;
+        for(int i=0;i<3;i++){
+            auto &h=arrows[i];
+            float t=dx*h.direction.X+dy*h.direction.Y;
+            float offset=abs(dx*h.direction.Y-dy*h.direction.X);
+            if(hypotf(t-h.length-12,offset)<=12)return 1<<i;
+            if(t>8 && t<=h.length && offset<best){best=offset;hit=1<<i;}
+        }
+        return hit;
+    }
+    V axisDrag(V original,int axisMask,double dx,double dy) const
+    {
+        int i=axisMask==1?0:axisMask==2?1:2;
+        auto h=handles(original)[i];
+        double travel=(h.direction.X*dx+h.direction.Y*dy)/focal;
+        double depth=max(.08,(original-eye).dot(forward));
+        double scale=h.slope<.15?1.:max(.15,h.slope-travel*axes[i].dot(forward));
+        return axes[i]*(depth*travel/scale);
+    }
+#include "store_preview.inl"
     void render(Document &d, int w, int h)
     {
         // Use the shorter dimension for both projection and hit testing.
@@ -65,6 +142,7 @@ struct Viewport : fleet::VehicleViewport
                         break;
                     }
         }
+        previewStores(d);
         }, w,h);
     }
     // Reconstruct a body point from the same reversed-Z depth used by the mesh shader.
@@ -147,7 +225,7 @@ struct Viewport : fleet::VehicleViewport
             int i = (previous + j) % int(doc.items.size());
             auto &a = doc.items[i];
             P p;
-            if (visible[a.type] && !a.unresolved && project(a.pos, p))
+            if (a.type<Types && visible[a.type] && !a.unresolved && project(a.pos, p))
             {
                 float dist = hypotf(p.X - x, p.Y - y);
                 if (dist < best)
@@ -200,7 +278,7 @@ struct Viewport : fleet::VehicleViewport
                 for (int i = 0; i < int(doc.items.size()); i++)
                 {
                     auto &a = doc.items[i];
-                    if (!visible[a.type] || a.unresolved || pass != (i == selected))
+                    if (a.type>=Types || !visible[a.type] || a.unresolved || pass != (i == selected))
                         continue;
                     auto p = a.pos;
                     P s;
@@ -297,23 +375,48 @@ struct Viewport : fleet::VehicleViewport
                     gd::Pen edge(Color(0xff101826), 1.6f);
                     g.FillEllipse(&dot, s.X - 5, s.Y - 5, 10.f, 10.f);
                     g.DrawEllipse(&edge, s.X - 5, s.Y - 5, 10.f, 10.f);
-                    if (pass)
-                    {
-                        int k = 0;
-                        for (auto axis : {X, Y, Z})
-                        {
-                            V tip = p + axis * (76 * (p - eye).dot(forward) / focal);
-                            P end;
-                            line(p, tip, rgb[k], constraint & (1 << k) ? 4.f : 2.f, true);
-                            if (project(tip, end))
-                                label(wstring(1, L"XYZ"[k]), end.X - 5, end.Y - 8, rgb[k]);
-                            k++;
-                        }
-                        label(a.label, s.X + 12, s.Y + 12, c);
+                }
+        if((mode==Definition || mode==Components) && selected>=0 && selected<int(doc.items.size())){
+            auto &item=doc.items[selected];
+            P p;
+            if(!item.unresolved && project(item.pos,p)){
+                DWORD c=item.type<Types?palette[item.type]:0x53e0c9;
+                if(moveGizmo){
+                    auto arrows=handles(item.pos);
+                    for(int pass=0;pass<2;pass++)for(int i=0;i<3;i++){
+                        auto &h=arrows[i];
+                        if((h.length<80)!=bool(pass))continue;
+                        int flag=1<<i;
+                        bool active=constraint && constraint!=7;
+                        bool hot=active ? (constraint&flag)!=0 : hoverAxis==flag;
+                        DWORD color=hot?0xffdf77:active?0x84909e:rgb[i];
+                        auto end=h.at(p,h.length),start=h.at(p,9);
+                        gd::Pen border(Color(235,13,23,35),hot?7.f:5.f);
+                        gd::Pen shaft(Color(0xff000000|color),hot?4.f:3.f);
+                        if(h.slope<.15)shaft.SetDashStyle(gd::DashStyleDash);
+                        border.SetEndCap(gd::LineCapArrowAnchor);
+                        shaft.SetEndCap(gd::LineCapArrowAnchor);
+                        g.DrawLine(&border,start,end);
+                        g.DrawLine(&shaft,start,end);
+                        auto tip=h.at(p,h.length+12);
+                        label(wstring(1,L"XYZ"[i]),tip.X-6,tip.Y-8,color);
                     }
                 }
+                // High-contrast overlay stays visible even inside an opaque hull.
+                gd::SolidBrush halo(Color(230,13,23,35));
+                gd::SolidBrush dot(Color(0xff000000|c));
+                gd::Pen ring(Color(moveGizmo && hoverAxis==7?0xffffdf77:0xfff3faff),2.f);
+                g.FillEllipse(&halo,p.X-10,p.Y-10,20.f,20.f);
+                g.DrawEllipse(&ring,p.X-8,p.Y-8,16.f,16.f);
+                g.FillEllipse(&dot,p.X-4,p.Y-4,8.f,8.f);
+                if(moveGizmo)label(item.label,18,45,c);
+                else label(item.label,p.X+12,p.Y+12,c);
+            }
+        }
         wstring title = mode == Hierarchy    ? to_wstring(doc.model.native->nodes.size()) + L" nodes"
-                        : mode == Components ? to_wstring(doc.items.size()) + L" stations"
+                        : mode == Components ? to_wstring(count_if(doc.items.begin(),doc.items.end(),[](auto &a){
+                            return a.type<Types;
+                        })) + L" stations"
                         : mode == Commands   ? L"Commands"
                         : mode == Placement ? L"Placement  /  metres"
                         : mode == Definition ? L"Vehicle tree"
@@ -321,7 +424,9 @@ struct Viewport : fleet::VehicleViewport
         if (mode == Hierarchy && selectedNode >= 0)
             title = wide(doc.model.native->nodes.at(selectedNode).name);
         label(doc.file.filename().wstring() + L"    /    " + title, 18, 17, 0xe6edf6);
-        label(width<540?L"MMB orbit    Shift pan    Wheel zoom":L"MMB orbit    Shift pan    Ctrl lift    Wheel zoom    WASD QE fly    F frame", 18, float(height - 36),
+        auto hint=width<540?L"MMB orbit    Shift pan    Wheel zoom":L"MMB orbit    Shift pan    Ctrl lift    Wheel zoom    WASD QE fly    F frame";
+        if(moveGizmo)hint=width<540?L"Drag an axis or centre    Esc cancel":L"Move    Drag an axis or centre    X forward    Y left    Z up    Esc cancel";
+        label(hint, 18, float(height - 36),
               0xaec6df);
         gd::Graphics dest(dc);
         dest.DrawImage(&image,left,top);

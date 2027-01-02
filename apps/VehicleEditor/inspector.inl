@@ -239,6 +239,30 @@ void showField(int i)
     SetWindowTextW(ctrl(KeyLabel), valid ? props.fields[i].key.c_str() : L"Select a property to edit its value.");
     SetWindowTextW(ctrl(PropertyValue), valid ? props.fields[i].value.c_str() : L"");
 }
+bool showSourceCoordinates=false;
+
+// Preserve non-coordinate fields on the selected object. XML axes are
+// optional even when the selected node is the position element itself.
+void positionFields(Item &point)
+{
+    auto source=point.coordinate;
+    if(!source)return;
+    bool attribute=source->nodeType==dom::NODE_ATTRIBUTE;
+    vector<pair<Node,wstring>> raw;
+    if(attribute)
+        raw.push_back({source,L"XML @At (m, forward left up)"});
+    else
+        for(auto [axis,label]:{pair{L"X",L"XML X right (ft)"},pair{L"Y",L"XML Y up (ft)"},pair{L"Z",L"XML Z forward (ft)"}})
+            if(auto child=get(source,axis))raw.push_back({child,label});
+    erase_if(props.fields,[&](const auto &field){
+        return field.edit==Properties::Field::Edit::Source &&
+               any_of(raw.begin(),raw.end(),[&](const auto &entry){return entry.first==field.node;});
+    });
+    if(showSourceCoordinates)
+        for(auto &[node,label]:raw)
+            props.fields.push_back({node,label,str(node->text)});
+}
+
 void grid()
 {
     bool was = syncing;
@@ -252,7 +276,27 @@ void grid()
     if (n)
     {
         if (browsing())
+        {
+            if(page==Definition&&spatialItem()){
+                auto v=spatialItem()->pos*displayUnits::length();
+                using Edit = Properties::Field::Edit;
+                auto add=[&](wstring label,double value,Edit kind){
+                    auto unit=kind>=Edit::Pitch?L" (deg)":displayUnits::imperial?L" (ft)":L" (m)";
+                    props.fields.push_back({canMove()?n:Node{},label+unit,fmt(value),L"",kind});
+                };
+                add(L"Vehicle X forward",v.x,Edit::Forward);
+                add(L"Vehicle Y left",v.y,Edit::Left);
+                add(L"Vehicle Z up",v.z,Edit::Up);
+                auto point=spatialItem();
+                if(canRotateMount()){
+                    add(L"Pitch up",-point->angles.y,Edit::Pitch);
+                    add(L"Yaw right",-point->angles.z,Edit::Yaw);
+                    add(L"Roll",point->angles.x,Edit::Roll);
+                }
+            }
             browser.fields(props, n);
+            if(page==Definition && spatialItem())positionFields(*spatialItem());
+        }
         else
             props.scan(n);
         title += L"   /   " + str(n->nodeName);
@@ -529,7 +573,7 @@ void panelsRefresh()
         if (id==PlacementTab || id == CommandTab || id == DefinitionTab || id >= Layers && id < Layers + Types || id == 80 || id >= GridTitle && id <= UpdateValue ||
             id >= Tab && id < Tab + 5)
             continue;
-        bool show = page == Components;
+        bool show = page == Components && id!=NavMove && id!=NavFrame && id!=NavRotate;
         if (id == Motor)
             show = show && category == Jet;
         if (id >= Tree)
@@ -587,6 +631,7 @@ void switchPage(int index)
         d.resetPose();
     controls.clear();
     placementTool=0;
+    view.moveGizmo=false;view.hoverAxis=0;framing.since=0;
     page = index;
     fieldName.clear();
     refresh();
@@ -713,9 +758,7 @@ void panelCommand(int id, int event)
         auto b = nodeBounds(d, view.selectedNode);
         if (b.valid() && d.model.native->nodes.at(view.selectedNode).mesh < d.model.native->bodyCount)
         {
-            view.center = (b.lo + b.hi) * .5;
-            view.distance = max(.25, (b.hi - b.lo).length() * 1.65);
-            redraw();
+            frame((b.lo+b.hi)*.5,max(.25,(b.hi-b.lo).length()*1.65));
         }
     }
     if (id == ControlsList && event == LBN_SELCHANGE)
@@ -773,6 +816,10 @@ void notifyPanel(NMHDR *header)
 {
     if (syncing || !header)
         return;
+    if(header->code==NM_DBLCLK&&((header->idFrom==NavTree&&page==Definition&&canMove())||
+                                  (header->idFrom==Tree&&page==Hierarchy))){
+        frameSelection();return;
+    }
     if (header->idFrom == NavTree && browsing() &&
         (header->code == TVN_ITEMEXPANDINGW || header->code == TVN_ITEMEXPANDINGA))
     {

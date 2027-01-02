@@ -135,6 +135,7 @@ struct GPU
         bool cabinPane=false;
         bool castsShadow=true;
         XMFLOAT4 optics[3]{}; // final xyz are gun status, count and rotor speed
+        XMFLOAT4 paintCoat{};
     };
     vector<MeshDraw> meshes;
     // Actual mesh draw calls for the last rendered eye, including cascades.
@@ -174,11 +175,12 @@ struct GPU
     // Keep the phase continuous across live wind edits. These offsets are
     // updated once per simulation change, never per view or stereo eye.
     EarthWind cloudOrigin{},rippleOrigin{};
-    EarthWind cloudTravel(const sea::Weather &source) const {
+    EarthWind cloudTravel(const sea::Weather &source,const WindField &field=windField) const {
+        if(field.count)return field.prevailing(field.layers[field.count-1].wind,waterTime,true);
         if(source.wind<0)return {waterTime*cloudEast,waterTime*cloudNorth};
-        auto displacement=windField.prevailing(source.velocity(),waterTime,true);
+        auto displacement=field.prevailing(source.velocity(),waterTime,true);
         // Use the upper limit of the surface profile for the whole cloud field.
-        double speed=windField.mode==WindField::Uniform?1.:1.3;
+        double speed=field.mode==WindField::Uniform?1.:1.3;
         return {speed*displacement.east,speed*displacement.north};
     }
     static EarthWind rippleVelocity(const sea::Weather &source){
@@ -186,18 +188,53 @@ struct GPU
         double scale=min(.22,12./max(1.,hypot(v.east,v.north)));
         return {v.east*scale,v.north*scale};
     }
-    void windChanged(const sea::Weather &previous){
+    void windChanged(const sea::Weather &previous,const WindField &previousField=windField){
         auto rebase=[&](EarthWind &offset,EarthWind before,EarthWind after){
             offset.east+=waveTime()*(before.east-after.east);
             offset.north+=waveTime()*(before.north-after.north);
         };
-        auto before=cloudTravel(previous),after=cloudTravel(sea::weather);
+        auto before=cloudTravel(previous,previousField),after=cloudTravel(sea::weather);
         cloudOrigin.east+=before.east-after.east;
         cloudOrigin.north+=before.north-after.north;
         rebase(rippleOrigin,rippleVelocity(previous),rippleVelocity(sea::weather));
     }
+    // Timeline-driven clouds must seek to the same place on editor scrub,
+    // launch and resume. Integrate the authored wind by fixed quadrature per key.
+    EarthWind timelineTravel{};
+    void updateWeather(const SkyWeather &source,double lon,double lat,double height,double hour,double elapsed,float cover){
+        constexpr double rad=DynamicWeather::deg;
+        auto &d=source.dynamic;
+        // Resolve from the current authored inputs, even after a live edit.
+        weather.thermal=source.thermal;weather.dynamic=d;
+        if(!d.enabled && !source.thermal.mode)return;
+        auto s=source.sample(lon,lat,height,hour,elapsed,cover,cloudBase,cloudTop);
+        if(source.windKts<0 && !(d.enabled && d.count) && sea::weather.wind>=0)s.speed=sea::weather.wind;
+        weather.resolveFrame(s,elapsed,cloudCover);
+        if(!d.enabled || !d.count)return;
+        sea::weather.wind=float(s.speed);
+        sea::weather.east=float(sin(rad*s.from));sea::weather.north=float(cos(rad*s.from));
+        timelineTravel={};
+        double t=max(0.,elapsed);
+        if(windField.count){
+            timelineTravel=windField.prevailing(windField.layers[windField.count-1].wind,t*3600,true);
+            return;
+        }
+        double begin=0;
+        for(int i=0;i<=d.count && begin<t;i++){
+            double end=i==d.count?t:min(t,double(d.keys[i].hour));
+            if(end<=begin)continue;
+            for(int j=0;j<8;j++){
+                auto k=d.at(begin+(j+.5)*(end-begin)/8.);
+                double distance=(windField.mode==WindField::Uniform?1.:1.3)*k.speed*1852*(end-begin)/8.;
+                timelineTravel.east-=sin(k.from*rad)*distance;
+                timelineTravel.north-=cos(k.from*rad)*distance;
+            }
+            begin=end;
+        }
+    }
     EarthWind cloudDrift() const {
         if(!weather.motion)return {};
+        if(weather.dynamic.enabled && weather.dynamic.count)return timelineTravel;
         auto v=cloudTravel(sea::weather);
         return {cloudOrigin.east+v.east,cloudOrigin.north+v.north};
     }
@@ -269,6 +306,47 @@ struct GPU
     static constexpr UINT navBase=hangarBase+5+hangarSize+19,navPixels=640*400;
     static constexpr UINT hullBase=navBase+5*navPixels/4,hullCells=192*144*36/4;
     static constexpr UINT seasonBase=hullBase+hullCells+2+fixtureCount;
+    static constexpr UINT stormBase=seasonBase+7+3*SkyWeather::Ground::Airport::capacity;
+    static_assert(stormBase==913123);
+    static constexpr UINT thermalBase=stormBase+2+12*3;
+    static constexpr UINT heatSide=9,heatStride=2*heatSide*heatSide+1;
+    static constexpr UINT weatherEnd=thermalBase+2+12*heatStride;
+    vector<XMFLOAT4> thermalGrid;
+    // One bounded tile for both eyes. Near the camera samples are 1/16
+    // degree apart. The outer rows extend the approximation to 4 degrees.
+    // Profile interpolation leaves the vertical snow transition continuous.
+    template<class Survey> void prepareClimate(const Survey &world,double lon,double lat){
+        auto &ground=weather.ground;
+        const auto &track=ground.track;
+        auto &m=track.model;
+        auto &h=ground.history;
+        if(!h.active || !m.mode){thermalGrid.clear();return;}
+        thermalGrid.resize(2+heatStride*h.count);
+        thermalGrid[0]={float(lon),float(lat),m.ceiling,float(h.count)};
+        thermalGrid[1]={m.radius,min(m.radius,m.fade),0,0};
+        double t=0.;
+        for(int i=0;i<h.count;i++){
+            auto &b=h.bands[i];
+            double mid=t+.5*b.age;
+            t+=b.age;
+            auto dst=thermalGrid.data()+2+i*heatStride;
+            double x,y;
+            m.center(mid,x,y);
+            auto center=DynamicWeather::point(x,y);
+            bool enabled=mid>=m.start && (!m.duration || mid<m.start+m.duration);
+            dst[0]={float(center.x),float(center.y),float(center.z),enabled?m.anomaly:0.f};
+            for(int j=0;j<9;j++)for(int k=0;k<9;k++){
+                constexpr double delta[]={-4.,-1.6875,-.5,-.0625,0,.0625,.5,1.6875,4.};
+                x=remainder(lon+delta[k],360.);
+                y=clamp(lat+delta[j],-90.,90.);
+                auto [shelter,exposure]=world.thermalTerrain(x,y,track.utc);
+                auto p=track.profile(x,y,mid,shelter,exposure);
+                int q=1+(9*j+k)*2;
+                dst[q]={float(p.seaLevel-p.anomaly),float(p.inversion),float(p.snowOffset),float(p.soil)};
+                dst[q+1]={float(p.asphalt),float(p.concrete),float(p.bridge),float(p.runway)};
+            }
+        }
+    }
     static_assert(seasonBase==913092); // terrain/seasons.hlsli
     XMFLOAT4 shipPlot[19]{};
     bool binoculars=false;
@@ -887,7 +965,7 @@ struct GPU
         fineHandle.ptr += descriptorStride;
         dev->CreateShaderResourceView(cockpitDepth.Get(), &resource, fineHandle);
         static_assert(mirrorBase == 237 + 3*particleLimit + 33);
-        lighting = buffer((seasonBase+7)*sizeof(XMFLOAT4));
+        lighting = buffer(weatherEnd*sizeof(XMFLOAT4));
         {
             static constexpr unsigned baked[]={
 #include "src/vehicles/raceta/raceta_bake.h"
@@ -920,7 +998,7 @@ struct GPU
         resource.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         resource.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
         resource.Buffer = {};
-        resource.Buffer.NumElements = seasonBase+7;
+        resource.Buffer.NumElements = weatherEnd;
         dev->CreateShaderResourceView(lighting.Get(), &resource, handle);
         // Initialize t77-78 even on a clear day and t79-84 for inactive cameras.
         auto placeholder = srv->GetCPUDescriptorHandleForHeapStart();
@@ -1248,6 +1326,35 @@ struct GPU
              float(drift.north-meters*(frame.cellFraction>>16)),cloudDensity,float(cloudSide)}};
         const auto &groundWeather=weather.ground;
         auto seasons=static_cast<XMFLOAT4*>(data)+seasonBase;
+        const auto &ap=groundWeather.airport;
+        int airportCount=ap.enabled && frame.patch.z==1 && !studio?ap.count:0;
+        auto airportFilm=[](const SkyWeather::Ground::Paving &p){
+            auto surface=SkyWeather::Ground::airportContact(p);
+            return XMFLOAT4(float(surface.snowCover),float(surface.wetness),float(surface.ice),float(surface.water));
+        };
+        seasons[7]={};
+        for(int i=0;i<airportCount;++i){
+            const auto &r=ap.rule(i);
+            seasons[7+i*3]={float(airportCount),float(r.site),float(r.taxiMode),0};
+            seasons[8+i*3]=airportFilm(r.runway);
+            seasons[9+i*3]=airportFilm(r.taxi);
+        }
+        auto storm=static_cast<XMFLOAT4*>(data)+stormBase;
+        const auto &h=groundWeather.history;
+        storm[0]={h.active?float(h.count):0,float(h.radius),float(h.fade),float(h.width)};
+        if(h.active){
+            storm[1]={float(h.lapse),float(h.drying),float(h.temperature),0};
+            for(int i=0;i<h.count;i++){
+                auto &b=h.bands[i];
+                storm[2+3*i]={float(b.start.x),float(b.start.y),float(b.start.z),float(b.amount)};
+                storm[3+3*i]={float(b.delta.x),float(b.delta.y),float(b.delta.z),float(b.line)};
+                storm[4+3*i]={float(b.age),float(b.span),0,0};
+            }
+        }
+        auto heat=static_cast<XMFLOAT4*>(data)+thermalBase;
+        if(h.active && groundWeather.track.model.mode && !thermalGrid.empty())
+            memcpy(heat,thermalGrid.data(),thermalGrid.size()*sizeof(XMFLOAT4));
+        else heat[0]={};
         seasons[3]=surveyBounds;
         seasons[4]=surveyWindow;
         seasons[5]=riverGrid;
@@ -1261,7 +1368,7 @@ struct GPU
                     float(groundWeather.mode && frame.patch.z==1 && !studio),groundWeather.cleared,SkyWeather::Ground::autumn(groundHour)};
         if(cloudy && planetaryWeather){
             const double r=.017453292519943295, lat=weatherLat*r,lon=weatherLon*r;
-            double days=weatherEpoch/24.+weather.rate*waterTime/86400.;
+            double days=groundHour/24.+(weather.rate-1.)*(surfaceClockOffset+waterTime/3600.)/24.;
             double phase=days/46.3+weather.seed*.61803398875;
             double turn=days/17.7+weather.seed*.41421356237;
             double season=(days+156.5)*12/365.2425;
@@ -1382,7 +1489,14 @@ struct GPU
             list->IASetVertexBuffers(0,1,&m.vertices);
             if(m.combiner && m.transform.color.w>1)
                 list->SetGraphicsRoot32BitConstants(0,11,m.optics,offsetof(Frame,bodies)/4+20);
+            // Opaque vehicle draws can reuse the first optics slot without touching the cascade index.
+            const bool coated=!m.glass && !m.combiner && m.paintCoat.w!=0;
+            if(coated)list->SetGraphicsRoot32BitConstants(0,4,&m.paintCoat,offsetof(Frame,bodies)/4+20);
             submit(m.transform,m.count,m.first);
+            if(coated){
+                const XMFLOAT4 disabled{};
+                list->SetGraphicsRoot32BitConstants(0,4,&disabled,offsetof(Frame,bodies)/4+20);
+            }
         };
         auto objects = [&](UINT cascade, bool auxiliary = false) {
             list->SetGraphicsRoot32BitConstants(0, 1, &cascade, offsetof(Frame, bodies) / 4 + 31);

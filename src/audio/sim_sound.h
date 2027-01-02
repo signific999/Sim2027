@@ -1,5 +1,6 @@
 #pragma once
 #include <xaudio2.h>
+#include "output_device.h"
 #include <deque>
 #include <thread>
 #include <mutex>
@@ -285,7 +286,7 @@ struct Bank {
 };
 // Use the same normalized contact demand as the tire solver. A value
 // of one is the traction limit. Do not gate burnouts on vehicle speed.
-inline void tireContact(State &x,const Wheel &w,double staticLoad,double share=1){
+inline void tireContact(State &x,const Wheel &w,double staticLoad,double share=1,bool aircraft=false,bool braking=true){
     if(w.load<=0||w.radius<=0)return;
     double longitudinal=abs(w.longSlip), lateral=abs(w.sideSlip);
     double raw=hypot(1.55*longitudinal,1.35*lateral);
@@ -296,16 +297,20 @@ inline void tireContact(State &x,const Wheel &w,double staticLoad,double share=1
     if(w.surface==Surface::Pavement){
         // Use contact fractions before combining wheels. A dry tire next to
         // a snowy one can still squeal. Hull immersion is unrelated.
-        double wet=w.tireSurface.wetness,snow=w.tireSurface.snowCover;
+        double wet=w.tireSurface.liquid(),snow=w.tireSurface.snowCover;
         double speed=max(abs(w.groundSpeed),abs(w.rate*w.radius));
         double rolling=share*load*sat(speed/3.);
-        x.spray+=rolling*wet*(1-snow)*sat(speed/24.);
+        x.spray+=rolling*wet*(1-snow)*sat(speed/24.)*(1+.35*w.tireSurface.depth());
         x.snowRoll+=rolling*snow*(1-wet);
         x.slushRoll+=rolling*snow*wet;
-        if(w.longSlip<0)
+        if(braking && w.longSlip<0)
             x.wetBrake=max(x.wetBrake,strength*wet*(1-snow)*sat((demand-.45)/.55)
                 *longitudinal/max(.001,w.slipSpeed));
-        strength*=(1-.82*wet)*(1-.96*snow);
+        strength*=(1-.82*wet)*(1-.96*snow)*(1-w.tireSurface.ice);
+    }
+    if(aircraft){
+        x.slip=max(x.slip,sat((w.slipSpeed-1)/9)*w.tireSurface.rubber());
+        return;
     }
     if(demand<.35)return;
     if(w.surface!=Surface::Pavement&&w.surface!=Surface::Rock){
@@ -456,6 +461,9 @@ State capture(fleet::Session &s){
     for(auto &w:v.spec.wheels)if(w.load>0){
         x.roll=max(x.roll,sat(abs(w.groundSpeed)/45));
         if(v.manualCar||v.spec.kind==Kind::Car)tireContact(x,w,b.mass*9.81/v.spec.wheels.size(),1./v.spec.wheels.size());
+        else if(w.tireSurface.wetness || w.tireSurface.snowCover || w.tireSurface.ice)
+            tireContact(x,w,b.mass*9.81/v.spec.wheels.size(),1./v.spec.wheels.size(),true,
+                (w.brake<0?s.u.brake:w.brake)>.01);
         else x.slip=max(x.slip,sat((w.slipSpeed-1)/9));
         x.compression=max(x.compression,w.compression);
     }
@@ -471,6 +479,7 @@ struct Emission {
 };
 struct Target {
     int roundsFired=0,cannonFired=0;
+    int seekerCue=0;
     double rotarySpeed=0;
     State x;
     shared_ptr<Bank> bank;
@@ -1096,24 +1105,66 @@ struct Voice {
     }
 };
 
+// Cockpit intercom. Crossfade the four synthetic indications independently
+// of engine filtering, external propagation, canopy position and Doppler.
+struct SeekerAudio {
+    struct Tone { double phase=0,level=0,clock=0; };
+    array<Tone,4> tones{};
+    void render(int cue,float *out){
+        for(int mode=1;mode<=4;mode++){
+            Tone &t=tones[mode-1];
+            if(cue!=mode && t.level==0)continue;
+            bool radar=mode>=3,locked=mode==2||mode==4;
+            double hz=radar?(locked?1080.:730.):(locked?860.:420.);
+            for(int i=0;i<block;i++){
+                t.level=clamp(t.level+(cue==mode?1.:-1.)/(rate*.012),0.,1.);
+                if(t.level==0){t={};break;}
+                double phase=2*pi*t.phase;
+                // IR growl settles to a steady whine. Radar uses pulsed
+                // pips, changing to a continuous, brighter tone on lock.
+                double wave=sin(phase);
+                if(!radar&&!locked)
+                    wave=sin(phase+1.7*sin(2*pi*37*t.clock))*(.7+.3*cos(2*pi*13*t.clock));
+                if(radar&&!locked){
+                    double p=fmod(t.clock,.5);
+                    wave*=min(sat(p/.008),sat((.105-p)/.012));
+                }
+                if(radar&&locked)wave=.8*wave+.2*sin(2*phase);
+                float x=float(wave*t.level*(locked?.062:.046));
+                out[2*i]+=x;out[2*i+1]+=x;
+                t.phase+=hz/rate;if(t.phase>=1)t.phase-=1;
+                t.clock+=1./rate;if(t.clock>=1)t.clock-=1;
+            }
+        }
+    }
+};
+#include "store_audio.inl"
 struct Mixer {
+    StoreMixer stores;
+    SeekerAudio seeker;
     vector<Voice> voices;
-    void mix(const vector<Target>& targets,float *out,double volume){
+    void mix(const vector<Target>& targets,float *out,double volume,const StoreFrame *effects=nullptr){
         fill_n(out,block*2,0.f);
         auto n=voices.size();
         voices.resize(targets.size());
+        int cue=0;
         for(size_t i=0;i<voices.size();i++){
             if(i>=n)voices[i].seed+=unsigned(i*7723);
             voices[i].render(targets[i],out);
+            if(targets[i].cabin)cue=targets[i].seekerCue;
         }
+        seeker.render(cue,out);
+        if(effects)stores.render(*effects,out);
         for(int i=0;i<block*2;i++)out[i]=float(tanh(out[i]*volume));
     }
 };
 struct Output {
-    atomic<bool> stop{false};
+    atomic<bool> stop{false},vr{false};
+    sounddevice::Preferences prefs;
     atomic<int> status{0};
     mutex lock;
     vector<Target> targets;
+    StoreFrame stores;
     double airlock=0;
     thread worker;
     double volume=.65;
@@ -1122,32 +1173,57 @@ struct Output {
         worker=thread([this]{
             HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
             if(FAILED(hr)){status=-1;return;}
-            run();
+            while(!stop){
+                bool mode=vr.load();
+                auto &choice=prefs.ids[mode];
+                if(choice=="off"){status=0;Sleep(20);continue;}
+                auto id=choice.empty()?wstring{}:sounddevice::resolve(choice,sounddevice::devices());
+                if(!run(mode,id) && !stop && vr==mode){
+                    if(!id.empty()){
+                        cerr<<"Preferred audio device unavailable, using Windows default"<<endl;
+                        if(run(mode,{}))continue;
+                    }
+                    status=-1;
+                    for(int i=0;i<100 && !stop && vr==mode;i++)Sleep(20);
+                }
+            }
             CoUninitialize();
         });
     }
-    void run(){
+    bool run(bool mode,const wstring &id){
         Microsoft::WRL::ComPtr<IXAudio2> xa;
         IXAudio2MasteringVoice *master=nullptr;
         IXAudio2SourceVoice *voice=nullptr;
         WAVEFORMATEX fmt{WAVE_FORMAT_IEEE_FLOAT,2,rate,rate*8,8,32,0};
-        if(FAILED(XAudio2Create(xa.GetAddressOf()))||FAILED(xa->CreateMasteringVoice(&master))||
+        if(FAILED(XAudio2Create(xa.GetAddressOf()))||FAILED(xa->CreateMasteringVoice(&master,0,0,0,id.empty()?nullptr:id.c_str()))||
            FAILED(xa->CreateSourceVoice(&voice,&fmt))||FAILED(voice->Start())){
-            cerr<<"Sim2027 audio device unavailable"<<endl;status=-1;return;
+            if(voice)voice->DestroyVoice();
+            if(master)master->DestroyVoice();
+            return false;
         }
         Mixer mixer;
         float buffers[4][block*2]{};
         unsigned index=0;
         vector<Target> local;
+        StoreFrame storeFrame;
         unsigned seed=23;
         double hiss=0,low=0,band=0,goal=0;
+        auto progress=GetTickCount64(),checkAt=progress+2000;
+        bool failed=false;
         while(!stop){
+            if(vr!=mode)break;
+            if(GetTickCount64()>=checkAt){
+                checkAt=GetTickCount64()+2000;
+                auto &choice=prefs.ids[mode];
+                if(!choice.empty() && sounddevice::resolve(choice,sounddevice::devices())!=id)break;
+                if(GetTickCount64()-progress>3000){failed=true;break;}
+            }
             XAUDIO2_VOICE_STATE state{};
             voice->GetState(&state,XAUDIO2_VOICE_NOSAMPLESPLAYED);
             if(state.BuffersQueued>=3){Sleep(2);continue;}
-            {lock_guard guard(lock);local=targets;goal=airlock;}
+            {lock_guard guard(lock);local=targets;goal=airlock;storeFrame=stores;}
             auto &buf=buffers[index++%4];
-            mixer.mix(local,buf,volume);
+            mixer.mix(local,buf,volume,&storeFrame);
             // Band-limited pressure equalization heard through the suit/intercom.
             if(goal>0 || hiss>1e-6)for(int j=0;j<block;j++){
                 seed=1664525u*seed+1013904223u;
@@ -1158,10 +1234,12 @@ struct Output {
                 for(int k=0;k<2;k++)buf[2*j+k]=clamp(buf[2*j+k]+v,-1.f,1.f);
             }
             XAUDIO2_BUFFER b{};b.AudioBytes=sizeof buf;b.pAudioData=(BYTE*)buf;
-            if(FAILED(voice->SubmitSourceBuffer(&b))){status=-1;break;}
+            if(FAILED(voice->SubmitSourceBuffer(&b))){failed=true;break;}
+            progress=GetTickCount64();
             status=1;
         }
         voice->DestroyVoice();master->DestroyVoice();
+        return !failed;
     }
 };
 struct System {
@@ -1171,18 +1249,20 @@ struct System {
     vector<weak_ptr<fleet::Session>> owners;
     Camera anchor,last;
     double now=0;
-    System(bool enable){
+    System(bool enable,bool vrMode=false){
+        output.vr=vrMode;
+        if(enable)output.prefs=sounddevice::load();
         char setting[32]{};
         auto len=GetEnvironmentVariableA("SIM2027_VOLUME",setting,sizeof setting);
         if(len&&len<sizeof setting)output.volume=sat(atof(setting));
-        if(enable&&output.volume>0)output.start();
+        if(enable&&output.volume>0 && (output.prefs.ids[0]!="off" || output.prefs.ids[1]!="off"))output.start();
     }
     shared_ptr<Bank> &bankFor(const fleet::Session &s){
         auto &bank=banks[s.type];
         if(!bank){
             bank=make_shared<Bank>();
             bank->load(s.type);
-            if(s.vehicle.manualCar||s.vehicle.spec.kind==Kind::Car)bank->loadTires();
+            if(s.vehicle.manualCar||s.vehicle.spec.kind==Kind::Car||!s.vehicle.spec.wheels.empty())bank->loadTires();
         }
         return bank;
     }
@@ -1193,6 +1273,7 @@ struct System {
     void update(pilot::Scene &scene,const Camera &camera,double dt,bool active){
         if(!output.worker.joinable()||output.status<0)return;
         vector<Target> frame;
+        StoreFrame stores;
         if(active){
             if(!now||last.planet!=camera.planet||fleet::delta(anchor,camera).length()>50000){
                 tracks.clear();anchor=last=camera;
@@ -1203,10 +1284,19 @@ struct System {
             last=camera;
             V right=camera.mounted?camera.mount.rotate(Y)*-1:V{cos(camera.yaw),-sin(camera.yaw),0};
             V listener=fleet::delta(anchor,camera);
+            for(auto &event:scene.storeSounds)if(event.at.planet==camera.planet)
+                stores.add(uint64_t(event.serial)+1,event.kind,event.radar,fleet::delta(camera,event.at),
+                           {},right,camera.mounted,event.age);
+            size_t motorLimit=stores.count+16;
             tracks.resize(scene.units.size());owners.resize(tracks.size());
             for(size_t i=0;i<tracks.size();i++){
                 auto ptr=scene.units[i].sim;
                 auto &s=*ptr;
+                for(auto &f:s.flights)if(f.at.planet==camera.planet&&stores.count<motorLimit){
+                    uint64_t key=(1ull<<63)|(uint64_t(i)<<16)|unsigned(f.station);
+                    stores.add(key,3,s.rig->stores[f.station].radar,fleet::delta(camera,f.at),
+                               f.velocity-velocity,right,camera.mounted,f.age);
+                }
                 if(owners[i].lock()!=ptr){tracks[i]={};owners[i]=ptr;}
                 auto &bank=bankFor(s);
                 auto &body=s.vehicle.body;
@@ -1214,6 +1304,7 @@ struct System {
                 double c=a.density>0?sqrt(1.4*a.pressure/a.density):340;
                 Emission e{now,c,fleet::delta(anchor,s.origin),body.velocity,body.attitude.rotate(X),capture(s)};
                 auto t=tracks[i].hear(e,listener,velocity,right,camera.mounted&&scene.viewed==int(i));
+                if(t.cabin&&scene.occupied==int(i))t.seekerCue=s.seekerCue;
                 if(s.platform)t.dockingInterval=dockingPeriod(s.platform->cargo,s.vehicle.gear,t.cabin&&scene.occupied==int(i));
                 if(bank->electric&&!t.cabin){
                     if(vacuumSurface(s.origin.planet))t.gain=0;
@@ -1251,7 +1342,7 @@ struct System {
             V p=lunar::local(camera);
             air=scene.hub.hiss*sat(1-hypot(p.x,p.y+15)/10.);
         }
-        lock_guard guard(output.lock);output.targets.swap(frame);output.airlock=air;
+        lock_guard guard(output.lock);output.targets.swap(frame);output.airlock=air;output.stores=stores;
     }
 };
 
@@ -1558,6 +1649,76 @@ int drivetrainPreview(fs::path file,bool helicopter){
 int test(bool device){
     auto check=[](bool ok,const char *msg){if(!ok)throw runtime_error(msg);};
     {
+        sounddevice::Preferences prefs{{"off","endpoint B"}},saved;
+        stringstream settings;
+        prefs.write(settings);
+        saved.read(settings);
+        vector<sounddevice::Device> devices{{L"endpoint A",L"Headphones"}};
+        check(sounddevice::resolve(saved.ids[0],devices)==L"off","Desktop mute persistence");
+        check(sounddevice::resolve(saved.ids[1],devices).empty(),"Missing VR output fallback");
+        devices.push_back({L"endpoint B",L"Headphones"});
+        check(sounddevice::resolve(saved.ids[1],devices)==L"endpoint B","VR output recovery by ID");
+    }
+    {
+        Mixer mixer;
+        Target t;t.bank=make_shared<Bank>();
+        // Silent engine isolates the headset in the actual stereo mix.
+        auto level=[&](int blocks){
+            double sum=0;
+            float out[block*2];
+            for(int n=0;n<blocks;n++){
+                mixer.mix({t},out,.65);
+                for(int i=0;i<block;i++){
+                    check(out[2*i]==out[2*i+1]&&abs(out[2*i])<.09,"Seeker stereo or amplitude");
+                    sum+=abs(out[2*i]);
+                }
+            }
+            return sum/(blocks*block);
+        };
+        t.seekerCue=2;
+        check(level(3)==0,"Exterior seeker leak");
+        t.cabin=true;
+        for(int mode=1;mode<=4;mode++){
+            t.seekerCue=mode;
+            check(level(6)>.005,"Missing cockpit seeker cue");
+            level(8);
+            check((level(10)==0)==(mode==3),"Radar search cadence");
+        }
+        t.seekerCue=0;
+        level(2);
+        check(level(3)==0,"Seeker failed to fade out");
+        cout<<"Cockpit seeker audio checks passed"<<endl;
+    }
+    {
+        StoreFrame delay;
+        delay.add(1,1,false,X*340,{},X,false,.95);
+        delay.add(2,3,false,X,{},X,false,.1);
+        delay.add(3,3,false,X,{},X,false,3.1);
+        check(delay.count==0,"Store audio before arrival or outside motor burn");
+        auto levels=[&](int kind,bool cabin,bool radar){
+            StoreFrame frame;
+            frame.add(1,kind,radar,X*34,{},X,cabin,.3);
+            Mixer mixer;
+            float out[block*2];
+            double left=0,right=0;
+            for(int n=0;n<6;n++){
+                mixer.mix({},out,.65,&frame);
+                for(int j=0;j<block;j++){
+                    left+=abs(out[2*j]);
+                    right+=abs(out[2*j+1]);
+                }
+            }
+            check(right>left&&left>0&&right<block*6,"Missing or unpanned store sound");
+            return left+right;
+        };
+        for(int kind=0;kind<=3;kind++){
+            auto outside=levels(kind,false,false);
+            check(levels(kind,true,false)<outside,"Missing store canopy attenuation");
+            check(abs(levels(kind,false,true)-outside)>.001,"Missing store family variation");
+        }
+        cout<<"Store launch, motor, air and water explosion mixer checks passed"<<endl;
+    }
+    {
         DockingPulse pulse;
         fleet::Session::CargoPanel bay;
         bay.ramp=1;bay.port=8;
@@ -1858,8 +2019,21 @@ int test(bool device){
     cout<<"Mach 1.5 shock at "<<arrival*.01<<" s"<<endl;
     check(arrival>=274&&arrival<=276&&pass.booms==1,"shock timing");
     if(device){
-        Output o;o.start();Sleep(500);
-        check(o.status==1,"XAudio2 stream failed");
+        Output o;
+        auto available=sounddevice::devices();
+        check(!available.empty(),"No active render endpoint");
+        o.prefs.ids[0]=fleet::utf8(available.front().id.c_str());
+        o.prefs.ids[1]="off";
+        o.start();
+        auto waitFor=[&](int state){
+            for(int i=0;i<150 && o.status!=state;i++)Sleep(20);
+            check(o.status==state,"XAudio2 mode switch failed");
+        };
+        waitFor(1);
+        o.vr=true;
+        waitFor(0);
+        o.vr=false;
+        waitFor(1);
     }
     cout<<"Sound checks passed"<<endl;return 0;
 }

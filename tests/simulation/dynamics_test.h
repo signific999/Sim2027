@@ -44,6 +44,26 @@ inline void testRoadWeather()
     nearGrip(grip(1700),wet);nearGrip(grip(1700,1,150),1);
     g.mode=1;g.radius=0;
     nearGrip(g.roadContact(0,40,2020,0,5000,1).grip(),.525);
+    auto aircraft=[](SkyWeather::Ground::Paving p){
+        auto c=SkyWeather::Ground::airportContact(p);
+        dyn::Spec spec;spec.kind=dyn::Kind::Wing;spec.wings=true;
+        spec.wheels.emplace_back();
+        Vehicle v(spec);v.body.position.z=.27;v.body.velocity={60,2,0};
+        v.spec.wheels[0].brakeGripLimit=.7;
+        v.spec.wheels[0].rate=52/.32;
+        Controls u;u.gear=1;u.brake=1;
+        Ground ground;ground.tireGrip=c.grip();
+        ground.tireSurface={float(c.wetness),float(c.snowCover),float(c.ice),float(c.water)};
+        v.tick(u,Environment{},[&](V){return ground;});
+        return v.spec.wheels.front();
+    };
+    auto clean=aircraft({}),damp=aircraft({1}),water=aircraft({1,12});
+    auto packed=aircraft({0,0,1}),cleared=aircraft({0,0,1,0,1}),icy=aircraft({0,0,0,1});
+    if(!(clean.longitudinalN<damp.longitudinalN && damp.longitudinalN<water.longitudinalN &&
+         water.longitudinalN<packed.longitudinalN && packed.longitudinalN<icy.longitudinalN &&
+         cleared.longitudinalN<packed.longitudinalN && clean.lateralN<damp.lateralN &&
+         damp.lateralN<water.lateralN && water.lateralN<icy.lateralN))
+        throw runtime_error("Aircraft runway grip ordering");
     for(bool detailed:{false,true}){
         auto sample=[&](double factor){
             dyn::Spec spec;

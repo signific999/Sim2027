@@ -270,7 +270,7 @@ bool roadClearance(float2 ll,float pad){
  }
  return false;
 }
-void roadMaterial(float2 delta,float2 gx,float2 gy,float dist,float deck,inout float3 color,inout float3 normal,
+void roadMaterial(float2 delta,float2 gx,float2 gy,float dist,float deck,float2 concrete,inout float3 color,inout float3 normal,
                   float2 conditions,inout float4 wet){
  [branch]if(dist>6000)return;
  precise float2 uv=(geo.xy-roadOrigin)+delta;
@@ -344,6 +344,7 @@ void roadMaterial(float2 delta,float2 gx,float2 gy,float dist,float deck,inout f
    }
  }
  // Atlas surface codes: asphalt, concrete, compacted earth.
+ if(info.w==1)conditions=concrete;
  base*=wetDiffuse(conditions.y,info.w==2?wetDirt:info.w==1?wetConcrete:wetAsphalt);
  float marking=wetDiffuse(conditions.y,wetPaint);
  float lanes=abs(info.y),tracks=0;

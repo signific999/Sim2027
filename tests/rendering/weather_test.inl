@@ -11,6 +11,8 @@ if(mode=="--weather-test"){
     sample.weather.ground={2,1750,.8f,.3f,.6f,40.7f,-111.7f,35,8,600,4};
     sample.weather.ground.width=125;
     sample.saveDensity("build/weather-check");
+#include "../simulation/dynamic_weather_test.inl"
+#include "../simulation/thermal_test.inl"
     Launch loaded; loaded.loadDensity("build/weather-check");
     if(loaded.weather.windKts!=23.5f || loaded.weather.windFrom!=270 || loaded.weather.windMode!=WindField::Steady)throw runtime_error("Wind settings did not round-trip");
     if(loaded.weather.clarity!=2 || loaded.weather.airPreset!=5 || loaded.weather.visibilityKm!=4.5f || loaded.weather.ceilingM!=2020)throw runtime_error("Atmosphere settings did not round-trip");
@@ -75,6 +77,7 @@ if(mode=="--weather-test"){
         auto saved=sea::weather;
         auto savedSwell=sea::swell;
         auto savedWind=windField;
+        #include "tests/simulation/wind_profile_test.inl"
         double startTime=gpu.waterTime;
         SkyWeather wind;
         wind.windKts=20;wind.windFrom=270;wind.windMode=WindField::Uniform;
@@ -83,8 +86,31 @@ if(mode=="--weather-test"){
         constexpr double speed=20*1852./3600;
         Camera entry;
         entry.enter(placeIndex("slc"),world,0);
+        auto report=WeatherReport::describe(sample,entry,world);
+        checkWind(report.find("20.0 kt")!=string::npos && report.find("Standing water")!=string::npos,
+                  "Local weather report did not show effective wind and pavement");
         auto plane=make_unique<fleet::Session>("Trainer",entry,world);
         auto heli=make_unique<fleet::Session>("R44",entry,world);
+        {
+            auto savedTemperature=weatherTemperature;
+            weatherTemperature={};
+            auto normal=heli->environment().atmosphere();
+            weatherTemperature={30,6.5};
+            auto hot=heli->environment().atmosphere();
+            weatherTemperature=savedTemperature;
+            checkWind(hot.temperature==normal.temperature+15 && hot.density<normal.density &&
+                      hot.pressure==normal.pressure,"Earth flight temperature offset");
+            SkyWeather layeredWind=wind;
+            layeredWind.windMode=WindField::Steady;
+            layeredWind.windProfile.count=1;
+            layeredWind.windProfile.layers[0]={500,30,180};
+            controls.start("",layeredWind);
+            gpu.waterTime=1;
+            auto upper=gpu.cloudTravel(sea::weather);
+            checkWind(abs(upper.north-30*1852./3600.)<1e-5 && abs(upper.east)<1e-5,"Upper cloud wind");
+            gpu.waterTime=startTime;
+            controls.start("",wind);
+        }
         dyn::V expected{speed,0,0};
         checkWind((plane->environment().wind-expected).length()<1e-5 &&
                   (heli->environment().wind-expected).length()<1e-5,"Wind bearing or units");
@@ -208,6 +234,30 @@ if(mode=="--weather-test"){
         if(view("plowed")==snow)throw runtime_error("Missing pavement plowing");
         g.snow=0;g.wet=1;
         if(view("wet")==dry)throw runtime_error("Missing surface wetness");
+        g={};
+        auto &ap=g.airport;
+        ap.enabled=true;ap.id="KSLC";ap.resolve(airfield::catalog().sites);
+        if(ap.site<=0)throw runtime_error("Runway weather catalog");
+        auto clearRunway=runwayAt("override-dry",0);
+        ap.runway.water=5;
+        if(runwayAt("override-water",0)==clearRunway)throw runtime_error("Missing runway water");
+        ap.runway={};ap.runway.ice=1;
+        if(runwayAt("override-ice",0)==clearRunway)throw runtime_error("Missing runway ice");
+        ap.runway={};ap.runway.snow=1;
+        auto winterRunway=runwayAt("override-snow",0);
+        ap.runway.treatment=1;
+        if(winterRunway==clearRunway || runwayAt("override-plowed",0)==winterRunway)
+            throw runtime_error("Missing airport treatment");
+        ap.site=-1;
+        if(runwayAt("override-missing",0)!=clearRunway)throw runtime_error("Unknown airport override leaked");
+        ap.count=3;
+        ap.id="*";ap.runway={};ap.runway.water=2;
+        ap.rule(1).id="KPVU";ap.rule(1).runway.ice=1;
+        ap.rule(2).id="KSLC";ap.rule(2).runway.snow=1;
+        ap.resolve(airfield::catalog().sites);
+        if(runwayAt("override-multi",0)!=winterRunway)throw runtime_error("Specific airport must beat wildcard");
+        swap(ap.rule(0),ap.rule(2));
+        if(runwayAt("override-first",0)!=winterRunway)throw runtime_error("Airport rule order changed rendering");
         g={};g.mode=1;
         gpu.weatherEpoch=24*205;
         auto winter=view("january");
@@ -234,6 +284,98 @@ if(mode=="--weather-test"){
         auto selectGround=[&](int on){g.mode=2*on;};
         const char *groundLabel="Local snow + wet ground";
 #include "ground_benchmark.inl"
+        {
+            DynamicWeather cell;
+            cell.enabled=cell.autoSurface=true;
+            cell.lon=float(camera.lon);cell.lat=float(camera.lat);cell.radius=35;cell.east=4;
+            cell.temperature=15;cell.precipitation=4;
+            g={};g.mode=2;g.snow=0;g.wet=1;
+            auto control=view("manual-wet");
+            g.history=cell.history(2,60);
+            auto automatic=view("dynamic-wet");
+            if(automatic==dry)throw runtime_error("Missing automated pavement");
+            auto selectGround=[&](int on){g.history.active=on!=0;};
+            const char *groundLabel="Moving wet ground vs manual";
+#include "ground_benchmark.inl"
+            cell.temperature=0;
+            g.history=cell.history(2,60);
+            if(view("dynamic-snow")==automatic || control==dry)throw runtime_error("Missing storm snow");
+        }
+        {
+            Launch front;
+            front.selectScenario("WasatchWeather.xml");front.scenarioClouds();
+            auto &sky=front.weather;
+            auto savedWeather=gpu.weather;
+            auto savedFlow=sea::weather;
+            auto savedCover=gpu.cloudCover;
+            gpu.weather=sky;
+            auto conditions=[&](double hour){
+                gpu.updateWeather(sky,-111.975,40.788,1288,front.epochHours()+hour-front.editor.meltOffset,hour,front.cloudCover);
+                return gpu.weather.ground.roadContact(-111.975,40.788,1288,1,0,0);
+            };
+            auto initial=conditions(front.editor.meltOffset);
+            if(front.editor.meltOffset!=.75 || initial.wetness<.95 || initial.snowCover>0 ||
+               abs(sea::weather.wind-14)>.01 || abs(gpu.cloudCover-.8625)>.001 || sky.windProfile.count!=2)
+                throw runtime_error("Wasatch scenario initial state");
+            conditions(2);
+            if(gpu.weather.ground.roadContact(-111.975,40.788,2600,0,0,0).snowCover<.9)
+                throw runtime_error("Wasatch high elevation accumulation");
+            auto selectGround=[&](int on){g.history.active=on!=0;};
+            const char *groundLabel="Wasatch front surface vs manual";
+#include "ground_benchmark.inl"
+            if(conditions(.75).water!=initial.water)throw runtime_error("Weather seek changed runway water");
+            Launch winterFront;
+            winterFront.selectScenario("WasatchTemperature.xml");winterFront.scenarioClouds();
+            auto &model=winterFront.weather.thermal;
+            if(model.mode!=2 || model.inversion!=1 || model.anomaly!=-6 || model.start!=.25f)
+                throw runtime_error("Thermal weather XML");
+            sky=winterFront.weather;
+            // The same transfer routine is used for editor launches and saved games.
+            recording::Archive climateArchive;
+            editorLaunch::weather(climateArchive,sky,3);
+            climateArchive.reading=true;
+            SkyWeather decoded;
+            editorLaunch::weather(climateArchive,decoded,3);
+            if(decoded.extendedWeather()!=sky.extendedWeather() || climateArchive.pos!=climateArchive.data.size())
+                throw runtime_error("Incomplete temperature handoff");
+            cout<<"Thermal scenario and editor/resume weather archive passed"<<endl;
+            gpu.weather=sky;
+            auto updateClimate=[&](double hour){
+                gpu.updateWeather(sky,camera.lon,camera.lat,fieldM,winterFront.epochHours()+hour-1.5,hour,winterFront.cloudCover);
+                gpu.prepareClimate(world,camera.lon,camera.lat);
+            };
+            updateClimate(1.5);
+            auto natural=view("temperature-natural");
+            auto begin=chrono::steady_clock::now();
+            for(int i=0;i<100;i++)updateClimate(1.5+i/3600.);
+            cout<<"Thermal preparation "<<chrono::duration<double,milli>(chrono::steady_clock::now()-begin).count()/100
+                <<" ms/frame ("<<g.history.count<<" bands)"<<endl;
+            updateClimate(1.5);
+            auto enabled=g.track.model.mode;
+            {
+                auto selectGround=[&](int on){g.track.model.mode=on?enabled:0;};
+                const char *groundLabel="Temperature field vs dynamic weather";
+#include "ground_benchmark.inl"
+            }
+            g.track.model.mode=enabled;
+            sky.thermal.adjustment=35;updateClimate(1.5);
+            auto warmPavement=view("temperature-warm");
+            if(g.roadContact(camera.lon,camera.lat,fieldM,1,0,0,4).snowCover!=0)
+                throw runtime_error("Warm runway did not clear");
+            sky.thermal.adjustment=-35;updateClimate(1.5);
+            if(g.roadContact(camera.lon,camera.lat,fieldM,1,0,0,4).snowCover<=0 ||
+               view("temperature-cold")==warmPavement)throw runtime_error("Temperature shader or runway contact");
+            sky.thermal.adjustment=3;updateClimate(1.5);
+            if(view("temperature-rewind")!=natural)throw runtime_error("Thermal seek was not reproducible");
+            updateClimate(36);
+            if(g.history.count!=12)throw runtime_error("Expected full storm history");
+            {
+                auto selectGround=[&](int on){g.track.model.mode=on?enabled:0;};
+                const char *groundLabel="Temperature 12 bands vs dynamic weather";
+#include "ground_benchmark.inl"
+            }
+            gpu.weather=savedWeather;sea::weather=savedFlow;gpu.cloudCover=savedCover;
+        }
         camera.enter(placeIndex("canyon"),world,19.5);
         double lookout=world.ground(camera.lon,camera.lat)+3.;
         g={};

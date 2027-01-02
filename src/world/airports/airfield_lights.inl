@@ -1,7 +1,9 @@
 // Called once when Earth loads. Group signs before lamps to skip the
 // latter in daylight. All points are geographic, independent of the eye.
-void uploadAirfieldLights(GPU &gpu,const roads::Atlas &region) const {
+void uploadAirfieldLights(GPU &gpu,const roads::Atlas &region,bool geometryOnly=false) {
+    if(!geometryOnly){
     #include "src/world/scenery/building_materials.inl"
+    }
     vector<XMFLOAT4> data,extras;
     vector<GPU::FieldBatch> details;
     gpu.airfieldBatches.clear();
@@ -319,7 +321,8 @@ void uploadAirfieldLights(GPU &gpu,const roads::Atlas &region) const {
         }
         data.insert(data.end(),extras.begin(),extras.end());
     }
-    if(!data.empty()){
+    buildings=make_shared<BuildingIndex>(data);
+    if(!geometryOnly&&!data.empty()){
         // 256 records per texture row, three texels per instance.
         data.resize((data.size()+767)/768*768);
         gpu.texture(22,768,int(data.size()/768),data.data(),data.size()*16,false,1,false,false,1,DXGI_FORMAT_R32G32B32A32_FLOAT);

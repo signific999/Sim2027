@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include "src/rendering/d3d12/gpu.h"
 struct XRFailure : runtime_error { using runtime_error::runtime_error; };
 #define CHECK(call)                                                                                                    \
@@ -60,6 +61,7 @@ struct XR
     uint64_t missed = 0;
     XrTime lastSubmission = 0;
     double period = 0;
+    double waitFrameMS = 0;
     static Frame eyeFrame(Frame base, const XrView &v, XrPosef origin = {{0, 0, 0, 1}, {}})
     {
         Frame f = base;
@@ -220,7 +222,9 @@ struct XR
             return true;
         }
         XrFrameState state{XR_TYPE_FRAME_STATE};
+        auto waitStart=std::chrono::steady_clock::now();
         CHECK(xrWaitFrame(session, nullptr, &state));
+        waitFrameMS=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-waitStart).count();
         CHECK(xrBeginFrame(session, nullptr));
         controls.sync(session);
         controls.locatePanelRay(session,space,state.predictedDisplayTime);

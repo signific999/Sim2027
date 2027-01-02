@@ -205,8 +205,9 @@ struct TemporaryPose
             }
             else c.alt = state == "airborne" || state == "spaceborne"
                         ? fleet::Attributes{e.attrs}.num("altitude")
-                        : world->surfaceAt(c.lon, c.lat, c.alt) + original.alt -
-                              world->surfaceAt(original.lon, original.lat, original.alt);
+                        : world->startSurface(c.lon,c.lat,e.attr("roadDeck")=="1") + original.alt -
+                              world->startSurface(original.lon,original.lat,
+                                  doc.root.children[gesture.index].attr("roadDeck")=="1");
             unit->origin = c;
             auto turn=dyn::Q::rotation(dyn::Z * (gesture.base-heading(e)));
             unit->vehicle.body.attitude=turn*attitude;

@@ -4,12 +4,41 @@
 namespace editorLaunch {
 using recording::Archive;
 inline void weather(Archive &a,SkyWeather &w,unsigned format){
-    a(w.mode,w.seed,w.region,w.fade,w.rate,w.seasonal,w.motion,w.layers,w.custom,w.clarity,w.windKts,w.windFrom,
+    // Older archives store a literal mode (0..2) here.
+    constexpr int dynamicTag=0x31594e44;
+    int mode=dynamicTag;
+    a(mode);
+    if(mode==dynamicTag){
+        string payload=a.reading?string{}:w.extendedWeather();
+        a(payload,w.mode);
+        if(a.reading)w.readExtended(payload);
+    }else{
+        w.mode=mode;w.dynamic={};w.thermal={};w.windProfile={};w.humidity=-1;
+    }
+    a(w.seed,w.region,w.fade,w.rate,w.seasonal,w.motion,w.layers,w.custom,w.clarity,w.windKts,w.windFrom,
       w.windMode,w.airPreset,w.visibilityKm,w.ceilingM,w.depthM,w.featherM,w.confined,
       w.lightingQuality,w.beams,w.cityGlow,w.terrainShafts,w.cloudShafts);
     auto &g=w.ground;
     if(format>=2){
-        a(g.mode,g.line,g.snow,g.wet,g.cleared,g.lat,g.lon,g.radius,g.fade,g.rise,g.meltHours);
+        // Tagged extension in the ground mode slot, shared with resume. Legacy
+        // records start directly with a mode in [0,2]. No pilot state changes.
+        auto &airport=g.airport;
+        if(a.reading)airport={};
+        constexpr int airportTag=0x31575041,multiAirportTag=0x32575041;
+        int tag=airport.count>1?multiAirportTag:airport.enabled?airportTag:g.mode;
+        a(tag);
+        if(tag==airportTag || tag==multiAirportTag){
+            if(tag==airportTag)airport.enabled=true;
+            a(g.mode);
+            if(tag==multiAirportTag)a(airport.enabled,airport.count);
+            airport.checkCount();
+            for(int i=0;i<airport.count;++i){
+                auto &r=airport.rule(i);
+                a(r.id,r.taxiMode);
+                for(auto p:{&r.runway,&r.taxi})a(p->wet,p->water,p->snow,p->ice,p->treatment);
+            }
+        }else g.mode=tag;
+        a(g.line,g.snow,g.wet,g.cleared,g.lat,g.lon,g.radius,g.fade,g.rise,g.meltHours);
         if(format>=3)a(g.width);
         else if(a.reading)g.width=SkyWeather::Ground{}.width;
         g.check();

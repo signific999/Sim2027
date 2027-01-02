@@ -140,16 +140,21 @@ struct Scene
 {
     Effects effects;
 #include "air_target.inl"
+#include "src/rendering/vehicle_damage.inl"
 #include "practice.inl"
+#include "store_controls.inl"
+#include "store_impacts.inl"
     lunar::Hub hub;
 #include "src/world/planetary/expedition.inl"
 #include "src/vehicles/carrier/ship_navigation.inl"
     vector<Unit> units;
+#include "pilot_awareness.inl"
     vector<SceneryArea> areas;
     int occupied = -1, viewed = -1;
     Camera walker, fixed;
     string mode = "Normal", message, boardingKey;
     double eyeHeight = 1.625, seatHeight = .736, zoom = 1, hours = 0;
+    bool startPaused = false;
     bool button = false, snapHeld = false;
     double seatAdjust = 0;
     double azimuth = 0, elevation = .28, distanceScale = 1;
@@ -246,6 +251,7 @@ struct Scene
     {
         *this = Scene{};
         effects.detail=config.effectDetail;
+        effects.vaporWeather(config.weather,config.cloudBase,config.cloudTop,config.cloudCover);
         boardingKey = actor.boardingKey;
         eyeHeight = actor.height;
         seatHeight = actor.sitting;
@@ -264,18 +270,22 @@ struct Scene
             occupied = viewed = 0;
             mode = "Follow";
             initCargo(w);
+            bindVehicleDamage();
             return;
         }
         auto root = Element::read(resolve("scenarios", config.scenario));
         if (root.tag != "scenario" || placeIndex(root.attr("entry")) != config.location)
             throw runtime_error("Scenario entry mismatch");
+        auto pauseFlag=root.attr("startPaused","0");
+        if(pauseFlag!="0" && pauseFlag!="1")throw runtime_error("Expected startPaused 0 or 1");
+        startPaused=pauseFlag=="1";
         map<string, int> slots;
         set<string> ids;
         set<tuple<string,string,string>> reserved;
         bool pilotFound = false;
         for (auto &e : root.children)
         {
-            if(e.tag=="Water" || e.tag=="cloudLayer" || e.tag=="airRegion" || e.tag=="surfaceWeather" || e.tag=="volumetrics")continue;
+            if(e.tag=="Water" || e.tag=="cloudLayer" || e.tag=="airRegion" || e.tag=="surfaceWeather" || e.tag=="dynamicWeather" || e.tag=="volumetrics")continue;
             if(e.tag=="parkedCargo")continue;
             if (e.tag == "pilot")
             {
@@ -308,7 +318,14 @@ struct Scene
                 throw runtime_error("Invalid vehicle state " + state);
             Camera c = location(e, anchor);
             bool parked = state == "parked" || floating || aboard;
-            double surface = w.ground(c.lon, c.lat);
+            auto deckFlag=e.attr("roadDeck","0");
+            bool roadDeck=deckFlag=="1";
+            if(deckFlag!="0" && (!roadDeck || state!="parked"))
+                throw runtime_error("Expected roadDeck 0 or 1, enabled only for parked vehicles: "+id);
+            double surface = w.startSurface(c.lon,c.lat,roadDeck);
+            if(roadDeck && surface<=w.ground(c.lon,c.lat))
+                throw runtime_error("No mapped road deck under "+id+". Check its position and regional scenery.");
+            bool anchored=state=="parked" && (roadDeck || !w.water(c.lon,c.lat).wet());
             fleet::Attributes a{e.attrs};
             c.alt = parked ? surface : a.num("altitude");
             if (!parked && c.alt < surface + 5)
@@ -316,11 +333,29 @@ struct Scene
             if(unchanged && !aboard && all_of(e.children.begin(),e.children.end(),[](auto &item){return item.tag=="platform";})){
                 auto cached=unchanged->find(id);
                 if(cached!=unchanged->end()){
-                    units.push_back({id,cached->second,parked && !floating && !w.water(c.lon,c.lat).wet()});
+                    units.push_back({id,cached->second,anchored});
                     continue;
                 }
             }
-            auto sim = make_shared<Session>(type, c, w,e.attr("profile"),!parked);
+            auto sim = make_shared<Session>(type,c,w,e.attr("profile"),!parked,string{},roadDeck);
+            bool hasControl=false;
+            for(auto &control:e.children)if(control.tag=="autopilot"){
+                if(hasControl || state!="airborne" || !sim->canHold() || !control.children.empty())
+                    throw runtime_error("Expected one autopilot on an airborne aircraft: "+id);
+                sim->hold.read(control.attrs,sim->hold.configured);
+                hasControl=true;
+            }
+            for(auto &control:e.children)if(control.tag=="expertPilot"){
+                auto kind=sim->vehicle.spec.kind;
+                bool car=kind==Kind::Car && sim->vehicle.manualCar && sim->rig && sim->rig->car.extra.empty();
+                if((state!="airborne" && state!="parked") || (!sim->canHold() && !car) ||
+                   (car && !parked) || sim->hold.configured || !sim->rig ||
+                   any_of(e.children.begin(),e.children.end(),
+                       [](auto &item){return item.tag=="recovery" || item.tag=="airTarget";}))
+                    throw runtime_error("Expert pilot requires sole control of a supported aircraft or car: "+id);
+                sim->expert.emplace().plan(control,kind,parked,sim->origin,sim->hold);
+                if(parked)sim->hold.enabled=false;
+            }
             if (sim->rig)
                 sim->rig->exteriorBump = float(a.num("bump", "0"));
             auto &body = sim->vehicle.body;
@@ -406,6 +441,10 @@ struct Scene
                         body.velocity=body.velocity+sim->environment().wind;
                 }
                 body.velocity.z = a.num("verticalSpeed", "0");
+                if(sim->hold.configured){
+                    if(state!="airborne")throw runtime_error("Flight profile requires airborne state: "+id);
+                    sim->initializeHold(true);
+                }
                 body.attitude = body.attitude * Q::rotation(Y * (-rad * a.num("pitch", "0"))) *
                                 Q::rotation(X * (rad * a.num("bank", "0")));
             }
@@ -415,6 +454,12 @@ struct Scene
                 for (int i = 0; i < 20; i++)
                     sim->advance(.05, w);
                 body.velocity = body.L = {};
+                if(sim->expert){
+                    anchored=false;
+                    sim->captureHold();
+                    sim->expert->clearance=sim->origin.alt-surface;
+                    sim->hold.enabled=true;
+                }
             }
             for(auto &item:e.children)if(item.tag=="recovery"){
                 if(state!="airborne" || sim->recovery.active)throw runtime_error("Expected one airborne recovery");
@@ -423,11 +468,26 @@ struct Scene
                 fleet::Attributes approach{item.attrs};
                 sim->startRecovery(carrier,approach.num("closingSpeed"),approach.num("crossingHeight"));
             }
-            units.push_back({id, sim, parked && !floating && !aboard && !w.water(c.lon,c.lat).wet()});
+            units.push_back({id,sim,anchored});
             for(auto &event:e.children)if(event.tag=="practicePanel")practicePanel(event,sim->origin);
             for(auto &event:e.children)if(event.tag=="airTarget"){
                 if(state!="airborne")throw runtime_error("Practice target must start airborne");
                 drone.init(event,int(units.size())-1,*sim);
+                sim->hold.legacySteering=!sim->hold.configured;
+            }
+            // Legacy damageReceiver tags remain valid but do not gate contact.
+            if(sim->rig)sim->damage.bindExterior(*sim->rig);
+            for(auto &event:e.children){
+                if(event.tag=="damageReceiver"&&sim->damage.components.empty())
+                    throw runtime_error("Damage receiver needs exterior geometry");
+                if(event.tag=="componentFailure"){
+                    fleet::Attributes a{event.attrs};
+                    auto id=a.get("component");
+                    double value=a.num("level","1");
+                    if(!a.fields.empty()||value<1||value>5||value!=floor(value))
+                        throw runtime_error("Invalid componentFailure");
+                    sim->damage.inject(id,int(value));
+                }
             }
             for(auto &event:e.children)if(event.tag=="damage"){
                 fleet::Attributes hit{event.attrs};
@@ -445,11 +505,12 @@ struct Scene
                     occupied = viewed = i;
             if (occupied < 0)
                 throw runtime_error("Unknown pilot vehicle " + start);
-            if(occupied==drone.id)throw runtime_error("Practice target is uncrewed");
             units[occupied].parked = false;
             mode = "Follow";
         }
+        resolvePilots(root,config);
         initExchange(root,anchor,w,config);
+        bindVehicleDamage();
     }
     bool stopped(const Session &s, World &w) const
     {
@@ -474,6 +535,23 @@ struct Scene
         c.yaw = atan2(f.x, f.y);
         return c;
     }
+    void toggleHold(){
+        if(occupied<0)return;
+        auto &s=*units.at(occupied).sim;
+        if((!s.canHold() && !s.expert) || s.recovery.active){
+            message="Drone hold unavailable";
+            return;
+        }
+        auto &h=s.hold;
+        bool active=h.enabled || h.legacySteering;
+        h.legacySteering=false;
+        h.enabled=!active;
+        if(h.enabled){
+            if(!h.headingHold && !h.altitudeHold)h.headingHold=h.altitudeHold=true;
+            s.captureHold(true);
+        }
+        message=string(s.expert?"Expert pilot":"Drone hold")+(h.enabled?" engaged":" off");
+    }
     int nearest(World &w, double &best) const
     {
         int candidate = -1;
@@ -482,7 +560,6 @@ struct Scene
         {
             auto &s = *units[i].sim;
             if(i==roverIndex && (s.platform->cargo.coupled||s.platform->cargo.remote))continue;
-            if(i==drone.id)continue;
             if (s.isDeck())continue; // Stations are selected with U, never vehicle boarding.
             if (!units[i].parked && !stopped(s, w))
                 continue;
@@ -751,6 +828,15 @@ struct Scene
             setView("Normal",camera,occupied);
         }
         button = down;
+        if(!inspecting && a.has("NextOperator")!=a.has("PreviousOperator")){
+            auto s=driver();
+            if(s && s->rig && !s->rig->views.empty() && !s->walking){
+                auto &rig=*s->rig;
+                setView("Normal",camera,occupied);
+                rig.selectView(rig.view+(a.has("PreviousOperator")?rig.views.size()-1:1));
+                centerLook();walkingSpeed={};seatAdjust=0;zoom=1;
+            }
+        }
         if (a.has("ViewNormal"))
         {
             if(review && !inspecting && viewed>=0)occupied=viewed;
@@ -919,6 +1005,7 @@ struct Scene
             for(auto &unit:units)if(unit.sim->cargo.modular)moduleStep(*unit.sim,dt,w);
             prepareCargo(min(dt,.1),w);
         }
+        if(!review && dt>0)observePilots(w,min(dt,.1));
         for(auto &unit:units)if(!unit.sim->isDeck()){
             auto &s=*unit.sim;
             if(s.platform&&s.platform->cargo.coupled)continue;
@@ -940,9 +1027,9 @@ struct Scene
             }
             if(!unit.parked){
                 bool target=drone.id>=0&&units[drone.id].sim.get()==&s;
-                if(target&&!review)drone.fly(s,dt);
+                if(target && s.hold.legacySteering && !review)drone.fly(s,dt);
                 s.advance(dt,w);
-                if(target)drone.animate(*s.rig);
+                if(!s.damage.poses.empty())s.damage.animate(*s.rig);
                 if(!review&&transferReady()&&s.model.raceta&&s.flyingSite&&dt>0){
                     double extra=s.advanceEntry(w,dt);
                     hours+=extra/3600;
@@ -952,12 +1039,25 @@ struct Scene
             else if(s.model.raceta)s.mechanisms(dt);
             else if(s.rig)s.rig->car.turnSignals.advance(dt);
         }
+        if(competitionActive() && dt>0 && units.front().sim->expert->judged){
+            // Both lanes get the same final update before adjudication.
+            if(chaseCard.pursuer>=0){
+                chaseCard.chaseStep(delta(units[0].sim->origin,units[1].sim->origin).length(),dt);
+                courseTime=chaseCard.elapsed;
+            }else courseTime=min(CourseCard::duration,courseTime+dt);
+            if(courseCard().finished())for(auto &unit:units)unit.sim->expert->judged=false;
+        }
         if(!review)followCargo();
         // Sample after all vehicles have advanced, independent of the viewed seat.
         for(auto &unit:units){
             auto &s=*unit.sim;
             if(unit.parked || !s.rig || !s.rig->radar)continue;
             auto &radar=*s.rig->radar;
+            if(!s.rig->damageSystems.powered()){
+                if(radar.mode!=fleet::Awg9::Standby)radar.command(2);
+                s.rig->optic.cue.reset();
+                continue;
+            }
             auto &body=s.vehicle.body;
             radar.update(dt,body.attitude,body.velocity,[&](auto report){
                 for(int id=0;id<int(units.size());++id){
@@ -983,18 +1083,26 @@ struct Scene
                     });
                 }
             });
-            if(s.rig->optic.style==fleet::Rig::OpticalDisplay::Legacy){
+            if(s.rig->optic.style==fleet::Rig::OpticalDisplay::Legacy||radar.airSearch){
                 auto target=radar.find(radar.locked);
                 if(target)s.rig->optic.cue=body.attitude.inverse().rotate(target->offset);
                 else s.rig->optic.cue.reset();
             }
         }
         effects.update(units,w,camera,dt);
-        if(drone.id>=0&&!review)drone.smoke(*units[drone.id].sim,effects,dt);
-        if(!review&&dt>0){
-            bool both=value[AllGunsTrigger]>.5;
-            updateGuns(w,dt,value[GunSafety]>.5,both||value[GunTrigger]>.5,both||value[CannonTrigger]>.5);
+        if(!review)for(auto &unit:units){
+            auto &s=*unit.sim;
+            if(s.damage.total())damageSmoke(s,effects,dt);
+            for(auto &f:s.damage.surfaces){
+                if(f.rupture){wingRupture(s,f,effects);f.rupture=false;}
+                if(!f.impact)continue;
+                f.impact=false;
+                if(f.building)effects.buildingHit(f.location,f.normal,f.roof,true);
+                else effects.surfaceHit(f.location,f.normal,f.water?Surface::Dirt:s.material(f.location.lon,f.location.lat),
+                                        f.water,true,0,0,0,f.body.velocity);
+            }
         }
+        if(!review&&dt>0)updateWeapons(w,dt);
     }
     const Camera &viewOrigin() const {
         return viewed<0 ? walker : units[viewed].sim->origin;
@@ -1241,7 +1349,24 @@ struct Scene
                 s.rotorDisplays(gpu);
                 if (s.rig && camera.mounted){
                     s.rig->cockpitViews(gpu, s.vehicle, offset, firstMesh, vr, s.origin.alt, s.environment().wind);
-                    if(!s.rig->guns.empty()&&s.rig->guns.front().rotary){
+                    if(viewed==occupied&&occupied==storeOwner&&storeMode&&!s.rig->stores.empty()){
+                        int count=storeCount(s,storeMode);
+                        bool lock=count&&storeTarget>=0&&storeTarget<int(units.size());
+                        V cue{};
+                        if(lock&&storeMode==1)
+                            cue=s.vehicle.body.attitude.inverse().rotate(delta(s.origin,units[storeTarget].sim->origin));
+                        else if(lock&&s.rig->optic.cue)cue=*s.rig->optic.cue;
+                        else if(storeMode==2&&s.rig->radar){
+                            auto &r=*s.rig->radar;
+                            if(auto t=r.find(r.hooked))cue=s.vehicle.body.attitude.inverse().rotate(t->offset);
+                        }
+                        for(size_t j=firstMesh;j<gpu.meshes.size();j++)if(gpu.meshes[j].combiner){
+                            auto &o=gpu.meshes[j].optics;
+                            o[1].x=float(-cue.y/max(.001,cue.x));o[1].y=float(cue.z/max(.001,cue.x));
+                            o[1].z=float(cue.x>0);
+                            o[2]={s.gunsArmed?-2.f:-1.f,float(count),float(lock?storeMode:-storeMode),0};
+                        }
+                    }else if(!s.rig->guns.empty()&&s.rig->guns.front().rotary){
                         auto &state=s.guns[0];
                         int count=s.rig->guns.front().rounds-state.fired;
                         for(size_t j=firstMesh;j<gpu.meshes.size();j++)if(gpu.meshes[j].combiner)
@@ -1254,7 +1379,13 @@ struct Scene
                                  camera.mounted);
             }
         }
-        if(drone.id>=0)drone.draw(*units[drone.id].sim,gpu,camera);
+        for(auto &unit:units){
+            auto &s=*unit.sim;
+            if(!s.damage.surfaces.empty())drawSeparated(s,gpu,camera);
+            if(s.damage.total())damageDraw(s,gpu,camera);
+        }
+        for(auto &unit:units)if(!unit.sim->flights.empty())
+            unit.sim->drawStores(camera,gpu,vr,magnification);
         drawGuns(gpu,camera);
         effects.draw(gpu,camera);
         if(viewed==occupied)expedition.draw(gpu,w,camera,driver(),vr);
@@ -1274,6 +1405,11 @@ struct Scene
     {
         if(occupied<0&&!scoutHint.empty())return scoutHint;
         string text = message;
+        if(occupied>=0){
+            auto &h=units[occupied].sim->hold;
+            if(h.enabled || h.legacySteering)text+=units[occupied].sim->expert?" | Expert pilot":" | Drone hold";
+            if(!h.warning.empty())text+=" | "+h.warning;
+        }
         if(occupied>=0&&w.body==Body::Earth){
             auto &s=*units[occupied].sim;
             if(s.rig&&!s.rig->guns.empty()){
@@ -1290,8 +1426,12 @@ struct Scene
                     text+=to_string(primary);
                     text+=mixed?" MG  "+to_string(cannon)+" cannon":" rounds";
                 }
-                if(!panels.empty())text+="  Hits "+to_string(s.rangeHits)+"/"+to_string(s.roundsFired);
+                if(!panels.empty()||units.size()>1)text+="  Hits "+to_string(s.rangeHits)+"/"+to_string(s.roundsFired);
             }
+            text+=storeStatus(s);
+            if(storeBursts[0]+storeBursts[1])
+                text+=" | Missile hits "+to_string(storeHits[0]+storeHits[1])+
+                    " / bursts "+to_string(storeBursts[0]+storeBursts[1]);
         }
         if (viewed != occupied)
             text = "Viewing " + units[viewed].id + "  F1 return";
@@ -1317,21 +1457,61 @@ struct Scene
             }
             if(text.empty())text="On foot";
         }
+        if(viewed>=0 && recordedStandings.empty()){
+            auto &s=*units.at(viewed).sim;
+            if(s.expert && s.expert->mind && s.hold.enabled)
+                text+=" | "+string(s.expert->mind->label());
+        }
+        if(!recordedStandings.empty())text+=recordedStandings;
+        else if(competitionActive())text+=courseStatus();
         if (!text.empty())
             text = " | " + text;
+        auto serviceStatus=[&](int id){
+            auto &rig=units[id].sim->rig;
+            if(!rig||!rig->damageSystems.active)return;
+            auto &s=rig->damageSystems;
+            auto pct=[](double x){return to_string(int(round(100*x)))+"%";};
+            text+=" | LEAK "+to_string(int(round(s.leakRate*1000)))+" g/s HYD "+pct(s.pressure)
+                +" BUS "+pct(s.voltage)+" HEAT +"+pct(s.temperature);
+        };
         if(drone.id>=0){
-            text+=" | Target "+to_string(drone.total())+" hits";
-            if(drone.hits[AirTarget::Port])text+=" L wing";
-            if(drone.hits[AirTarget::Starboard])text+=" R wing";
-            if(drone.hits[AirTarget::Tail])text+=" tail";
-            if(drone.hits[AirTarget::Center])text+=" fuselage";
-            if(drone.twin){
-                for(int i=0;i<2;i++)if(drone.sides[i].hits){
+            auto &condition=targetDamage();
+            text+=" | Target "+to_string(condition.total())+" hits";
+            serviceStatus(drone.id);
+            if(condition.hits[fleet::VehicleDamage::Port])text+=" L wing";
+            if(condition.hits[fleet::VehicleDamage::Starboard])text+=" R wing";
+            if(condition.hits[fleet::VehicleDamage::Tail])text+=" tail";
+            if(condition.components[condition.slotFor(condition.Center)].integrity<1)text+=" fuselage";
+            for(auto &f:condition.surfaces)if(f.damage>0){
+                text+=" | "+f.binding.id;
+                text+=f.detached?" DETACHED":" "+to_string(int(round((1-f.damage)*100)))+"%";
+            }
+            if(condition.twin){
+                for(int i=0;i<2;i++)if(condition.engineDamaged(i)){
                     text+=i?" R engine":" L engine";
-                    text+=drone.sides[i].trouble>=1?" OUT":" damaged";
+                    text+=condition.sides[i].trouble>=1?" OUT":" damaged";
                 }
-            }else if(drone.trouble>=1)text+=" ENGINE OUT";
-            else if(drone.hits[AirTarget::Motor]||drone.trouble>0)text+=" engine trouble";
+            }else if(condition.trouble>=1)text+=" ENGINE OUT";
+            else if(condition.engineDamaged()||condition.trouble>0)text+=" engine trouble";
+        }
+        if(penetrations||ricochets)
+            text+=" | Pen "+to_string(penetrations)+" Exit "+to_string(exits)+
+                  " Internal "+to_string(internalHits)+" Bounce "+to_string(ricochets);
+        if(occupied>=0){
+            serviceStatus(occupied);
+            auto &d=units[occupied].sim->damage;
+            for(auto &f:d.surfaces)if(f.damage>0)
+                text+=" | "+f.binding.id+(f.detached?" DETACHED":string(f.binding.cap>=0?" integrity ":" travel ")+to_string(int(round((1-f.damage)*100)))+"%");
+            if(d.total()){
+                text+=" | DAMAGE";
+                for(size_t i=0;i<d.components.size();i++){
+                    auto &c=d.components[i];
+                    if(c.integrity==1&&c.function==1)continue;
+                    auto pct=[](double x){return to_string(int(round(100*x)))+"%";};
+                    text+=" "+c.id+" "+pct(c.function);
+                    if(i>=4)text+=" OIL "+pct(c.fluid)+" HEAT "+pct(c.heat);
+                }
+            }
         }
         return text;
     }

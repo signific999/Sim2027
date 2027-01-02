@@ -92,6 +92,8 @@ set_property(TARGET VehicleEditor PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAK
 add_custom_command(TARGET Sim2027 POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${XR}/bin/openxr_loader.dll" "$<TARGET_FILE_DIR:Sim2027>")
 set_property(TARGET Sim2027 PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
+add_executable(BuildingBudget EXCLUDE_FROM_ALL tests/performance/BuildingBudget.cpp)
+target_compile_options(BuildingBudget PRIVATE /EHsc)
 add_executable(CookEvergreens EXCLUDE_FROM_ALL tools/scenery/cook_evergreens.cpp)
 target_link_libraries(CookEvergreens PRIVATE windowscodecs ole32)
 target_compile_options(CookEvergreens PRIVATE /EHsc)
@@ -100,7 +102,7 @@ target_link_libraries(WorldEditorApp PRIVATE VehicleRendering)
 foreach(app Sim2027 VehicleEditor WorldEditorApp)
  target_sources(${app} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/shader_resources.rc")
 endforeach()
-target_compile_options(WorldEditorApp PRIVATE /EHsc)
+target_compile_options(WorldEditorApp PRIVATE /EHsc /bigobj)
 set_property(TARGET WorldEditorApp PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
 # Both public build targets refresh the applications embedding shared shaders.

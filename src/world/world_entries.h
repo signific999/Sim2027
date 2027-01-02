@@ -102,18 +102,22 @@ inline void publish(string text)
                           r.zone.c_str()});
     }
 }
-inline void save(const vector<Record> &rows)
+inline string writeRecords(const vector<Record> &rows,const string &expected)
 {
     auto text = encode(rows);
     parse(text);
-    if (readText() != snapshot)
-        throw runtime_error("Catalogue changed elsewhere. Restart the editor before saving.");
+    if (readText() != expected)
+        throw runtime_error("Entry catalogue changed elsewhere. Reload before saving.");
     string temp = string(path) + "." + to_string(GetCurrentProcessId()) + ".tmp";
     ofstream out(temp, ios::binary);
     out << text;
     out.close();
     if (!out || !MoveFileExA(temp.c_str(), path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         throw runtime_error("Could not save WorldEntries.txt");
-    publish(text);
+    return text;
+}
+inline void save(const vector<Record> &rows)
+{
+    publish(writeRecords(rows,snapshot));
 }
 } // namespace entries

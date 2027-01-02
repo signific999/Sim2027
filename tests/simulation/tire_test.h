@@ -95,6 +95,51 @@ inline int tireTest(fs::path file){
         verify(1,0);g.snow=1;verify(1,1);g.wet=0;verify(0,1);
         g.cleared=1;verify(0,0);g.wet=1;g.mode=0;verify(0,0);
     }
+    {
+        auto &g=world.roadWeather;
+        g={};
+        auto &ap=g.airport;
+        ap.enabled=true;ap.id="KSLC";ap.resolve(airfield::catalog().sites);
+        ap.runway.water=6;ap.taxiMode=2;ap.taxi.snow=1;
+        auto ramp=g.pavementContact(ap.site,false,{});
+        check(ramp.snowCover==1 && !ramp.wetness && !g.pavementContact(ap.site+1,true,{}).wetness,
+              "Airport override isolation");
+        ap.taxiMode=1;
+        check(g.pavementContact(ap.site,false,{.3,0}).wetness==.3,"Taxi ground fallback");
+        ap.taxiMode=0;
+        check(g.pavementContact(ap.site,false,{}).water==6,"Taxi runway fallback");
+        ap.count=3;
+        ap.rule(1).id="KPVU";ap.rule(1).runway.snow=1;ap.rule(1).taxiMode=1;
+        ap.rule(2).id="*";ap.rule(2).runway.ice=.7f;
+        ap.resolve(airfield::catalog().sites);
+        int provo=ap.rule(1).site;
+        check(provo>0 && g.pavementContact(provo,true,{}).snowCover==1 &&
+              g.pavementContact(provo,false,{.4,0}).wetness==.4 &&
+              g.pavementContact(99999,true,{}).ice==.7f &&
+              g.pavementContact(0,true,{}).ice==0,"Airport surface rule precedence");
+        auto invalid=ap;
+        invalid.rule(1).id=ap.id;
+        bool rejected=false;
+        try{invalid.check();}catch(const runtime_error &){rejected=true;}
+        check(rejected,"Duplicate airport weather target");
+        invalid.count=ap.capacity+1;rejected=false;
+        try{invalid.check();}catch(const runtime_error &){rejected=true;}
+        check(rejected,"Excess airport weather rules");
+        fleet::Session jet("F15D",entry,world);
+        for(int i=0;i<150;i++)jet.advance(.01,world);
+        int loaded=0;
+        for(auto &gear:jet.vehicle.spec.wheels)if(gear.load>0 && gear.radius>0){
+            ++loaded;
+            check(gear.tireSurface.wetness==1 && gear.tireSurface.waterMm==6,"Aircraft runway contact");
+            Wheel rolling=gear;rolling.groundSpeed=40;rolling.slipSpeed=10;rolling.longSlip=-10;
+            rolling.utilization=1;
+            State wetGear;
+            tireContact(wetGear,rolling,rolling.load,1,true,true);
+            check(wetGear.spray>0 && wetGear.wetBrake>0 && !wetGear.slip,"Aircraft wet audio");
+        }
+        check(loaded>0,"Missing aircraft gear");
+        g={};
+    }
     TireEvent event;
     event.update(1);
     for(int i=0;i<2*rate;i++){

@@ -1,5 +1,58 @@
 # Earth weather
 
+Use [Earth temperature](Temperature.md) for the Natural and Manual models, local inversions, moving fronts, solar exposure and pavement temperatures. The [offline climate atlas](Temperature-Atlas.md) describes the observations and spatial resolution. The [Wasatch temperature scenario](../../scenarios/WasatchTemperature.xml) starts partway through a winter front.
+
+For interactive controls, see [Authoring weather in WorldEditor](WorldEditor-Weather.md). Try [Wasatch Weather](../../scenarios/WasatchWeather.xml) to start 45 minutes into a winter front at Salt Lake City. Use **Ctrl+Shift+F6** in desktop Sim to inspect local conditions.
+
+## Dynamic weather and surfaces
+
+In WorldEditor select **Weather > Dynamic** to enable a sequence or a constant precipitation rate. In **Keys**, use **Start sequence now** to set hour zero. Preview a later hour to start after rain or snow has accumulated. **Capture time and weather** saves the current time and elapsed offset in a scenario. The editor launch and resume files carry the same inputs. A standalone weather preset leaves the clock unchanged.
+
+With **Automatic surfaces** enabled, pavement and terrain begin dry at hour zero. The current surface comes from precipitation over the elapsed sequence. Snow accumulates above the temperature-dependent transition. Warm intervals melt snow into water, residual water can freeze, and dry intervals remove moisture. The same history drives tire contact and the terrain shader. A wet sheen represents frozen films too. The Local inspector distinguishes ice from liquid water. Airport rules take precedence over inherited conditions. Ground clearing and snow transition width still apply. Turn automation off for the manual snowline, snow amount, melt schedule and wetness.
+
+**Automatic fog** models a gradual overnight increase in low-level extinction under humid, light-wind conditions. Daylight and increasing wind dissipate it. The Air panel controls the background layer depth, ceiling and terrain confinement. Use an inversion layer with valley confinement for persistent basin haze. Explicit regional fog masks stay in place. The calculated visibility is a layer target. Local terrain, additional regions, and clouds can change what is visible.
+
+### Scenario settings
+
+A scenario accepts one optional `dynamicWeather` child. Older scenarios keep their existing weather. The [Wasatch example](../../scenarios/WasatchWeather.xml) includes both keys and winds aloft. Save or reload the scenario to apply external XML changes. Editor changes preview immediately.
+
+| Field | Meaning and default |
+|---|---|
+| `enabled`, `autoSurface`, `autoFog` | 0 or 1. Presence of the element enables the sequence by default. Both automation switches default off. |
+| `elapsedHours` | Offset at scenario start, default 0. Weather history before hour zero is empty. |
+| `temperature`, `lapse` | Sea-level temperature in degrees C (-60 to 60, default 15) and decrease per km (1 to 12, default 6.5). Air temperature affects aircraft density and sound speed. Pressure follows the existing atmospheric model. |
+| `precipitation`, `drying` | Water equivalent in mm/h (0 to 100, default 0) and hours to remove 1 mm (0.1 to 48, default 3). |
+| `lon`, `lat` | Initial geographic center in degrees, default -111.95 and 40.7. |
+| `radius`, `fade` | Kilometres, 0 to 2000 and 0.1 to 2000. Radius 0 covers Earth. Fade defaults to 8 and is limited to the radius. |
+| `east`, `north` | Initial velocity of the precipitation area in m/s, -100 to 100, default 0. The center follows a great circle across the date line. |
+| `gustKts`, `gustRate`, `variability`, `turbulence`, `vertical` | Wind controls described under Surface wind. They apply independently of the weather clock. |
+
+Up to eight `key` children specify strictly increasing `hour` values from 0 to 720. Each defines a complete state. Defaults are `temperature="15" humidity="0.7" precipitation="0" cover="0.5" speed="10" from="270" visibility="100"`. Humidity and cloud cover are fractions, wind is in knots from degrees true and visibility is in km. Values interpolate linearly, taking the shortest turn for direction. Conditions hold before the first and after the last key. Keys control the main cloud target, surface wind, visibility and humidity while active. Without keys, use the normal sky, air and wind settings. A fixed humidity without keys is a scenario root attribute.
+
+The moving footprint controls precipitation and accumulated surfaces. Wind, temperature and visibility have separate controls. Falling particles and distant rain shafts are not included. The surface model approximates storm tracks with up to twelve swept intervals and a 25 mm standing-water limit. Narrow fast cells over long time jumps, exact ice transitions, and accumulation on steep terrain are approximate. The timeline does not reconstruct historical weather from the cloud imagery.
+
+
+
+## Wing vapor and contrails
+
+For a quick check, start airborne in the F15D and switch to an exterior view. Fly a banked turn, then roll level to see how the trails move in the wind. Add `--vr` to use the headset.
+
+```powershell
+.\build\Release\Sim2027.exe --start --entry slc --vehicle F15D --effects 2 --condensation force
+```
+
+* **Force** bypasses the condensation weather thresholds for testing. It still requires an eligible aircraft in flight on Earth and Particles enabled. `--effects 0` disables the effects even in this mode.
+* **Auto** is the default. Replace `--condensation force` with `--humidity 0.96` to try a humid flight. Pull through a turn to see upper-wing vapor thicken with loading. Try `--humidity 0.15` at the same altitude for a dry comparison. In auto mode engine contrails also need cold air, so look for them at high altitude.
+* **Off** (`--condensation off`) disables these effects while keeping smoke and other particles available.
+
+Force also simulates high loading and shows flap trails on supported wings even with the flaps up. Jet trails still require thrust. Use Auto to check actual load and flap response. Trails follow the wind and fade over seconds. They do not apply wake forces to other aircraft.
+
+Run `.\build\Release\Sim2027.exe --vapor-test` from the project root for an automated F14B check. The test writes a 1440 × 900 capture to `build/fx-vapor.rgba`, reports median GPU frame times with vapor disabled and enabled in that order, and checks both simulated eyes without requiring a headset.
+
+Relative humidity is a fraction from 0 to 1. The command-line value takes precedence over an optional `humidity="0.96"` attribute on the scenario root. Either sets a constant value at all heights. The overrides apply to a fresh launch and are omitted from saved preferences and resume checkpoints.
+
+Without a fixed value, the simulator estimates humidity from the cloud cover setting, proximity to the main cloud layer and the mist or fog preset near the ground. Natural weather uses a representative deck at 3000–5000 m above mean sea level. This is a visual approximation, independent of cloud rendering quality. It does not sample individual cloud shapes. Humidity affects vapor visibility and trail lifetime without changing flight dynamics.
+
 ## Ground seasons and local snow
 
 Open **Weather & Environment > Ground**. Choose **Calendar snowline** and set a January date for a winter flight over the Wasatch. Choose **Fixed snowline** to place the middle of the snow transition at a particular elevation. In either mode, **Snow width (m)** sets the full vertical transition. At a fixed line of 1800 m and width of 200 m, snow starts at 1700 m and reaches the selected amount at 1900 m on flat ground. Use **Apply** before launching. **Off** is the default for existing installations. The World Editor offers the same settings under **Weather > Ground**.
@@ -16,9 +69,30 @@ For an all-wet test, select **Fixed snowline**, **Snow 0**, **Wetness 1** and **
 
 On Earth, road vehicles sample each tire on pavement, including bridges and paved airport surfaces. At the same load and slip, the model uses 100% of dry tire force on dry pavement, 70% on fully wet pavement and 35% on full snow cover. These are illustrative tuning values. Wetness reduces grip on exposed pavement and remaining snow blends toward the snow limit. This affects acceleration, braking and cornering. The normal load and brake hardware settings stay unchanged.
 
-Snow follows contact elevation in metres MSL, snowline width, elapsed melt time and the geographic fade. Plowing clears the road interior and tapers over the outer 0.6 m of mapped pavement. Pavement without a mapped road edge uses the interior setting. A cleared lane remains wet if wetness is enabled. Melt does not set wetness automatically. Cosmetic tracks and texture grain do not change grip. Off preserves dry handling. Aircraft, off-road materials and moving carrier decks keep their existing physics.
+Snow follows contact elevation in metres MSL, snowline width, elapsed melt time and the geographic fade. Plowing clears the road interior and tapers over the outer 0.6 m of mapped pavement. Pavement without a mapped road edge uses the interior setting. A cleared lane remains wet if wetness is enabled. Manual snowline melt does not set wetness automatically. Cosmetic tracks and texture grain do not change grip. Ground Off preserves dry handling unless an airport override applies. Off-road materials and moving carrier decks retain their existing behavior.
 
 On paved roads, loaded tires produce more spray as wetness and wheel speed rise. Wet braking adds a brief skid sound. Crossing into snow or slush produces a short crunch or splash. Dry tire squeal fades with wetness and snow cover. These sounds use each tire’s contact conditions, including plowing and melt. They do not require rain or clouds.
+
+### Airport surfaces
+
+In WorldEditor open **Weather > Ground > Airport surfaces**. Airports inherit the ground weather by default. Enable **Override ground** and enter a catalog airport ID or leave `*` to cover all airports. When over an airport, **Use airport below** selects it directly. Use **Add airport** for [independent conditions at up to eight airports](Airport-Surfaces.md). Set runway conditions, then choose **Match runway**, **Ground** or **Custom** for **Taxi + apron**. Preview the change in the editor and use Run to launch with these settings. Save the scenario to reuse them.
+
+For example, to practice a wet landing at KSLC with snow on the taxiways, set 3 mm of runway water and select Custom for the taxiways. The equivalent scenario setting is
+
+```xml
+<surfaceWeather mode="0" airportOverride="1" airport="KSLC"
+    runwayWet="1" runwayWaterMm="3" runwaySnow="0" runwayIce="0" runwayTreatment="0"
+    taxiMode="2" taxiWet="0.4" taxiWaterMm="0" taxiSnow="0.6" taxiIce="0" taxiTreatment="1"/>
+```
+
+- `airportOverride` defaults to 0. Set it to 1 for a fixed condition independent of ground mode, region, snowline and melt. The default airport is `*` for all airports. A specific rule takes priority over `*`. An unavailable airport ID has no effect.
+- `taxiMode` values are 0 for matching the runway, 1 for ground weather and 2 for custom taxiway and apron settings.
+- Both sets of surface fields default to zero. Wet, Snow and Ice range from 0 to 1. WaterMm accepts 0 through 25 mm. Any positive depth makes the pavement fully wet.
+- Treatment 0 leaves the surface untreated. Plowed (1) removes 90% of snow. Treated (2) removes 98% of snow and 80% of ice.
+
+Each loaded wheel samples the pavement beneath it. Grip affects braking, steering and aircraft brake limiting where configured. Full ice leaves about 9% of dry grip. Wet aircraft tires lose additional grip at speed, with a larger penalty in standing water. These are illustrative values for the simulation. The model does not predict hydroplaning onset or certified stopping distances.
+
+Aircraft wheels use wet rolling and braking sounds. At speed, wet wheels throw spray, snow and slush produce displaced particles, and contamination suppresses dry skid smoke.
 
 ### Tire spray
 
@@ -91,6 +165,32 @@ This is a simulation tuning curve. Aircraft use terrain or water elevation, incl
 
 For an in-flight change, put `<Water><Wind speedKts="15" directionDeg="270"/></Water>` in WaterLive.xml and press Ctrl+F8. This moves air eastward. Aircraft feel the change immediately and clouds continue from their current position. Load `<Water/>` to restore launch settings. A live file replaces all previous live rules.
 
+### Gusts and winds aloft
+
+Open **Weather > Wind** in WorldEditor. For a gusty crosswind, select Dynamic, set 12 kt from 280 degrees, enable **Set gust peak** and enter 24 kt. Add a layer at 1,000 m above local ground with 35 kt from 310 degrees. The editor converts to your display units. Scenario files use knots, degrees clockwise from north and metres above terrain or water. Save the captured weather and relaunch to load changed scenario values.
+
+With a 12 kt surface wind set on the scenario, these are the corresponding settings inside its weather definition.
+
+```xml
+<dynamicWeather enabled="0" gustKts="24" gustRate="1" variability="1"
+                turbulence="1" vertical="1">
+  <windLayer height="1000" speed="35" from="310"/>
+</dynamicWeather>
+```
+
+The wind profile works independently of the automatic weather timeline. If a `dynamicWeather` element already exists, add these attributes and layers to it.
+
+* **Peak** is the reference speed during a gust at 10 m. Use `gustKts="-1"` for automatic gusts (default) or 0–200 kt for a manual peak. At or below the sustained speed, a manual peak adds no gust. A calm surface supplies no gust direction. Independent wind variation and turbulence can still change the instantaneous reading.
+* **Gust rate** controls pulse frequency (0.1–5 times normal). Variation, horizontal turbulence and vertical turbulence have independent scales from 0 to 5. All four scales default to 1. Steady and Uniform ignore these dynamic settings.
+* Add up to three layers in increasing order above 10 m through 20,000 m. Each accepts 0–200 kt from 0–360 degrees. Dynamic and Steady blend velocity vectors from the 10 m reference through the layers, then hold the highest layer's reference wind. A layer can supply winds aloft above a calm surface. The highest layer drives cloud advection. Uniform ignores layers.
+* With dynamic weather enabled, each Earth aircraft samples the temperature profile at its own altitude. Initial trim and flight physics use the resulting density. Pressure follows the standard atmosphere. The temperature adjustment is limited to 80 degrees either side of standard and holds its 11 km value above that level.
+
+### In-flight weather report
+
+Press **Ctrl+Shift+F6** to show or hide the desktop report over the Sim window. It refreshes twice per second without pausing, on Earth below 20 km. View wind includes gusts at the camera height. The 10 m mean is the configured surface reference. Winds use knots and degrees from north, vertical air motion uses metres per second, and heights use metres. Temperature is in degrees Celsius. Layer sight and cloud target describe settings before local fog zones, scattered cloud shapes or obstructions. Precipitation is water equivalent in mm/h.
+
+Ground values describe the point below the camera before plowing. Above mapped airport paving, the report identifies the airport and shows the effective runway or taxiway and apron conditions after clearance and overrides. Move the camera to ground level to compare air temperature and humidity with the WorldEditor ground inspection.
+
 ## Atmospheric clarity
 
 In **Weather & Environment > Visibility**, choose **Background clarity** and click **Apply**. At Salt Lake International try **Exceptional** for a crisp mountain view that retains blue distance scattering. **Off** removes the background aerosol contribution. Earth scattering still shows the effect of air molecules on the sky, terrain and objects. To isolate that effect, set the Earth atmospheric layer to **Standard** and disable any active regions. Clouds, fog and inversions remain separate.
@@ -162,7 +262,7 @@ The seasonal component uses NASA EOSDIS GIBS MODIS Terra Cloud Fraction Day and 
 
 The seed and UTC start date set the phase of the moving mosaic. Latitude-dependent flow and slowly changing distortion move the fronts. Geographic cloud probability stays tied to the surface. This produces synthetic weather. It does not reconstruct the weather that occurred on a particular day. There is no network activity during flight.
 
-The main deck uses volumetric sampling. Natural areas also have approximate spherical layers for marine stratus (600â€“1850 m), convective development (5000â€“9100 m) and cirrus (9700â€“11600 m). Their types and relative amounts are inferred. The secondary layers are optical approximations with simplified lighting and intersections. They do not each run a full volumetric march. Between 18 and 65 km altitude the primary volume blends to a cheaper orbital representation using the same coverage field. This preserves regional openings and fronts while individual details change. Terrain shadows and reflections approximate the primary layer. No storm physics, turbulence, precipitation, live forecast or network service is included.
+The main deck uses volumetric sampling. Natural areas also have approximate spherical layers for marine stratus (600â€“1850 m), convective development (5000â€“9100 m) and cirrus (9700â€“11600 m). Their types and relative amounts are inferred. The secondary layers are optical approximations with simplified lighting and intersections. They do not each run a full volumetric march. Between 18 and 65 km altitude the primary volume blends to a cheaper orbital representation using the same coverage field. This preserves regional openings and fronts while individual details change. Terrain shadows and reflections approximate the primary layer. Natural cloud imagery alone does not generate precipitation. Wind and authored precipitation can run independently. No live forecast or network service is required.
 
 ## Build and tests
 
@@ -184,7 +284,7 @@ In **Weather & Environment > Visibility > Regional weather**, choose one of four
 
 The regional dialog and scenario values use metric units. Visibility, radius and fade are in kilometres. Height, depth and transition are in metres. The terrain analysis samples roughly 1.85 km north to south per cell. Very narrow passes and small fog banks may be smoothed. These regions remain geographically fixed while flying. The renderer evaluates the nearby air column out to 105 km and fades it between 35 and 60 km altitude.
 
-In **Graphics & Scenery > Volumetric lighting**, **Off** retains layer extinction without the extra lighting. Low, Balanced and High sample at quarter, third and half resolution per axis with 12, 22 and 34 integration steps and up to 2, 4 and 8 local lights. Cloud shafts require cloud quality Balanced or High. The terrain option follows existing ridge-shadow coverage. Local beams use finite light cones, runway lamps use an expanded scattering halo and city glow follows the night radiance map. The final pass uses the opaque scene depth, so glass and mirrors are approximate. No timed formation or dissipation is simulated.
+In **Graphics & Scenery > Volumetric lighting**, **Off** retains layer extinction without the extra lighting. Low, Balanced and High sample at quarter, third and half resolution per axis with 12, 22 and 34 integration steps and up to 2, 4 and 8 local lights. Cloud shafts require cloud quality Balanced or High. The terrain option follows existing ridge-shadow coverage. Local beams use finite light cones, runway lamps use an expanded scattering halo and city glow follows the night radiance map. The final pass uses the opaque scene depth, so glass and mirrors are approximate. Automatic fog can vary the background extinction over time. The regional masks remain fixed.
 
 With **City Glow** enabled, low clouds can pick up light from cities at night even in clear air. The glow spreads and fades with altitude. Switch volumetric lighting to **Off** to disable city illumination in both haze and clouds.
 

@@ -380,7 +380,7 @@ struct Atlas {
     }
     enum class Material {None,Paved,Compacted};
     bool paved(double lon,double lat) const{return material(lon,lat)==Material::Paved;}
-    Material material(double lon,double lat,bool lower=false,double *inset=nullptr) const{
+    Material material(double lon,double lat,bool lower=false,double *inset=nullptr,int *thermalMaterial=nullptr) const{
         double u=lon-west,v=lat-south;
         auto j=page(int(floor(u*16384)),int(floor(v*16384)));
         if(!j)return Material::None;
@@ -397,6 +397,7 @@ struct Atlas {
             if(result==Material::None||d<best){
                 best=d;
                 if(inset)*inset=-d;
+                if(thermalMaterial)*thermalMaterial=s[7]==1?2:1;
                 result=s[7]==2?Material::Compacted:Material::Paved;
             }
         }

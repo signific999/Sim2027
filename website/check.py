@@ -27,7 +27,7 @@ for name in entries:
         seen.add(data)
 
 # IDs here are coverage fixtures, not simulator selection rules.
-required = {'VesperGT':'vesper','AH64':'ah64','Bavaria':'bavaria','Corvette':'corvette','ArmoredCar':'armored',
+required = {'Sidewinder':'sidewinder','Sparrow':'sparrow','VesperGT':'vesper','AH64':'ah64','Bavaria':'bavaria','Corvette':'corvette','ArmoredCar':'armored',
             'F14B':'f14b','F15D':'f15d','F16':'f16','P38':'p38','P51':'p51','R44':'r44',
             'Truman':'truman','Kestrel':'kestrel','Scout':'scout','Raceta':'raceta'}
 # The compact F-15D shares its guide with the native definition.
@@ -57,8 +57,8 @@ for slug, image in cards:
     assert re.search(r'src="([^"]+)"',image)[1] in page, slug
 
 vesper = (docs / 'vesper.html').read_text('utf8')
-assert 'Cleared for release' in vesper and 'not yet available in Content Manager' in vesper
-assert 'Vesper GT is cleared for release' in index
+assert 'Cars and Trucks / Vesper GT' in vesper and 'Preview only' not in vesper
+assert 'Drive the Vesper GT' in index and 'awaiting publication' not in index
 
 class References(HTMLParser):
     def handle_starttag(self, tag, attrs):

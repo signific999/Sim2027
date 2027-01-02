@@ -3,6 +3,7 @@
 // Contacts contain sampled returns, never pointers into the mutable scene.
 namespace fleet {
 struct Awg9 {
+    bool airSearch=false; // Shared cockpit option without dedicated Tomcat displays.
     enum Mode { Standby, PD, RWS, TWS, Pulse };
     Mode mode=Standby,last=RWS;
     static constexpr int widths[]={10,20,40,65}, rows[]={1,2,4,8}, ranges[]={25,50,100,200,400};
@@ -82,6 +83,13 @@ struct Awg9 {
             if(locked>=0)locked=-1;
             else if(mode!=Standby)boresight=true;
             break;
+        case 15:
+            if(mode!=Standby && locked<0 && find(hooked)){
+                boresight=false;
+                locked=hooked;
+            }
+            break;
+        case 16:locked=-1;boresight=false;break;
         case 101:repeat=!repeat;break;
         case 102:case 103:bugSet=true;bug=fmod(bug+(code==102?365:355),360.);break;
         case 104:case 105:courseSet=true;course=fmod(course+(code==104?365:355),360.);break;

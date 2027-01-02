@@ -1,16 +1,28 @@
 // PCFS car commands are scoped to the occupied vehicle. Configured shift buttons replace legacy Bn.
-void accessoryControls(const array<bool,256> *keys = nullptr)
+void accessoryControls(const array<bool,256> *keys = nullptr, array<bool,2> pulses = {})
 {
     auto &car=rig->car;
-    if (car.switches.empty()) return;
     auto key=[&](int k){return keys ? (*keys)[k] : input::focused && (GetAsyncKeyState(k)&0x8000);};
-    for(auto &cmd:car.commands) if(cmd.fn=="ToggleAccessory"){
+    if(!car.switches.empty())for(auto &cmd:car.commands) if(cmd.fn=="ToggleAccessory"){
         bool down=key(cmd.id.front());
         if(down && !cmd.held && !key(VK_CONTROL) && !key(VK_MENU) && key(VK_SHIFT)==cmd.shifted){
             auto &on=car.switches.at(cmd.target);
             on=!on;
+            for(size_t i=0;i<pulses.size();++i)
+                if(rig->auxiliary[i].accessory==cmd.target)pulses[i]=false;
         }
         cmd.held=down;
+    }
+    for(size_t i=0;i<pulses.size();++i)if(pulses[i]){
+        auto &binding=rig->auxiliary[i];
+        if(i && pulses[0] && binding.actuator==rig->auxiliary[0].actuator &&
+           binding.accessory==rig->auxiliary[0].accessory)continue;
+        if(binding.actuator>=0)
+            rig->actuators.at(binding.actuator).command("ActuatorToggleTrigger");
+        else if(!binding.accessory.empty()){
+            auto &on=car.switches.at(binding.accessory);
+            on=!on;
+        }
     }
 }
 void carControls(double dt, const array<bool, 256> *keys = nullptr)

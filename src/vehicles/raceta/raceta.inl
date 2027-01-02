@@ -668,7 +668,8 @@ void cruiserControls(double dt,double look,double pitch,bool inside,double seatA
     if(press(ShipOrbit)||requestOrbit)orbitHold();
     if(press(ShipLevel)||edge('Y'))setAssist(Assist::Cruise);
     if(value[ShipStop]>.5||key('X')){setAssist();clearAxes();return;}
-    bool power=key('E')||key('Q')||(moved&&throttleReady);
+    bool decrease=key('Q')&&!(ctrl&&key(VK_SHIFT));
+    bool power=key('E')||decrease||(moved&&throttleReady);
     // Do not let residual axis noise abort a long burn or skew its heading.
     bool rotation=max({abs(yawInput),abs(stickPitch),abs(stickRoll)})>.14;
     bool translation=power||max({abs(lift),abs(strafe),reverse,braking})>.12;
@@ -693,7 +694,7 @@ void cruiserControls(double dt,double look,double pitch,bool inside,double seatA
         assist=Assist::Normal;damp=true;
     }
     if(moved&&throttleReady){lastThrottle=t;lever=t<.025?0:t;}
-    lever=clamp(lever+dt*.5*(key('E')-key('Q')),0.,1.);
+    lever=clamp(lever+dt*.5*(key('E')-decrease),0.,1.);
     if(braking||reverse){lever=0;throttleReady=false;}
 }
 void cruiserStep(World &w,double dt){
@@ -908,7 +909,9 @@ void cruiserStep(World &w,double dt){
     cruiseVelocity=transport.rotate(cruiseVelocity);
     b.velocity=transport.rotate(b.velocity);
     origin.alt+=delta.z;
-    double surface=w.ground(origin.lon,origin.lat)+lerp(2.85,3.90,max(mains,1-noseFold));
+    V roofNormal;
+    double support=roofAt(w,origin,max(origin.alt,origin.alt-delta.z),w.ground(origin.lon,origin.lat),roofNormal);
+    double surface=support+lerp(2.85,3.90,max(mains,1-noseFold));
     if(origin.alt<=surface){
         if(b.velocity.z< -2.5 && clearanceM>0){
             touchdownSpeed=-b.velocity.z;

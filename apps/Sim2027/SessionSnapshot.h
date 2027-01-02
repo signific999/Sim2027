@@ -7,7 +7,12 @@ inline void require(bool ok){
     if(!ok)throw runtime_error("Incompatible or damaged session. Check the original scenario and vehicles.");
 }
 inline filesystem::path path(){return input::profile().parent_path()/L"LastSession.simstate";}
-constexpr unsigned version=9, limit=128*1024*1024;
+constexpr unsigned version=26, limit=128*1024*1024;
+inline void pilotDecision(Archive &a,fleet::PilotMind &m){
+    bool seeded=m.decisionState!=0;
+    a(m.decisionState,m.closeApproach);
+    require(seeded==(m.decisionState!=0) && (seeded || !m.closeApproach));
+}
 inline Archive read(const filesystem::path &file,unsigned &format){
     ifstream in(file,ios::binary|ios::ate);
     auto length=in.tellg();
@@ -112,7 +117,7 @@ inline void cruiser(Archive &a,fleet::Session &s){
         int value=int(layout);a(value);require(unsigned(value)<3);layout=fleet::Session::Layout(value);
     }
 }
-inline void unitState(Archive &a,fleet::Session &s){
+inline void unitState(Archive &a,fleet::Session &s,unsigned format=version){
     cameraState(a,s.origin);
     recording::state(a,s);
     a(s.zoom,s.orbit,s.elevation,s.trailMode,s.packC,s.cabinKW,s.solarHeight,s.weatherClock,
@@ -145,7 +150,7 @@ inline void unitState(Archive &a,fleet::Session &s){
     }
     for(auto &w:s.vehicle.spec.wheels)a(w.rearRatio,w.coordinated,w.parallel);
     for(auto &key:s.deckHeld)a(key);
-    if(r.radar){
+    if(r.radar&&(format>=26||!r.radar->airSearch)){
         a.match(unsigned(r.radar->keys.size()));
         for(auto &key:r.radar->keys)a(key.held);
     }
@@ -174,7 +179,8 @@ inline void effectsState(Archive &a,pilot::Effects &fx){
     for(auto &p:fx.pool){
         int kind=int(p.kind);
         a(kind,p.p,p.v,p.color,p.radius,p.growth,p.alpha,p.life,p.gravity,p.drag,p.age,p.emitter,p.height);
-        require(unsigned(kind)<=5);
+        require(unsigned(kind)<=5||kind==fx.Drop||kind==fx.Ripple||kind==fx.Scar||kind==fx.Column||kind==fx.Foam||kind==fx.SkinChip);
+        if(kind==fx.Ripple||kind==fx.Scar||kind==fx.Foam)require(abs(p.v.length()-1)<.001);
         p.kind=decltype(p.kind)(kind);
     }
     a.list(fx.sources);
@@ -249,7 +255,7 @@ inline void sceneState(Archive &a,pilot::Scene &s,unsigned format=version){
         }
         a(id,type,u.parked,host);
         require(id==u.id && type==sim.type && valid(host));
-        unitState(a,sim);
+        unitState(a,sim,format);
         if(a.reading){
             sim.host=host<0?nullptr:s.units[host].sim.get();
             require(!sim.host || (sim.host!=&sim && sim.host->isDeck()));
@@ -287,6 +293,31 @@ inline void atlasState(Archive &a,OrbitAtlas &m,GPU &gpu){
       m.pan,m.oldPan,m.seekDay,m.east,m.north,m.heading,m.tilt,m.lift,m.infrared,m.venusView,m.vx,m.vz,m.vy,
       m.speed,m.descent,m.descending,m.descentStart,m.descentTime,m.descentPitch);
     require(m.from>=-1 && m.from<int(size(m.targets)));
+}
+inline void roundState(Archive &a,pilot::Scene::PracticeRound &r,size_t units,unsigned format){
+    // Keep untouched rounds at 85 bytes, including in mixed volleys.
+    if(a.reading)r.at.planet=Body::Earth;
+    unsigned char flags=(r.tracer?1:0)|(r.cannon?2:0);
+    if(format>=15){
+        if(r.scored)flags|=4;
+        if(r.bounced)flags|=8;
+        if(r.remaining!=1||r.ignore!=-1||r.transit!=0)flags|=16;
+        if(r.intercepted)flags|=32;
+    }
+    a(r.at.lon,r.at.lat,r.at.alt,r.velocity,r.wind,r.owner,flags,r.age);
+    require(flags<=(format>=15?63:format>=7?3:1));
+    r.tracer=(flags&1)!=0;r.cannon=(flags&2)!=0;
+    if(a.reading){
+        r.scored=(flags&4)!=0;r.bounced=(flags&8)!=0;
+        r.intercepted=(flags&32)!=0;
+        r.remaining=1;r.ignore=-1;r.transit=0;
+    }
+    if(flags&16)a(r.remaining,r.ignore,r.transit);
+    require(abs(r.at.lat)<=90&&abs(r.at.lon)<=360);
+    require(unsigned(r.owner)<units&&r.age>=0&&r.age<4);
+    require(r.remaining>0&&r.remaining<=1&&r.transit>=0&&r.transit<=6);
+    require(r.ignore==-1||unsigned(r.ignore)<units);
+    require(r.transit==0||r.ignore>=0);
 }
 inline void snapshot(Archive &a,World &world,GPU &gpu,Camera &eye,pilot::Scene &scene,SpaceFlight &flight,
                      OrbitAtlas &atlas,sea::Controls &water,double &seconds,pilot::Actor &actor,unsigned format=version){
@@ -344,28 +375,46 @@ inline void snapshot(Archive &a,World &world,GPU &gpu,Camera &eye,pilot::Scene &
         a(count);require(count<=2048);
         if(a.reading)scene.rounds.resize(count);
         for(auto &r:scene.rounds){
-            // Only live Earth rounds. Camera optics, view axes and landing
-            // transitions play no part in their next physics tick.
-            if(a.reading)r.at.planet=Body::Earth;
-            unsigned char flags=(r.tracer?1:0)|(r.cannon?2:0);
-            a(r.at.lon,r.at.lat,r.at.alt,r.velocity,r.wind,r.owner,flags,r.age);
-            require(flags<=(format>=7?3:1));
-            r.tracer=(flags&1)!=0;r.cannon=(flags&2)!=0;
-            require(abs(r.at.lat)<=90&&abs(r.at.lon)<=360);
-            require(unsigned(r.owner)<scene.units.size()&&r.age>=0&&r.age<4);
+            roundState(a,r,scene.units.size(),format);
+            if(r.transit>0)require(!scene.units[r.ignore].sim->damage.poses.empty());
+        }
+        if(format>=15)a(scene.penetrations,scene.ricochets,scene.internalHits,scene.exits);
+        else if(a.reading)scene.penetrations=scene.ricochets=scene.internalHits=scene.exits=0;
+    }
+    if(format>=11){
+        auto &marks=scene.effects.buildingScars;
+        unsigned n=unsigned(marks.size());
+        a(n);require(n<=256);
+        if(a.reading)marks.resize(n);
+        for(auto &m:marks){
+            a(m.lon,m.lat,m.alt,m.normal,m.damage);
+            require(abs(m.lon)<=360&&abs(m.lat)<=90&&abs(m.alt)<100000&&
+                    abs(m.normal.length()-1)<.001&&m.damage>=1&&m.damage<=12);
         }
     }
     if(format>=6){
-        auto &d=scene.drone;
-        a.match(unsigned(d.id+1));
-        if(d.id>=0){
-            require(scene.occupied!=d.id);
-            a(d.trouble,d.pitchBias,d.smokeClock);
-            require(d.trouble>=0&&d.trouble<=1&&abs(d.pitchBias)<=.45&&d.smokeClock>=0&&d.smokeClock<.1);
+        auto &pilot=scene.drone;
+        a.match(unsigned(pilot.id+1));
+        auto condition=[&](int index){
+            auto &unit=*scene.units[index].sim;
+            auto &d=unit.damage;
+            double unused=0;
+            double &trim=index==pilot.id?pilot.pitchBias:unused;
+            a(d.trouble,trim,d.smokeClock);
+            require(d.trouble>=0&&d.trouble<=1&&abs(trim)<=.45&&d.smokeClock>=0&&d.smokeClock<.1);
             for(auto &count:d.hits){a(count);require(count>=0&&count<=1600000);}
             auto mark=[&](auto &m){
                 a(m.node,m.point,m.normal);
-                require(m.node>=-1&&m.node<int(d.poses.size())&&m.point.length()<100&&abs(m.normal.length()-1)<.001);
+                if(format>=15){
+                    unsigned char flags=(m.cannon?1:0)|(m.exit?2:0);
+                    a(flags);require(flags<=3);
+                    m.cannon=(flags&1)!=0;m.exit=(flags&2)!=0;
+                }else{
+                    if(format>=10)a(m.cannon);
+                    else if(a.reading)m.cannon=false;
+                    if(a.reading)m.exit=false;
+                }
+                require(m.node>=-1&&m.node<int(d.poses.size())&&m.point.length()<max(100.,d.bound+1)&&abs(m.normal.length()-1)<.001);
             };
             if(format>=7){
                 for(int i=0;i<d.Count;i++){
@@ -385,9 +434,101 @@ inline void snapshot(Archive &a,World &world,GPU &gpu,Camera &eye,pilot::Scene &
             }
             if(d.total())mark(d.leak);
             a.list(d.marks);
-            require(d.marks.size()==min(128,d.total()));
+            require(d.marks.size()<=128&&(format>=12||d.marks.size()==min(128,d.total())));
             for(auto &m:d.marks)mark(m);
-            if(a.reading)d.animate(*scene.units[d.id].sim->rig);
+            int exits=int(count_if(d.marks.begin(),d.marks.end(),[](auto &m){return m.exit;}));
+            require(exits<=d.total()&&int(d.marks.size())-exits<=d.total());
+            if(format>=12){
+                a.match(unsigned(d.components.size()));
+                for(auto &c:d.components){
+                    string key=c.id;
+                    a(key,c.integrity,c.function,c.fluid,c.heat);
+                    // Legacy jet practice targets stored the role itself.
+                    static constexpr const char *roles[]={"Port","Starboard","Tail","Center","PortEngine","StarboardEngine"};
+                    auto slot=&c-d.components.data();
+                    require(key==c.id||(d.jet&&slot<6&&key==(!d.twin&&slot==4?"Engine":roles[slot])));
+                    for(double x:{c.integrity,c.function,c.fluid,c.heat})require(x>=0&&x<=1);
+                }
+            }else if(a.reading){
+                for(int i=0;i<4;i++){
+                    int zone=i==3?int(d.Center):i;
+                    d.components[i].impair(.22*(d.hits[zone]+d.cannonHits[zone]));
+                }
+                if(d.twin)for(int i=0;i<2;i++)
+                    d.components[4+i].impair(.22*(d.sides[i].hits+d.sides[i].cannonHits));
+                else d.components[4].impair(.22*(d.hits[d.Motor]+d.cannonHits[d.Motor]));
+            }
+            if(format>=13)recording::structure(a,unit,true,format>=14);
+            if(format>=16)recording::systemDamage(a,unit);
+            if(a.reading)d.animate(*unit.rig);
+        };
+        if(pilot.id>=0){
+            if(format<17)require(scene.occupied!=pilot.id);
+            condition(pilot.id);
+        }
+        if(format>=12)for(int i=0;i<int(scene.units.size());i++)if(i!=pilot.id){
+            auto &d=scene.units[i].sim->damage;
+            unsigned count=unsigned(d.components.size());
+            a(count);
+            if(!count&&(d.jet||d.bodyOnly))continue; // Older saves can predate exterior damage.
+            require(count==d.components.size());
+            if(count)condition(i);
+        }
+    }
+    if(format>=17)for(auto &unit:scene.units){
+        auto &h=unit.sim->hold;
+        a(h.enabled,h.legacySteering,h.headingHold,h.altitudeHold,h.targetHeading,h.targetAltitude,
+          h.pitchBias,h.trimPitch,h.trimRoll,h.collective,h.forwardSpeed);
+        require(((!h.enabled && !h.legacySteering) || unit.sim->canHold() || unit.sim->expert) &&
+                abs(h.pitchBias)<=.45 && h.collective>=0 && h.collective<=1);
+        if(format>=18 && unit.sim->expert){
+            auto &p=*unit.sim->expert;
+            a(p.next,p.departing,p.rollout,p.gearRequested,p.touched);
+            require(p.next<=p.route.size());
+            if(format>=19 && p.mind){
+                auto &m=*p.mind;
+                auto &v=p.subjectVelocity;
+                a(m.skill,m.offset.x,m.offset.y,m.offset.z,m.velocity.x,m.velocity.y,m.velocity.z,
+                  m.age,m.dwell,m.confidence,p.sampleTime,v.x,v.y,v.z,p.subjectAirspeed,p.score.points,p.score.gates,p.breakDirection);
+                if(m.chase()){require(format>=21);a(p.dodge,p.breaking);require(abs(p.dodge)==1);}
+                if(m.chase() && format>=22)pilotDecision(a,m);
+                require(m.skill<=(m.chase()?fleet::PilotMind::Evade:fleet::PilotMind::Conserve) && m.age>=0 && m.age<=60 &&
+                        m.dwell>=0 && m.dwell<=60 && m.confidence>=0 && m.confidence<=1 &&
+                        p.sampleTime>=0 && p.sampleTime<.2 && p.score.gates<=p.next && p.score.points<=100*p.score.gates &&
+                        abs(p.breakDirection)==1 &&
+                        isfinite(m.offset.length()+m.velocity.length()+v.length()+p.subjectAirspeed));
+            }
+        }
+    }
+    if(format>=21 && scene.chaseCard.pursuer>=0){
+        auto &c=scene.chaseCard;
+        a(c.elapsed,c.range,c.seconds[0],c.seconds[1]);
+        require(c.elapsed>=0 && c.elapsed<=c.duration && c.range>=0 && c.seconds[0]>=0 &&
+            c.seconds[1]>=0 && c.seconds[0]+c.seconds[1]<=c.elapsed+.0001);
+        scene.courseTime=c.elapsed;
+        for(auto &unit:scene.units)unit.sim->expert->judged=!c.finished();
+    }
+    if(format>=19 && scene.precisionCourse){
+        a(scene.courseTime);
+        require(scene.courseTime>=0 && scene.courseTime<=120);
+        bool live=!scene.courseCard().finished();
+        for(auto &unit:scene.units){
+            auto &p=*unit.sim->expert;
+            p.judged=live;
+            if(format>=20)a(p.score.altitudeError,p.score.speedError);
+        }
+    }
+    if(format>=23){
+        a(scene.storeOwner,scene.storeMode,scene.selectHeld,scene.releaseHeld);
+        require(scene.storeMode>=0&&scene.storeMode<=2);
+        for(auto &unit:scene.units){
+            auto &rig=unit.sim->rig;
+            if(format<26&&rig&&rig->radar&&rig->radar->airSearch)a.match(0);
+            else recording::storeState(a,*unit.sim,true,scene.units.size(),format>=24);
+        }
+        if(format>=25)for(int i:{0,1}){
+            a(scene.storeHits[i],scene.storeBursts[i]);
+            require(scene.storeHits[i]<=scene.storeBursts[i]);
         }
     }
     if(a.reading)require(a.pos==a.data.size());

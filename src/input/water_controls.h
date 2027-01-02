@@ -58,7 +58,7 @@ struct Controls {
             scenario.east=float(sin(rad*sky.windFrom));
             scenario.north=float(cos(rad*sky.windFrom));
         }
-        windField={sky.windMode,sky.seed};
+        windField={sky.windMode,sky.seed,sky.windProfile};
         swell=initial;
         weather=base=scenario;
     }

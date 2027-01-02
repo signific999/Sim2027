@@ -6,6 +6,7 @@
 #include "src/vehicles/loading/resource.h"
 #include <iomanip>
 #include <optional>
+#include "flight_hold.h"
 #include "src/vehicles/instruments/awg9.h"
 namespace fleet
 {
@@ -18,6 +19,50 @@ struct Rig
         bool cannon=false,rotary=false;
     };
     vector<FixedGun> guns;
+    struct Store {
+        string name,label;
+        V position;
+        Q orientation{};
+        double mass=0,dragArea=0;
+        bool radar=false,attached=true;
+        shared_ptr<Rig> model;
+    };
+    vector<Store> stores;
+    static constexpr int foldCount=6;
+    static constexpr double foldWidth=.07;
+    struct Flex {
+        double slope=0,offset=0;
+        double height(double y)const{return slope*y+offset;}
+    };
+    struct DamageProfile {
+        double root=0,aft=0,nose=0,nacelleRadius=0;
+        bool jet=false,twin=false,bodyOnly=false;
+        struct Mount {V hub;int engine=-1;};
+        array<Mount,2> mounts{};
+        // Stable component keys in wing, tail, center and engine order.
+        vector<string> ids;
+        struct Surface {
+            string id;
+            enum Role { Aileron, Elevator, Rudder, Flap, Door, Wing } role=Aileron;
+            int section=-1,node=-1,panel=-1,cap=-1;
+            int folds=-1,aileron=-1;
+            int sweepNode=-1,spoiler=-1;
+            vector<pair<int,int>> members; // outboard mesh, animated source
+            bool sharedPanel=false;
+            bool owns(int i)const{
+                if(i==node||(folds>=0&&i>=folds&&i<folds+foldCount))return true;
+                for(auto &m:members)if(m.first==i)return true;
+                return false;
+            }
+            double fraction=0;
+            bool vertical=false;
+            bool removesPanel()const{return panel>=0&&!sharedPanel&&role!=Flap&&role!=Wing;}
+            V center;
+            double mass=0,span=0,chord=0;
+        };
+        vector<Surface> surfaces;
+    } damageProfile;
+    unsigned partitionNodes=0;
     Helicopter heli;
     Automobile car;
     size_t rotorMotor=0;
@@ -60,6 +105,10 @@ struct Rig
         bool hidden = false;
         Pose pose;
         int suspensionWheel = -1;
+        int motionSource=-1;
+        Flex flex;
+        double bend=0; // Local vertical shear per metre aft of the hinge.
+        bool separated=false;
     };
     struct Section
     {
@@ -93,7 +142,7 @@ struct Rig
         }
         int axis, steps, index;
         string item;
-        double visualScale = 1;
+        double visualScale = 1,travel=1;
         struct VisualMap
         {
             bool logarithmic = false;
@@ -386,7 +435,7 @@ struct Rig
         double lapse=0,ceiling=0,minDensity=0;
         bool ramDrag=false;
         struct Nozzle{V position,axis; double share,diameter=.9,visualOffset=0;};
-        double burner=0,jetHealth=1;
+        double burner=0,jetHealth=1,propHealth=1;
         vector<Nozzle> outlets;
         double capacity = 0, idlePph = 0;
         double up = 1.4, down = 1.4, idleForce = 0, egtIdle = 0, egtMil = 0, egtAb = 0;
@@ -415,6 +464,7 @@ struct Rig
     vector<Batch> batches;
     vector<Image> images, normalImages;
     vector<EngineData> engines = vector<EngineData>(2);
+    #include "src/vehicles/damage_systems.inl"
     vector<int> parent = vector<int>(3), wheelMesh{3, 3, 3};
     int bodyCount = 3;
     struct View
@@ -439,6 +489,7 @@ struct Rig
     bool cockpit = false;
     bool wheelRimsOutward = false;
     float exteriorBump = 0;
+    XMFLOAT4 paintCoat{}; // face and grazing reflectance, roughness, shader selector
     Rig() = default;
     explicit Rig(fs::path dir) : folder(dir)
     {
@@ -563,6 +614,34 @@ struct Rig
     }
     double sweep = 0, sweepRate = 0, sweepThreshold = .05, sweepLimit = 20;
     string gearName = "Gear Struts";
+    // Resolve authored targets once. Indices and switch names survive copies
+    // of a rig, unlike pointers into another vehicle's mutable state.
+    struct Auxiliary {
+        int actuator=-1;
+        string accessory;
+    };
+    array<Auxiliary,2> auxiliary{};
+    void resolveAuxiliary(const VehicleOptions &options)
+    {
+        array<Auxiliary,2> resolved{};
+        for(size_t i=0;i<resolved.size();++i){
+            auto name="Auxiliary"+to_string(i+1);
+            auto item=options.inputActions.find(name);
+            if(item==options.inputActions.end())continue;
+            auto &[fn,target]=item->second;
+            if(fn=="ToggleAccessory"){
+                if(target.empty() || !car.switches.contains(target))
+                    throw runtime_error(name+" references unknown accessory '"+target+"'");
+                resolved[i].accessory=target;
+            }else if(fn=="ToggleActuator"){
+                auto it=find_if(actuators.begin(),actuators.end(),[&](auto &a){return a.name==target;});
+                if(target.empty() || it==actuators.end())
+                    throw runtime_error(name+" references unknown actuator '"+target+"'");
+                resolved[i].actuator=int(it-actuators.begin());
+            }
+        }
+        auxiliary=move(resolved);
+    }
     Actuator *findAct(string_view name)
     {
         for (auto &a : actuators)
@@ -595,6 +674,7 @@ struct Rig
         }
     }
     struct Profile{
+        optional<FlightHold> hold;
         map<string,double> groups;
         map<int,string> motors;
         map<int,int> gears;
@@ -796,7 +876,7 @@ struct Rig
             params.x.w=1;params.y.w=float(mask | (int(params.y.w) & ~63));
         }
     }
-    void draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification = 1, bool showWheels = true);
+    void draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification = 1, bool showWheels = true, Q localOrientation = {});
 };
 } // namespace fleet
 #include "src/vehicles/loading/native_vehicle.h"

@@ -5,6 +5,15 @@ int follow = -1;
 recording::Panel tape;
 unique_ptr<pilot::Scene> playback;
 size_t lastSample=0;
+int inspected=-1;
+map<int,RECT> recordedLabels;
+bool inspecting(){
+    return tape.active() && unsigned(inspected)<tape.frame.units.size();
+}
+void clearInspection(){
+    inspected=follow=-1;
+    recordedLabels.clear();
+}
 struct TrailPoint {double time,lon,lat,alt;};
 vector<deque<TrailPoint>> trails;
 double trailTime=-1;
@@ -47,7 +56,7 @@ struct MarkerFrame {
 } frame;
 Clock::time_point lastTick;
 void toggleTape(HWND h){
-    frame={};playback.reset();follow=-1;trails.clear();trailTime=-1;
+    frame={};playback.reset();clearInspection();trails.clear();trailTime=-1;
     if(tape.window){tape.finish();return;}
     try{
         if(!tape.choose(h,false))return;
@@ -114,6 +123,15 @@ void populate()
         AppendMenu(menu, MF_STRING | (follow == int(i) ? MF_CHECKED : 0), 40000 + i, name);
     }
 }
+V positionOf(const telemetry::Vehicle &u){
+    return Chart(u.lon,u.lat).up*(v.radius()+u.alt);
+}
+void inspectRecording(int index){
+    if(!tape.active() || unsigned(index)>=tape.frame.units.size())return;
+    if(follow!=index)follow=-1;
+    inspected=tape.first=index;
+    if(tape.second==index)tape.second=(index+1)%int(tape.frame.units.size());
+}
 void select(int index)
 {
     follow = -1;
@@ -133,6 +151,25 @@ void select(int index)
            world->native->site!=siteNumber(Body(u.body),u.lat))go(index);
     }else if (int(v.c.planet) != u.body || !world)
         go(placeIndex(u.body == 0 ? "slc" : u.body == 1 ? "tycho" : "olympus"));
+    if(tape.active()){
+        inspectRecording(index);
+        v.fly=false;
+        v.focus.reset();
+        v.zoom=0;
+        double radius=playback?playback->units.at(index).sim->model.spec.bodyRadius:15.;
+        v.span=clamp(radius*2.5,15.,1500.);
+        if(v.map){
+            v.c.lon=u.lon;v.c.lat=u.lat;
+            v.c.alt=max(u.alt,world->ground(u.lon,u.lat))+v.span/.62;
+        }else{
+            v.c.yaw=u.heading+.45;
+            v.c.pitch=-.32;
+            v.orbit(positionOf(u),v.span/.62);
+            v.c.alt=max(v.c.alt,world->surfaceAt(v.c.lon,v.c.lat,v.c.alt)+v.c.clearance);
+        }
+        follow=index;
+        return;
+    }
     v.oldPitch = -65 * rad;
     v.oldYaw = 0;
     v.map = true;
@@ -143,10 +180,26 @@ void select(int index)
     v.zoom = 0;
     follow = index;
 }
+void frameRecording(){
+    if(!inspecting())return;
+    bool tracking=follow==inspected;
+    select(inspected);
+    if(!tracking)follow=-1;
+}
+void toggleTracking(){
+    if(!inspecting())return;
+    if(follow==inspected)follow=-1;
+    else select(inspected);
+}
 void update()
 {
     DWORD prev = frame.pid;
-    if(tape.stop){tape.finish();playback.reset();frame={};follow=-1;}
+    // Translate the eye by the sampled displacement, including reverse seeks.
+    // This keeps a manually chosen orbit angle and range during playback.
+    optional<V> before;
+    if(tape.active() && unsigned(follow)<frame.count && frame.vehicles[follow].body==int(v.c.planet))
+        before=positionOf(frame.vehicles[follow]);
+    if(tape.stop){tape.finish();playback.reset();frame={};clearInspection();}
     if(tape.active())try{
         auto now=Clock::now();
         tape.update(chrono::duration<double>(now-lastTick).count());lastTick=now;
@@ -160,7 +213,7 @@ void update()
             u.body=x.body;u.lon=x.lon;u.lat=x.lat;u.alt=x.alt;u.heading=x.heading;u.speed=x.speed;
         }
     }catch(const exception &e){
-        tape.finish();playback.reset();frame={};MessageBoxA(nullptr,e.what(),"Recording",MB_ICONWARNING);
+        tape.finish();playback.reset();frame={};clearInspection();MessageBoxA(nullptr,e.what(),"Recording",MB_ICONWARNING);
     }else{
         telemetry::Snapshot snap{};
         if(channel.read(snap)){
@@ -176,6 +229,10 @@ void update()
     if (follow >= 0)
     {
         auto &u = frame.vehicles[follow];
+        if(tape.active() && before && int(v.c.planet)==u.body){
+            v.position(v.eye()+(positionOf(u)-*before));
+            return;
+        }
         if (!v.map || int(v.c.planet) != u.body)
         {
             follow = -1;
@@ -211,6 +268,50 @@ bool project(const telemetry::Vehicle &u, int w, int h, POINT &pt)
         return false;
     pt = {LONG((w + h * x) * .5), LONG(h * (1 - y) * .5)};
     return true;
+}
+int recordedHit(POINT click,int width,int height,bool geometry=false){
+    if(!tape.active() || height<=0 || !connected())return -1;
+    if(markers){
+        for(auto &[index,rect]:recordedLabels)
+            if(unsigned(index)<frame.count && PtInRect(&rect,click))return index;
+        double distance=15;
+        int best=-1;
+        for(unsigned i=0;i<frame.count;i++){
+            POINT pt;
+            if(!project(frame.vehicles[i],width,height,pt))continue;
+            double d=hypot(click.x-pt.x,click.y-pt.y);
+            if(d<distance){best=int(i);distance=d;}
+        }
+        if(best>=0)return best;
+    }
+    if(!geometry || !playback || lastSample!=tape.current)return -1;
+    auto ray=v.ray((2.*click.x-width)/height,1.-2.*click.y/height);
+    int best=-1;
+    double nearest=8*v.radius();
+    for(unsigned i=0;i<frame.count;i++){
+        auto &u=frame.vehicles[i];
+        auto &sim=*playback->units[i].sim;
+        if(u.body!=int(v.c.planet) || !sim.rig)continue;
+        V offset=ray.origin-positionOf(u);
+        double extent=max(10.,double(sim.model.spec.bodyRadius)*2);
+        if(offset.cross(ray.dir).length()>extent || offset.dot(ray.dir)>extent)continue;
+        auto &mesh=sim.damage;
+        mesh.bindExterior(*sim.rig);
+        if(mesh.components.empty())continue;
+        mesh.enableMesh(*sim.rig);
+        mesh.animate(*sim.rig);
+        Chart basis(u.lon,u.lat);
+        auto local=[&](V d){
+            return sim.vehicle.body.attitude.inverse().rotate({d.dot(basis.east),d.dot(basis.north),d.dot(basis.up)});
+        };
+        fleet::VehicleDamage::Mark mark{};
+        double fraction=1;
+        if(mesh.intersect(local(offset),local(ray.dir)*nearest,fraction,mark)){
+            nearest*=fraction;
+            best=int(i);
+        }
+    }
+    return best;
 }
 int draftHit(POINT click, int width, int height)
 {
@@ -393,6 +494,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     if (msg != WM_PAINT)
         return DefWindowProc(h, msg, wp, lp);
     draftLabels.clear();
+    recordedLabels.clear();
     entryTargets.clear();
     PAINTSTRUCT ps;
     HDC screen = BeginPaint(h, &ps);
@@ -406,6 +508,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     DeleteObject(brush);
     SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
     SetBkColor(dc, RGB(15, 30, 46));
+    if(showTemperatureMap())drawTemperatureMap(dc,rc.right,rc.bottom);
     if(layoutOverlay)layoutOverlay(dc,rc.right,rc.bottom);
     vector<RECT> used;
     unsigned liveCount = markers && connected() ? frame.count : 0;
@@ -429,8 +532,10 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (!project(u, rc.right, rc.bottom, p))
             continue;
         bool selected = editing && draft[i - liveCount].selected;
+        bool reviewing = i<liveCount && inspecting() && int(i)==inspected;
         COLORREF color = entry ? RGB(255,159,222) : editing ? (selected ? RGB(255, 255, 255) : RGB(108, 246, 155))
                                  : (int(i) == frame.player ? RGB(255, 205, 70) : RGB(92, 236, 255));
+        if(reviewing)color=RGB(255,255,255);
         if(tape.active() && i<liveCount && i<trails.size()){
             auto pen=CreatePen(PS_SOLID,1,color);
             auto oldPen=SelectObject(dc,pen);
@@ -475,6 +580,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             if (IntersectRect(&hit, &prev, &label))
                 OffsetRect(&label, 0, prev.bottom - label.top + 3);
         }
+        if(i<liveCount && tape.active())recordedLabels[int(i)]=label;
         if(entry)entryTargets.push_back({int(i-firstEntry),p,label});
         if(editing && (labels || selected))draftLabels[draft[i-liveCount].index]=label;
         used.push_back(label);
@@ -502,6 +608,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                 }
             }
         }
+        if(reviewing)Ellipse(dc,p.x-11,p.y-11,p.x+12,p.y+12);
         Ellipse(dc, p.x - 5, p.y - 5, p.x + 6, p.y + 6);
         double a = u.heading - v.c.yaw;
         MoveToEx(dc, p.x, p.y, nullptr);
@@ -520,6 +627,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         }
     drawVenusEntries(dc,rc.right,rc.bottom,used);
     if(pickingStart)drawStartPreview(dc,rc.right,rc.bottom);
+    if(placingWeather())drawWeatherBrush(dc,rc.right,rc.bottom);
     BitBlt(screen, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
     DeleteObject(image);
@@ -529,7 +637,7 @@ LRESULT CALLBACK paint(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 }
 void draw(HWND parent)
 {
-    if (((!markers || !connected() || !frame.count) && draft.empty() && !layoutOverlay && !showEntries && !pickingStart) || IsIconic(GetAncestor(parent, GA_ROOT)))
+    if (((!markers || !connected() || !frame.count) && draft.empty() && !layoutOverlay && !showEntries && !pickingStart && !placingWeather() && !showTemperatureMap()) || IsIconic(GetAncestor(parent, GA_ROOT)))
     {
         if (overlay && IsWindowVisible(overlay))
             ShowWindow(overlay, SW_HIDE);

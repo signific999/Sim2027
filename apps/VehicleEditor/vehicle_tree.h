@@ -115,6 +115,7 @@ struct VehicleTree
     {
         if (!n || n->nodeType != dom::NODE_ELEMENT)
             return false;
+        if (str(n->nodeName)==L"InputActions") return true;
         auto items = n->selectNodes(L"*");
         if (!items->length)
             return str(n->nodeName) == L"GearRatios" || emptyTemplates.contains(listKey(n));
@@ -196,6 +197,14 @@ struct VehicleTree
             search += L" " + k + L" " + v;
             if (!v.empty() && (k == L"Name" || k == L"Filename" || k == L"SectionName" || k == L"MeshFile"))
                 label += L"   " + v;
+        }
+        if (tag==L"InputActions"){
+            label=L"Input actions";
+            search+=L" Input actions";
+        }
+        if (tag==L"Action" && str(n->parentNode->nodeName)==L"InputActions"){
+            label=text(n,L"@Name")+L"   →   "+text(n,L"@Function");
+            if(auto target=text(n,L"@Target");!target.empty())label+=L"   "+target;
         }
         if (isCommand(n))
         {

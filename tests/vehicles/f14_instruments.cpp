@@ -194,7 +194,8 @@ int main(int argc,char **argv)
         auto malformed = definition;
         for (auto &list : malformed.children)
             if (list.tag == "MeshList")
-                list.children.back().attrs["MinViewRange"] = limit;
+                for(auto &mesh:list.children)
+                    if(mesh.attr("Filename")=="CockpitDistant.fbx")mesh.attrs["MinViewRange"]=limit;
         try {
             legacy::assemble(file, malformed);
             throw runtime_error("Accepted invalid interior LOD interval");
@@ -223,6 +224,25 @@ int main(int argc,char **argv)
     auto renamed=legacy::assemble(file.parent_path()/"Renamed.veh",definition);
     assert(renamed.native->attitudeScreen && renamed.native->headingScreen && renamed.native->combinedAirspeed);
     assert(renamed.native->radar && renamed.native->radar->reference==90);
+    assert(renamed.native->stores.size()==6);
+    auto &stores=renamed.native->stores;
+    for(int i=0;i<6;i+=2){
+        auto &port=stores[i],&starboard=stores[i+1];
+        assert(port.attached && starboard.attached && port.radar==(i==4));
+        assert(port.model && port.model==starboard.model && port.radar==starboard.radar);
+        assert(port.position.y>0 && port.position.y==-starboard.position.y);
+    }
+    {
+        auto malformed=definition.child("Weapons");
+        for(auto &entry:malformed.children)if(entry.tag=="Missiles")
+            entry.children.at(0).attrs["MountName"]="Missing fixture station";
+        try{
+            legacy::loadMunitionStores(file,malformed,r,false);
+            throw runtime_error("Accepted unresolved missile mount");
+        }catch(const runtime_error &error){
+            if(string(error.what()).find("Missing missile mount")==string::npos)throw;
+        }
+    }
     auto invalid=definition;
     for(auto &av:invalid.children)if(av.tag=="Avionics")
         for(auto &actions:av.children)if(actions.tag=="Actions")

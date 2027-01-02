@@ -50,6 +50,8 @@ struct Assets
     map<string,vector<size_t>> lensObjects;
     map<string,string> duplicates;
     vector<int> lightSlots;
+    struct Cut {string id;int mesh;double y;int detail;string sweep,slat;};
+    vector<Cut> cuts;
     bool isCar = false, inspect = false;
     map<Binding, int> ids;
     map<pair<string,int>,V> contacts;
@@ -586,6 +588,7 @@ struct Baker
         }
     }
     set<Binding> mounted;
+    #include "wing_partition.inl"
     void bake()
     {
         DX(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)));
@@ -599,6 +602,9 @@ struct Baker
         for(auto &[key,regions]:assets.emitters)
             for(auto &region:regions)if(!region.found)
                 throw runtime_error("Unbound cruiser emitter "+key.second+" for lamp "+to_string(region.slot));
+        for(auto &cut:assets.cuts)partitionWing(cut);
+        // Append strips after all legacy wing and rib IDs for existing saves.
+        for(auto &cut:assets.cuts)splitFolds(cut);
         auto out = output(r.folder / "geometry.bin");
         UINT first = 0;
         for (auto &[key, vertices] : batches)

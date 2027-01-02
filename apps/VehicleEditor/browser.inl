@@ -1,6 +1,7 @@
 // Inspector extensions for the command-only and whole-document trees.
 VehicleTree browser;
 Node navFocus;
+#include "input_actions.inl"
 bool browsing() const
 {
     return page == Commands || page == Definition;
@@ -31,6 +32,9 @@ void makeBrowser()
     button(ArgDrop, L"Remove", 228, 610, 91);
     button(NavXML, L"Edit XML...", 12, 647, 115);
     button(NavJump, L"Show in vehicle tree", 131, 647, 188);
+    button(NavRotate,L"Rotate R",88,647,77);
+    button(NavMove,L"Move  G",131,647,91);
+    button(NavFrame,L"Frame  F",228,647,91);
     widget(NavStatus, L"STATIC", L"", 12, 686, 307, 90);
 }
 void sizeBrowser()
@@ -50,8 +54,11 @@ void sizeBrowser()
     MoveWindow(ctrl(ArgScope), 12, y + 36, 105, 170, TRUE);
     MoveWindow(ctrl(ArgAdd), 121, y + 35, 103, 29, TRUE);
     MoveWindow(ctrl(ArgDrop), 228, y + 35, 91, 29, TRUE);
-    MoveWindow(ctrl(NavXML), 12, y + 71, 115, 29, TRUE);
+    MoveWindow(ctrl(NavXML), 12, y + 71, spatialItem() ? 74 : 115, 29, TRUE);
     MoveWindow(ctrl(NavJump), 131, y + 71, 188, 29, TRUE);
+    MoveWindow(ctrl(NavRotate),163,y+71,78,29,TRUE);
+    MoveWindow(ctrl(NavMove),89,y+71,71,29,TRUE);
+    MoveWindow(ctrl(NavFrame),244,y+71,75,29,TRUE);
     MoveWindow(ctrl(NavStatus), 12, y + 109, 307, 99, TRUE);
 }
 void navDetails()
@@ -98,7 +105,14 @@ void navDetails()
         else
             info += L"\nExpand to inspect children. Edit XML for nested or structural changes.";
     }
+    if(page==Definition && n && (n==d.root() || actionRow(n))){
+        SetWindowTextW(ctrl(NavJump),L"Input actions...");
+        EnableWindow(ctrl(NavJump),TRUE);
+        if(actionRow(n))
+            info=L"Choose Input actions to assign a function. Delete removes an override. None disables an action. Physical bindings belong to the pilot.";
+    }
     SetWindowTextW(ctrl(NavStatus), info.c_str());
+    spatialSelect();
     grid();
 }
 void insertRow(int i)
@@ -219,6 +233,56 @@ void refreshBrowser()
     SendMessage(tree, WM_HSCROLL, SB_LEFT, 0);
     InvalidateRect(tree, nullptr, TRUE);
 }
+// Keep bindings and the station name in the same undo transaction.
+void renameStation(Node mount,const wstring &oldName)
+{
+    auto name=text(mount,L"@Name");
+    if(name==oldName)return;
+    if(name.find_first_not_of(L" \t\r\n")==wstring::npos)
+        throw runtime_error("Enter a nonempty mount name.");
+    auto mounts=mount->parentNode->selectNodes(L"XMLMountPoint");
+    bool stillUsed=false;
+    for(long i=0;i<mounts->length;++i){
+        Node other=mounts->item[i];
+        if(other==mount)continue;
+        auto existing=text(other,L"@Name");
+        if(existing==name)throw runtime_error("That mount name is already in use.");
+        if(existing==oldName)stillUsed=true;
+    }
+    // When renaming a copied mount, leave the original's references alone.
+    if(stillUsed || oldName.empty())return;
+    auto refs=mount->parentNode->parentNode->selectNodes(L".//@MountName");
+    for(long i=0;i<refs->length;++i){
+        Node ref=refs->item[i];
+        if(str(ref->text)==oldName)ref->text=name.c_str();
+    }
+}
+
+void changePoint(Properties::Field::Edit kind,const wstring &input)
+{
+    using Edit=Properties::Field::Edit;
+    auto point=spatialItem();
+    if(!canMove() || (kind>=Edit::Pitch && !canRotateMount()))
+        throw runtime_error("Select an editable point first.");
+    wchar_t *end=nullptr;
+    double value=wcstod(input.c_str(),&end);
+    bool parsed=end!=input.c_str();
+    while(iswspace(*end))++end;
+    if(!parsed || *end || !isfinite(value))throw runtime_error("Enter a finite number.");
+    const bool rotate=kind>=Edit::Pitch;
+    if(!rotate)value/=displayUnits::length();
+    switch(kind){
+    case Edit::Forward: point->pos.x=value;break;
+    case Edit::Left: point->pos.y=value;break;
+    case Edit::Up: point->pos.z=value;break;
+    case Edit::Pitch: point->angles.y=-value;break;
+    case Edit::Yaw: point->angles.z=-value;break;
+    case Edit::Roll: point->angles.x=value;break;
+    default: throw runtime_error("Unknown coordinate.");
+    }
+    point->write(!rotate,rotate);
+}
+
 void editBrowser(int id)
 {
     if (!d.doc)
@@ -249,6 +313,9 @@ void editBrowser(int id)
     auto prev = d.controlError;
     try
     {
+        bool station=page==Definition && n && str(n->nodeName)==L"XMLMountPoint";
+        auto priorName=station?text(n,L"@Name"):wstring{};
+        bool hadPreview=!d.model.native->stores.empty();
         int rigPage = -1;
         Node owner = n;
         if (n && str(n->nodeName) == L"Name" && str(n->parentNode->nodeName) == L"XMLActuator")
@@ -266,7 +333,9 @@ void editBrowser(int id)
             auto value = windowText(ctrl(PropertyValue));
             if (f.value == value)
                 return;
-            browser.change(f, value);
+            if(!f.node)return;
+            if(f.edit==Properties::Field::Edit::Source)browser.change(f, value);
+            else changePoint(f.edit,value);
             fieldName = f.key;
         }
         else if (listEdit)
@@ -329,9 +398,12 @@ void editBrowser(int id)
         }
         else
             return;
+        if(station && (id==UpdateValue || id==NavXML))renameStation(n,priorName);
         if (rigPage >= 0)
             references(d, rigPage, oldName, controlName(owner, rigPage));
         d.rebuild();
+        if(hadPreview && !d.storeError.empty())
+            throw runtime_error(fleet::utf8(d.storeError.c_str()));
         if (prev.empty() && !d.controlError.empty())
             throw runtime_error(fleet::utf8(d.controlError.c_str()));
         navFocus = n;
@@ -366,6 +438,11 @@ void browserAction(int id, int event)
     if (id == NavNext)
     {
         navigateFind(true);
+        return;
+    }
+    if(page==Definition && ((id==NavNew && actionRow(browser.selected())) ||
+       (id==NavJump && (actionRow(browser.selected()) || browser.selected()==d.root())))){
+        command(InputActionsMenu,0);
         return;
     }
     if (id == NavJump)

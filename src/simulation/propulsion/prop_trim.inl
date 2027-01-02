@@ -15,6 +15,7 @@ double groundPose(Vehicle &v){
 // Balance thrust at the entry airspeed, then find the throttle that sustains
 // that blade angle. Probe a copy so trim never burns fuel or imparts an impulse.
 V propTrim;
+double trimResidual=0;
 double trimPanels(Vehicle &,const Camera &,const Environment &);
 double trimProps(Vehicle &v,const Camera &origin,const Environment &env){
     if(!v.spec.panels.empty())return trimPanels(v,origin,env);

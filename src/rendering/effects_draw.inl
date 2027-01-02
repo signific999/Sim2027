@@ -1,6 +1,6 @@
 void draw(GPU &gpu,const Camera &camera){
     if(detail)treads.draw(gpu,camera);
-    if(!detail|| (pool.empty()&&jets.empty()&&lamps.empty()))return;
+    if(!detail|| (trails.empty()&&sheets.empty()&&pool.empty()&&jets.empty()&&lamps.empty()&&buildingScars.empty()))return;
     V offset=delta(camera,anchor);
     auto pack=[](V p,double w){return XMFLOAT4(float(p.x),float(p.z),float(p.y),float(w));};
     auto rgb=[](V c,double w){return XMFLOAT4(float(c.x),float(c.y),float(c.z),float(w));};
@@ -36,6 +36,14 @@ void draw(GPU &gpu,const Camera &camera){
             sprite(Glow,p+d*(length*u),d*(length*.097),r*(1-.45*u),hot,.43*(1-u)*k);
         }
     }
+    if(camera.planet==Body::Earth)for(auto &s:buildingScars){
+        if(abs(camera.lat-s.lat)>.004||abs(camera.alt-s.alt)>400)continue;
+        Camera at=camera;at.lon=s.lon;at.lat=s.lat;at.alt=s.alt;
+        V p=delta(camera,at)-offset+s.normal*.024;
+        double size=.115*sqrt(double(s.damage));
+        sprite(Scar,p,s.normal,size*1.55,{.17,.136,.104},.8);
+        sprite(Scar,p+s.normal*.004,s.normal,size,{.014,.011,.009},1.);
+    }
     for(auto &p:pool){
         double t=p.age/p.life;
         V axis=p.kind==Fragment||p.kind==Glow?p.v*.012:p.kind==Flame?Z*.36:V{};
@@ -43,12 +51,34 @@ void draw(GPU &gpu,const Camera &camera){
         // elongated axis low enough to meet the trailing contact patch.
         if(p.kind==Spray)axis=V{p.v.x,p.v.y,-.45}*min(.24,.092+.31*p.age);
         if(p.kind==Drop)axis=p.v*.005;
+        if(p.kind==Ripple||p.kind==Scar||p.kind==Foam)axis=p.v;
         double a=p.alpha*(1-t*t);
         if(p.kind==Spray || p.kind==Drop)a*=1-t;
         if(p.kind==Cloud)a*=min(1.,t*14)*(1-t);
         double phase=(p.kind==Cloud||p.kind==Flame||p.kind==Spray)?fmod(p.life*.7123+p.radius*.027,1.)*.5:0.;
+        if(p.kind==SkinChip){
+            // Aircraft velocity carries the whole fragment. Its visible
+            // length depends on sheet size and tumble, not ground speed.
+            double phaseAngle=73*p.life+p.age*(15+22*p.drag);
+            V edge{cos(phaseAngle),sin(phaseAngle),sin(phaseAngle*.73)};
+            sprite(Fragment,p.p,edge*(p.radius*1.45),p.radius*.62,
+                   p.color*(.58+.42*abs(cos(phaseAngle))),a);
+            continue;
+        }
+        if(p.kind==Column){
+            // Fast rise followed by collapse and spreading breakup.
+            double h=t<.34?1-pow(1-t/.34,2):1-pow((t-.34)/.66,2);
+            axis=p.v*(.5*h);
+            sprite(Column,p.p+axis,axis,p.radius*(.74+t),p.color,a,min(.999,t));
+            continue;
+        }
+        if(p.kind==Foam)phase=min(.999,t);
         sprite(p.kind,p.p,axis,p.radius+p.growth*p.age,p.color,a,phase);
     }
+    size_t limit=min(budget(),gpu.sprites.size()+budget()/3);
+    drawVapor([&](Kind kind,V p,V axis,double r,V color,double alpha,double phase){
+        if(gpu.sprites.size()<limit)sprite(kind,p,axis,r,color,alpha,phase);
+    });
     // Heat distorts only opaque background, then blend unlit and lit effects together.
     auto key=[](const GPU::Sprite &s){
         auto p=s.center;

@@ -22,6 +22,11 @@ inline fs::path cachePath(const Assets &a, const Rig &rig)
     add(glassKey.str());
     for(auto &key:a.emitterKeys)add("cruiser-diffuser-1:"+key);
     if(!a.replacedCargo.empty())add("replace-cargo-1:"+a.replacedCargo);
+    for(auto &cut:a.cuts){
+        ostringstream key;key<<"wing-cut-v3 "<<quoted(cut.id)<<" "<<cut.mesh<<" "<<setprecision(17)<<cut.y<<" "<<cut.detail;
+        if(!cut.sweep.empty()||!cut.slat.empty())key<<" moving-v1 "<<quoted(cut.sweep)<<" "<<quoted(cut.slat);
+        add(key.str());
+    }
     add("combiner-1");
     add(rig.optic.surface);
     add(to_string(rig.optic.material));

@@ -240,6 +240,23 @@ inline int testR44()
           gauge("EngineRPMPct").value < -65 && gauge("RotorRPMPct").value>65,"governed needles");
     cout << "ground RPM " << cold.rpm << " pitch " << cold.hubs.front().collective << endl;
     check(cold.running && abs(cold.rpm-cold.target)<5 && abs(cold.hubs.front().collective-4.4)<.001, "run-up");
+    // Exercise the same powered R44 on a two-triangle roof above the ramp.
+    float roof=float(w.ground(ground.origin.lon,ground.origin.lat)+24);
+    float lon=float(ground.origin.lon),lat=float(ground.origin.lat);
+    vector<XMFLOAT4> pad={{lon,lat,roof,13},{0,0,-14,-14},{14,-14,14,14},
+                         {lon,lat,roof,13},{0,0,-14,-14},{14,14,-14,14}};
+    w.buildings=make_shared<BuildingIndex>(pad);
+    double ramp=ground.origin.alt;
+    ground.advance(1./60,w);
+    check(abs(ground.origin.alt-ramp)<.05,"overhead roof pulled skids up");
+    double parked=ramp-w.ground(ground.origin.lon,ground.origin.lat);
+    ground.origin.alt=roof+parked+.12;
+    ground.vehicle.body.velocity.z=-.35;
+    for(int i=0;i<180;i++)ground.advance(1./60,w);
+    check(abs(ground.origin.alt-roof-parked)<.08&&ground.vehicle.body.velocity.length()<.1,
+          "rooftop skid settling");
+    check(abs(ground.rig->radarFeet*.3048-parked)<.1,"roof radar height");
+    cout<<"R44 settled "<<ground.origin.alt-roof<<" m above roof"<<endl;
     start = ground.origin.alt;
     for (int i = 0; i < 360; i++)
     {
@@ -257,7 +274,10 @@ inline int testR44()
     for (int i = 0; i < 60; i++)
         flight.advance(1. / 60, w);
     check(h.rpm < governed - 5, "manual throttle");
-    cout << "R44 lift-off " << ground.origin.alt - start << " m above ramp, " << power.rpm << " rpm" << endl;
+    cout << "R44 lift-off " << ground.origin.alt - start << " m above roof, " << power.rpm << " rpm" << endl;
+    ground.origin.translate(30,0);
+    ground.advance(1./60,w);
+    check(ground.rig->radarFeet*.3048>24,"roof extended beyond edge");
     return 0;
 }
 } // namespace fleet

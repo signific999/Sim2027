@@ -4,16 +4,67 @@
 #include "flight_lab.h"
 #include "src/input/controls.h"
 #include "src/world/session.h"
+#include "src/input/vehicle_actions.h"
 #include "src/rendering/vehicles/vehicle_viewport.h"
 #include "launcher_map.h"
 #include <iomanip>
+#include "src/audio/output_device.h"
 #include <commctrl.h>
+#include <commdlg.h>
+#include "src/input/controller_registry.h"
 #pragma comment(                                                                                                       \
     linker,                                                                                                            \
     "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 namespace launcher
 {
+struct SoundDialog {
+    sounddevice::Preferences prefs=sounddevice::load();
+    vector<sounddevice::Device> devices=sounddevice::devices();
+
+    static INT_PTR CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
+        if(msg==WM_INITDIALOG){
+            SetWindowLongPtr(w,DWLP_USER,lp);
+            auto &dialog=*reinterpret_cast<SoundDialog*>(lp);
+            for(int mode=0;mode<2;mode++){
+                HWND box=GetDlgItem(w,1501+mode);
+                auto add=[&](const wchar_t *name){return SendMessageW(box,CB_ADDSTRING,0,(LPARAM)name);};
+                auto &choice=dialog.prefs.ids[mode];
+                add(L"Windows default");
+                add(L"No sound");
+                int selected=choice.empty()?0:choice=="off"?1:-1;
+                for(auto &d:dialog.devices){
+                    int index=int(add(d.name.c_str()));
+                    if(fleet::utf8(d.id.c_str())==choice)selected=index;
+                }
+                if(selected<0)selected=int(add(L"Saved device unavailable (using Windows default)"));
+                SendMessage(box,CB_SETCURSEL,selected,0);
+            }
+            return TRUE;
+        }
+        if(msg!=WM_COMMAND)return FALSE;
+        if(LOWORD(wp)==IDCANCEL){EndDialog(w,0);return TRUE;}
+        if(LOWORD(wp)!=IDOK)return FALSE;
+        auto &dialog=*reinterpret_cast<SoundDialog*>(GetWindowLongPtr(w,DWLP_USER));
+        auto updated=dialog.prefs;
+        for(int mode=0;mode<2;mode++){
+            int index=int(SendDlgItemMessage(w,1501+mode,CB_GETCURSEL,0,0));
+            if(index==0)updated.ids[mode].clear();
+            else if(index==1)updated.ids[mode]="off";
+            else if(index>=2 && size_t(index-2)<dialog.devices.size())
+                updated.ids[mode]=fleet::utf8(dialog.devices[index-2].id.c_str());
+        }
+        auto path=sounddevice::file();
+        error_code ec;
+        filesystem::create_directories(path.parent_path(),ec);
+        ofstream out(path);
+        updated.write(out);
+        out.close();
+        if(!out)MessageBoxW(w,L"Cannot save sound settings.",L"Sim2027",MB_ICONERROR);
+        else EndDialog(w,1);
+        return TRUE;
+    }
+};
 inline int sel(HWND w, int id)
 {
     return int(SendDlgItemMessage(w, id, CB_GETCURSEL, 0, 0));
@@ -30,46 +81,258 @@ inline void append(HWND w, int id, const string &text)
 {
     SendDlgItemMessageA(w, id, CB_ADDSTRING, 0, (LPARAM)text.c_str());
 }
-inline string sourceName(const string &key)
+inline int bindingMask(const string &id)
 {
-    if (key.empty())
+    return id.size()>5 && id.starts_with("mod") && id[4]==':' && id[3]>='1' && id[3]<='7' ? id[3]-'0' : 0;
+}
+inline string modifiedSource(int mask, const string &id)
+{
+    return id.empty() || !mask ? id : "mod"+to_string(mask)+":"+id;
+}
+inline constexpr const char *modifiers[]={"None","Shift","Ctrl","Ctrl + Shift","Alt","Shift + Alt","Ctrl + Alt","Ctrl + Shift + Alt"};
+inline string sourceName(const string &id)
+{
+    if (id.empty())
         return "Unassigned";
+    auto key=input::baseBinding(id);
+    int mask=bindingMask(id);
     for (auto &g : input::groups)
         for (auto &item : g.controls)
             if (item.code == key)
-                return item.label;
+                return mask ? string(modifiers[mask])+" + "+item.label : item.label;
     return "Device disconnected";
 }
+#include "controller_calibration.inl"
+#include "controller_setup.inl"
+
 struct Mapper
 {
-    input::Mapping draft = input::bindings;
+    input::ControllerRegistry registry=input::controllerRegistry;
+    void setUp(HWND w,int device){
+        stop(w);
+        if(monitor)DestroyWindow(monitor);
+        auto before=pending.global;
+        bool changed=setupController(w,device,registry,pending);
+        input::activate(w,true);
+        if(changed){
+            registry.detect(pending);
+            int first=-1;
+            for(int a=0;a<input::Count;++a)if(before[a]!=pending.global[a]){first=a;break;}
+            if(before[input::Steering]!=pending.global[input::Steering])first=input::Steering;
+            if(first>=0){
+                level=0;
+                choose(w,1110,0);
+                draft=pending.global;
+                clearFilters(w);
+                choose(w,1119,category(first));
+                list(w);
+                auto it=find(rows.begin(),rows.end(),first);
+                if(it!=rows.end())SendDlgItemMessage(w,1100,LB_SETCURSEL,it-rows.begin(),0);
+                choose(w,1101,0);
+            }else{
+                draft=pending.resolve(context,level);
+                list(w);
+            }
+        }
+        update(w);
+        if(changed)SetDlgItemTextA(w,1116,"Controller setup updated the draft. Choose Save below to keep your changes.");
+    }
+    void chooseController(HWND w){
+        if(input::sticks.empty()){
+            MessageBoxA(w,"Connect a joystick, throttle, pedals, racing wheel or gamepad.","Controller setup",MB_OK);
+            return;
+        }
+        int item=1;
+        if(input::sticks.size()>1){
+            HMENU menu=CreatePopupMenu();
+            if(!menu)throw runtime_error("Could not create device menu");
+            for(int i=0;i<int(input::sticks.size());++i){
+                auto &j=input::sticks[i];
+                auto text=input::groups.at(i+2).name+"   /   "+j.product;
+                if(registry.unseen(i,pending))text+="   (new)";
+                else if(registry.devices.contains(j.prefix) && registry.devices.at(j.prefix).ignored)text+="   (ignored)";
+                AppendMenuA(menu,MF_STRING,i+1,text.c_str());
+            }
+            RECT button;
+            GetWindowRect(GetDlgItem(w,1126),&button);
+            item=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_BOTTOMALIGN,button.left,button.top,0,w,nullptr);
+            DestroyMenu(menu);
+        }
+        if(item)setUp(w,item-1);
+    }
+    void rescan(HWND w){
+        stop(w);
+        input::enumerate();
+        input::refreshControllers();
+        registry.detect(pending);
+        draft=pending.resolve(context,level);
+        list(w);
+        devices(w);
+    }
+    // Edit a snapshot so Cancel rolls back edits across all four scopes.
+    input::Profiles pending=input::profiles;
+    input::Context context;
+    input::Mapping draft{};
+    string vehicle;
+    int level=0;
+    vector<int> levels, rows;
+    array<bool,input::Count> lit{};
+    array<bool,input::Count> available{};
+    static constexpr const char *scopeNames[]={"Global","Category","Family","Variant"};
+
+    explicit Mapper(const string &id):context(input::contextFor(id)), vehicle(id)
+    {
+        draft=pending.resolve(context,level);
+        for(int i=0;i<input::Count;++i)
+            available[i]=vehicle.empty() || context.supports(i);
+    }
+    void configure(HWND w)
+    {
+        for(int i=0;i<4;i++)
+            if(!i || !context.scopes[i].empty()){
+                levels.push_back(i);
+                auto key=context.scopes[i];
+                auto prefix=string(scopeNames[i])+":";
+                if(key.starts_with(prefix))key.erase(0,prefix.size());
+                append(w,1110,i ? string(scopeNames[i])+"  /  "+key : "Global  /  All vehicles");
+            }
+        choose(w,1110,0);
+        for(auto category:categories)append(w,1119,category);
+        choose(w,1119,0);
+        for(auto text:{"All assignments","Assigned","Unassigned"})append(w,1120,text);
+        choose(w,1120,0);
+        SendDlgItemMessageW(w,1117,EM_SETCUEBANNER,TRUE,(LPARAM)L"Action, function or button");
+        SetDlgItemTextA(w,1123,vehicle.empty()?"No vehicle":vehicle.c_str());
+        CheckDlgButton(w,1114,vehicle.empty()?BST_UNCHECKED:BST_CHECKED);
+        for(auto mod:modifiers)append(w,1113,mod);
+        EnableWindow(GetDlgItem(w,1114),!vehicle.empty());
+        if(!vehicle.empty())
+            SetWindowTextA(w,("Input mappings  /  "+vehicle).c_str());
+        list(w);
+    }
+#include "mapper_search.inl"
+#include "device_monitor.inl"
+    void draw(const DRAWITEMSTRUCT &d)
+    {
+        if(d.itemID>=rows.size())return;
+        auto a=rows[d.itemID];
+        bool selected=d.itemState&ODS_SELECTED;
+        auto dc=d.hDC;
+        int saved=SaveDC(dc);
+        FillRect(dc,&d.rcItem,GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+        SetBkMode(dc,TRANSPARENT);
+        SetTextColor(dc,GetSysColor(selected ? COLOR_HIGHLIGHTTEXT : available[a] ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT));
+        auto r=d.rcItem;
+        if(lit[a]){
+            RECT mark{r.left+2,r.top+2,r.left+6,r.bottom-2};
+            SetDCBrushColor(dc,selected ? RGB(144,255,189) : RGB(0,137,83));
+            FillRect(dc,&mark,(HBRUSH)GetStockObject(DC_BRUSH));
+        }
+        r.left+=10;
+        r.right-=3;
+        auto size=SendMessage(d.hwndItem,LB_GETTEXTLEN,d.itemID,0);
+        if(size>0){
+            string label(size_t(size)+1,'\0');
+            SendMessageA(d.hwndItem,LB_GETTEXT,d.itemID,(LPARAM)label.data());
+            DrawTextA(dc,label.c_str(),-1,&r,DT_NOPREFIX|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+        }
+        if(d.itemState&ODS_FOCUS)DrawFocusRect(dc,&d.rcItem);
+        RestoreDC(dc,saved);
+    }
+    void assign(HWND w,const string &id)
+    {
+        int a=action(w);
+        if(a>=input::NormalHatUp && a<=input::OrbitHatLeft && id.ends_with("p*")){
+            int base=a>=input::OrbitHatUp?input::OrbitHatUp:input::NormalHatUp;
+            for(int d=0;d<4;++d){
+                auto &row=draft[base+d];
+                row.at(sel(w,1101))=id.substr(0,id.size()-1)+to_string(d);
+                if(!level)registry.manual(base+d);
+                pending.set(context,level,base+d,row);
+            }
+        }else{
+            if(!level)registry.manual(a);
+            slot(w)=id;
+            pending.set(context,level,a,draft[a]);
+        }
+        list(w);
+        update(w);
+    }
+    void refreshScope(HWND w)
+    {
+        level=levels.at(sel(w,1110));
+        draft=pending.resolve(context,level);
+        list(w);
+        update(w);
+    }
     int ticks = 0;
     vector<pair<string, double>> baseline;
     string lastReading;
     vector<string> sourceCodes;
     void preview(HWND w)
     {
-        bool active = GetForegroundWindow() == w;
+        if(!IsWindowEnabled(w))return;
+        HWND front=GetForegroundWindow();
+        bool active=front==w || (monitor && front==monitor);
+        if(monitor && active && monitorFocus!=front){
+            input::activate(front,true);
+            monitorFocus=front;
+        }
         input::pollDevices(active);
+        if(monitor)monitorSample();
+        if(rows.empty())return;
         auto &id = slot(w);
+        auto base=input::baseBinding(id);
+        // Preview the unsaved scope with the same chord priority as mapActions().
+        int held=active ? (GetAsyncKeyState(VK_SHIFT)<0)+2*(GetAsyncKeyState(VK_CONTROL)<0)+
+                        4*(GetAsyncKeyState(VK_MENU)<0) : 0;
+        auto reading=[&](int a,const string &key,double *raw=nullptr){
+            if(held && !bindingMask(key)){
+                auto chord=modifiedSource(held,key);
+                for(auto &pair:draft)
+                    if(find(pair.begin(),pair.end(),chord)!=pair.end())return 0.;
+            }
+            return input::actionReading(a,key,active,raw,registry.calibrations);
+        };
+        // Highlight live rows without changing the selection or its slot.
+        auto box=GetDlgItem(w,1100);
+        int start=int(SendMessage(box,LB_GETTOPINDEX,0,0));
+        RECT bounds;
+        GetClientRect(box,&bounds);
+        for(int i=max(start,0);i<int(rows.size());i++){
+            RECT row;
+            if(SendMessage(box,LB_GETITEMRECT,i,(LPARAM)&row)==LB_ERR)break;
+            if(row.top>=bounds.bottom)break;
+            int a=rows[i];
+            int chosen=input::preferredAxis(draft[a]);
+            bool pressed=active && any_of(draft[a].begin(),draft[a].end(),[&](const auto &key){
+                return (chosen<0 || &key==&draft[a][chosen]) && !key.empty() && abs(reading(a,key))>.5;
+            });
+            if(lit[a]!=pressed){
+                lit[a]=pressed;
+                InvalidateRect(box,&row,FALSE);
+            }
+        }
         string text;
         if (!active)
             text = "Preview paused";
         else if (id.empty())
             text = "Select an input to preview its value.";
-        else if (id.starts_with("xr"))
+        else if (base.starts_with("xr"))
             text = "OpenXR input is available in VR.";
-        else if (id.starts_with("joy") && none_of(input::sticks.begin(), input::sticks.end(),
-                                                  [&](auto &j) { return j.live && id.starts_with(j.prefix); }))
+        else if (base.starts_with("joy") && none_of(input::sticks.begin(), input::sticks.end(),
+                                                  [&](auto &j) { return j.live && base.starts_with(j.prefix); }))
             text = "Device unavailable";
         else
         {
             double raw = 2;
-            double mapped = input::actionReading(action(w), id, true, &raw);
+            double mapped = reading(action(w), id, &raw);
             auto &pair = draft.at(action(w));
             double output = 0;
+            int selected=input::preferredAxis(pair);
             for (auto &binding : pair)
-                output = input::combined(action(w), output, input::actionReading(action(w), binding, true));
+                if(!binding.empty() && (selected<0 || &binding==&pair[selected]))
+                    output = input::combined(action(w), output, reading(action(w),binding));
             char line[120];
             if (raw <= 1)
                 sprintf_s(line, "Axis %+.2f     Mapped %.2f     Action %.2f", raw, mapped, output);
@@ -93,7 +356,7 @@ struct Mapper
     bool fullAxis(HWND w)
     {
         auto i = action(w);
-        return input::centered(i) || (i>=input::PropLeftPower && i<=input::PropPanel) ||
+        return input::centered(i) || i==input::PowerLever || (i>=input::PropLeftPower && i<=input::PropPanel) ||
                i == input::Clutch || i == input::Brake || i == input::WheelBrake ||
                i == input::Accelerator || i == input::CarBrake || i == input::Throttle || i == input::EngineLever ||
                i == input::Collective || i == input::LeftToe || i == input::RightToe;
@@ -117,6 +380,14 @@ struct Mapper
         SetDlgItemTextA(w, 1106, prompt.c_str());
         SetTimer(w, 1, 25, nullptr);
     }
+    double detectionLevel(const string &id)const{
+        if(id.starts_with("joy") && (id.ends_with("+") || id.ends_with("-"))){
+            double signedValue=2;
+            input::read(id,true,&signedValue,registry.calibrations);
+            if(signedValue<=1)return id.ends_with("-")?-signedValue:signedValue;
+        }
+        return input::read(id,true,nullptr,registry.calibrations);
+    }
     void tick(HWND w)
     {
         if (!ticks)
@@ -135,7 +406,7 @@ struct Mapper
                 {
                     auto &id = control.code;
                     if (!id.starts_with("xr") && !id.ends_with("reverse") && !id.ends_with("full"))
-                        baseline.emplace_back(id, input::read(id, true));
+                        baseline.emplace_back(id,detectionLevel(id));
                 }
         }
         for (auto &[id, start] : baseline)
@@ -144,10 +415,10 @@ struct Mapper
             // still be selected explicitly from the keyboard/mouse list.
             if (id == "k1")
                 continue;
-            double now = input::read(id, true);
+            double now=detectionLevel(id);
             double delta = now - start;
             bool axis = id.starts_with("joy") && (id.back() == '+' || id.back() == '-');
-            if (delta > .32 || (axis && delta < -.32))
+            if (axis ? abs(delta)>.10 : delta>.32)
             {
                 string binding = id;
                 if (delta < 0)
@@ -156,9 +427,8 @@ struct Mapper
                     continue;
                 if (axis && fullAxis(w))
                     binding = binding.substr(0, binding.size() - 1) + (binding.back() == '+' ? "full" : "reverse");
-                slot(w) = binding;
                 stop(w);
-                update(w);
+                assign(w,modifiedSource(sel(w,1113),binding));
                 return;
             }
         }
@@ -166,7 +436,7 @@ struct Mapper
     }
     int action(HWND w)
     {
-        return int(SendDlgItemMessage(w, 1100, LB_GETCURSEL, 0, 0));
+        return rows.at(SendDlgItemMessage(w, 1100, LB_GETCURSEL, 0, 0));
     }
     string &slot(HWND w)
     {
@@ -186,25 +456,48 @@ struct Mapper
                     !(c.code.starts_with("xr") && (c.code.ends_with("+") || c.code.ends_with("-"))))
                     continue;
             }
+            if(action(w)>=input::NormalHatUp && action(w)<=input::OrbitHatLeft &&
+               (c.code.starts_with("joy") || c.code.starts_with("anyhat")) && c.code.ends_with("p0")){
+                sourceCodes.push_back(c.code.substr(0,c.code.size()-1)+"*");
+                append(w,1103,"All four directions - "+c.label.substr(0,c.label.size()-3));
+            }
             sourceCodes.push_back(c.code);
             append(w, 1103, c.label);
         }
     }
-    void update(HWND w)
+    void update(HWND w,bool follow=true)
     {
+        for(int id:{1101,1102,1103,1104,1108,1113})EnableWindow(GetDlgItem(w,id),!rows.empty());
+        if(rows.empty()){
+            for(int id:{1101,1103})clear(w,id);
+            choose(w,1102,-1);
+            EnableWindow(GetDlgItem(w,1115),FALSE);
+            for(int id:{1106,1109,1112,1116,1124})SetDlgItemTextA(w,id,"");
+            SetDlgItemTextA(w,1111,located.empty()?"No matching actions.":"Unassigned input. Pick a category or type in Search to browse actions again.");
+            lastReading.clear();
+            return;
+        }
         auto &m = draft.at(action(w));
         int current = sel(w, 1101);
         clear(w, 1101);
-        append(w, 1101, "Primary     /     " + sourceName(m[0]));
-        append(w, 1101, "Alternate     /     " + sourceName(m[1]));
+        auto axisName=[](const string &key){
+            for(auto &j:input::sticks)if(key.starts_with(j.prefix))return j.name+" / "+sourceName(key);
+            return sourceName(key);
+        };
+        append(w, 1101, "Primary     /     " + axisName(m[0]));
+        int chosen=input::preferredAxis(m);
+        append(w,1101,string(chosen<0?"Alternate":chosen==1?"Fallback (active)":"Fallback")+"     /     "+axisName(m[1]));
         if (!m[2].empty() || !m[3].empty())
         {
             append(w, 1101, "Extra 1     /     " + sourceName(m[2]));
             append(w, 1101, "Extra 2     /     " + sourceName(m[3]));
         }
         choose(w, 1101, clamp(current, 0, m[2].empty() && m[3].empty() ? 1 : 3));
+        if(follow)selectMatch(w);
         int device = input::centered(action(w)) ? (input::groups.size() > 2 ? 2 : 1) : 0;
-        auto &code = slot(w);
+        auto &id = slot(w);
+        auto code=input::baseBinding(id);
+        choose(w,1113,bindingMask(id));
         for (int i = 0; i < int(input::groups.size()); i++)
         {
             auto &g = input::groups[i];
@@ -216,52 +509,281 @@ struct Mapper
         sources(w);
         auto selected = find(sourceCodes.begin(), sourceCodes.end(), code);
         choose(w, 1103, selected == sourceCodes.end() ? -1 : int(selected - sourceCodes.begin()));
+        int a=action(w);
+        int source=0,effective=0;
+        for(int candidate:levels){
+            if(candidate && pending.overridden(context,candidate,a)){
+                effective=candidate;
+                if(candidate<=level)source=candidate;
+            }
+        }
+        string origin=source==level ? (level ? "Override" : "Global binding") :
+                                      string("Inherited from ")+scopeNames[source];
+        if(!source && pending.underlying.contains(a))origin="Automatic";
+        SetDlgItemTextA(w,1112,origin.c_str());
+        EnableWindow(GetDlgItem(w,1115),level && source==level);
+        auto function=vehicle.empty() ? "Select a vehicle in the launcher to preview its controls." :
+                    !available[a] ? "Unavailable on "+vehicle : vehicle+"  /  "+effect(a);
+        auto resolved=pending.resolve(context);
+        string finalBinding=string("Effective assignment  /  ")+scopeNames[effective]+"\r\n";
+        if(!available[a])finalBinding+="Inactive on this vehicle";
+        else if(shadowed(a,resolved))finalBinding+="Inactive here. A dedicated control takes priority.";
+        else {
+            string names;
+            for(auto &key:resolved[a])if(!key.empty()){
+                if(!names.empty())names+="   /   ";
+                int selected=input::preferredAxis(resolved[a]);
+                if(selected>=0)names+=(&key==&resolved[a][selected]?"Active: ":"Standby: ");
+                names+=axisName(key);
+            }
+            finalBinding+=names.empty()?"Unassigned":names;
+        }
+        if((a==input::SeatNext||a==input::SeatPrevious) && !vehicle.empty() && available[a]){
+            auto active=input::routed(context,resolved);
+            if(resolved[a]!=active[a]){
+                function+="\r\nMissile release takes priority on a shared binding.";
+                finalBinding=string("Effective assignment  /  ")+scopeNames[effective]+"\r\n";
+                for(auto &key:active[a])if(!key.empty())finalBinding+=sourceName(key)+"  ";
+                if(a==input::SeatNext)finalBinding+="Shift + F1 (camera shortcut)";
+                else if(active[a]==input::Slots{})finalBinding+="Unassigned";
+            }
+        }
+        if(effective>level)function+="\r\nA more specific assignment overrides this row.";
+        SetDlgItemTextA(w,1124,finalBinding.c_str());
+        SetDlgItemTextA(w,1111,function.c_str());
+
         string used;
-        if (!code.empty())
-            for (int i = 0; i < input::Count; i++)
-                if (i != action(w) && find(draft[i].begin(), draft[i].end(), code) != draft[i].end())
-                {
-                    used = "Also assigned to " + string(input::actions[i].name);
-                    break;
+        int conflicts=0;
+        int dest=context.route[a];
+        if(available[a] && dest!=a && (input::centered(a) || a==input::PowerLever) &&
+           (!resolved[dest][0].empty() || !resolved[dest][1].empty()))
+            used=string(input::actions[dest].name)+" takes priority. Clear its slots in that row to use this shared axis.";
+        else if(a==input::GunSafety && available[a] &&
+                any_of(resolved[input::ArmSwitch].begin(),resolved[input::ArmSwitch].end(),[](auto &s){return !s.empty();}))
+            used="The maintained master arm switch takes priority. Clear its bindings to use this toggle.";
+        else if(!id.empty() && available[a] && effective<=level){
+            auto routed=input::routed(context,resolved);
+            for(int i=0;i<input::Count;++i)
+                if(i!=dest && available[i] && find(routed[i].begin(),routed[i].end(),id)!=routed[i].end()){
+                    if(conflicts<2)used+=(conflicts ? ", " : "Also assigned to: ")+string(input::actions[i].name);
+                    ++conflicts;
                 }
-        if (auto axis = input::centered(action(w)))
-            used = string(axis->prompt) + " for +1. Use full or reverse. Use directional rows for keys. " + used;
-        if (used.empty())
-            used = to_string(input::sticks.size()) + " DirectInput devices found. OpenXR bindings are available in VR.";
-        SetDlgItemTextA(w, 1106, used.c_str());
+        }
+        if(conflicts>2)used+=" and "+to_string(conflicts-2)+" more";
+        if(used.empty())used=level ? "Editing either slot overrides this action here. Inherit action restores both slots." :
+                                     "Changes apply to all vehicles unless an action has a more specific override.";
+        SetDlgItemTextA(w,1106,used.c_str());
+        string hint="Select a modifier, then detect the button or key alone. Green marks indicate live inputs.";
+        if(auto axis=input::centered(a))
+            hint=string(axis->prompt)+" for +1. Use full or reverse. Use directional rows for keys.";
+        else if(fullAxis(w))
+            hint="For pedals and levers, use full or reverse and verify 0.00 at minimum.";
+        else if(a==input::ArmSwitch)
+            hint="Use a maintained switch. For a momentary button use the safety toggle.";
+        SetDlgItemTextA(w,1116,hint.c_str());
     }
     void devices(HWND w)
     {
         input::activate(w, true);
+        monitorFocus=w;
+        if(monitor)monitorDevices();
         clear(w, 1102);
         for (auto &g : input::groups)
             append(w, 1102, g.name);
         update(w);
     }
+    // Drive the real dialog without showing it or saving the actor profile.
+    static void smokeTest()
+    {
+        Mapper m("F14B");
+        auto before=m.draft;
+        auto w=CreateDialogParamA(GetModuleHandle(nullptr),MAKEINTRESOURCEA(102),nullptr,proc,(LPARAM)&m);
+        if(!w)throw runtime_error("Input mapping dialog resource missing");
+        struct Cleanup {HWND window; ~Cleanup(){DestroyWindow(window);}} cleanup{w};
+        calibrationTest();
+        controllerSetupTest(w);
+        input::testControllerCatalog();
+#include "tests/integration/controller_registry.inl"
+        cout<<"Controller dialogs, calibration, template export and recognition passed"<<endl;
+        auto notify=[&](int id,int event=BN_CLICKED){
+            SendMessage(w,WM_COMMAND,MAKEWPARAM(id,event),(LPARAM)GetDlgItem(w,id));
+        };
+        if(m.levels.size()<2 || !m.available[input::PrimaryTrigger])
+            throw runtime_error("F-14B scope or primary trigger missing");
+        choose(w,1110,int(m.levels.size())-1);
+        notify(1110,CBN_SELCHANGE);
+        CheckDlgButton(w,1114,BST_CHECKED);
+        notify(1114);
+        auto it=find(m.rows.begin(),m.rows.end(),input::PrimaryTrigger);
+        if(it==m.rows.end())throw runtime_error("Available filter lost trigger");
+        SendDlgItemMessage(w,1100,LB_SETCURSEL,it-m.rows.begin(),0);
+        notify(1100,LBN_SELCHANGE);
+        choose(w,1101,0);
+        notify(1101,CBN_SELCHANGE);
+        notify(1104);
+        choose(w,1102,0);
+        notify(1102,CBN_SELCHANGE);
+        choose(w,1113,2);
+        auto key=find(m.sourceCodes.begin(),m.sourceCodes.end(),"k65");
+        if(key==m.sourceCodes.end())throw runtime_error("Keyboard source missing");
+        choose(w,1103,int(key-m.sourceCodes.begin()));
+        notify(1103,CBN_SELCHANGE);
+        if(m.slot(w)!="mod2:k65" || !IsWindowEnabled(GetDlgItem(w,1115)))
+            throw runtime_error("Could not override trigger with chord");
+        notify(1115);
+        if(m.pending.overridden(m.context,m.level,input::PrimaryTrigger))
+            throw runtime_error("Inherit action did not remove override");
+        choose(w,1110,0);
+        notify(1110,CBN_SELCHANGE);
+        if(m.draft!=before)throw runtime_error("Scope override leaked to global mappings");
+        SetDlgItemTextA(w,1117,"impossible action name");
+        if(!m.rows.empty()||IsWindowEnabled(GetDlgItem(w,1108)))throw runtime_error("Empty filter failed");
+        SetDlgItemTextA(w,1117,"primary trigger");
+        if(m.rows.size()!=1||m.action(w)!=input::PrimaryTrigger)throw runtime_error("Trigger search failed");
+        m.clearFilters(w);
+        choose(w,1119,3);
+        notify(1119,CBN_SELCHANGE);
+        if(m.rows.empty()||m.category(m.action(w))!=3)throw runtime_error("Radar category failed");
+        m.draft[input::PrimaryTrigger][1]="mod2:k65";
+        m.pending.set(m.context,0,input::PrimaryTrigger,m.draft[input::PrimaryTrigger]);
+        auto unchanged=m.draft;
+        m.clearFilters(w,"k65");
+        if(find(m.rows.begin(),m.rows.end(),input::PrimaryTrigger)==m.rows.end() || m.draft!=unchanged ||
+           physical("joy{test}/4reverse")!=physical("joy{test}/4+"))throw runtime_error("Locate failed");
+        m.pending.set(m.context,2,input::PrimaryTrigger,{"k66"});
+        m.clearFilters(w,"k66");
+        if(find(m.rows.begin(),m.rows.end(),input::PrimaryTrigger)==m.rows.end() || m.draft!=unchanged)
+            throw runtime_error("Locate missed the active family override");
+        auto pos=find(m.rows.begin(),m.rows.end(),input::PrimaryTrigger)-m.rows.begin();
+        SendDlgItemMessage(w,1100,LB_SETCURSEL,pos,0);
+        notify(1100,LBN_SELCHANGE);
+        char summary[512]{};
+        GetDlgItemTextA(w,1124,summary,sizeof(summary));
+        if(!strstr(summary,"Family") || m.effect(input::PrimaryTrigger).find("infrared")==string::npos)
+            throw runtime_error("Vehicle effect missing");
+        m.clearFilters(w,"joy{missing}/123");
+        if(!m.rows.empty())throw runtime_error("Unmapped control reported as assigned");
+        choose(w,1119,7);
+        notify(1119,CBN_SELCHANGE);
+        if(!m.located.empty() || find(m.rows.begin(),m.rows.end(),input::Steering)==m.rows.end())
+            throw runtime_error("Driving list still filtered by previous Locate");
+        m.clearFilters(w);
+        if(m.rows.size()!=input::Count)throw runtime_error("Missing category rows");
+        SetDlgItemTextA(w,1117,"normal pov up");
+        if(m.rows.size()!=1 || m.action(w)!=input::NormalHatUp)throw runtime_error("POV search");
+        choose(w,1101,1);
+        choose(w,1102,0);
+        notify(1102,CBN_SELCHANGE);
+        auto hat=find(m.sourceCodes.begin(),m.sourceCodes.end(),"anyhatp*");
+        if(hat==m.sourceCodes.end())throw runtime_error("Whole hat missing");
+        choose(w,1113,0);
+        choose(w,1103,int(hat-m.sourceCodes.begin()));
+        notify(1103,CBN_SELCHANGE);
+        for(int d=0;d<4;++d)
+            if(m.draft[input::NormalHatUp+d][1]!="anyhatp"+to_string(d))throw runtime_error("Whole hat assignment");
+        m.clearFilters(w,"joy{test}/"+to_string(DIJOFS_POV(0))+"p1");
+        if(find(m.rows.begin(),m.rows.end(),input::NormalHatRight)==m.rows.end())
+            throw runtime_error("Automatic POV locate");
+        m.clearFilters(w);
+        m.openMonitor(w,false);
+        input::sticks.emplace_back();
+        input::groups.push_back({"Monitor fixture",{}});
+        auto &test=input::sticks.back();
+        test.prefix="joy{fixture}/";
+        test.live=true;
+        test.axes={DIJOFS_X};
+        test.hats={DIJOFS_POV(0)};
+        test.buttons={DIJOFS_BUTTON(6),DIJOFS_BUTTON(7)};
+        test.state.rgdwPOV[0]=0xffff;
+        auto code=test.prefix+to_string(DIJOFS_BUTTON(6));
+        m.draft[input::PrimaryTrigger]={"mod1:"+code};
+        m.pending.set(m.context,0,input::PrimaryTrigger,m.draft[input::PrimaryTrigger]);
+        auto snapshot=m.draft;
+        auto savedLayers=m.pending.layers;
+        m.monitorPrefix=test.prefix;
+        m.monitorDevices();
+        Locator capture;
+        test.live=false;
+        capture.movement();
+        test.live=true;
+        test.state.rgbButtons[7]=128;
+        capture.movement();
+        test.state.lX=-800;
+        if(capture.movement()!=test.prefix+"0full")throw runtime_error("Small steering input missed");
+        Locator firstPacket;
+        test.axes={DIJOFS_X,DIJOFS_Y,DIJOFS_Z};
+        test.state.lX=0;
+        firstPacket.movement();
+        test.state.lX=1012;
+        test.state.lY=test.state.lZ=10000;
+        if(firstPacket.movement()!=test.prefix+"0full")throw runtime_error("Steering masked by initial pedal values");
+        test.axes={DIJOFS_X};
+        test.state.rgbButtons[7]=0;
+        test.state.lX=7000;
+        m.monitorSample();
+        if(m.latest!=0 || m.tiles.size()!=7 || m.tiles[0].raw!=7000)throw runtime_error("Axis monitor failed");
+        test.state.rgdwPOV[0]=4500;
+        m.monitorSample();
+        if(!m.tiles[1].active || !m.tiles[2].active)throw runtime_error("Hat monitor failed");
+        test.state.rgbButtons[6]=128;
+        m.monitorSample();
+        if(m.latest!=5 || !m.tiles[5].active || m.monitorText.find("Shift +")==string::npos ||
+           m.monitorText.find("overridden")==string::npos)throw runtime_error("Button monitor failed");
+        test.state.rgbButtons[6]=0;
+        m.monitorSample();
+        CheckDlgButton(m.monitor,1201,BST_CHECKED);
+        auto canvas=GetDlgItem(m.monitor,1203);
+        DRAWITEMSTRUCT draw{};
+        draw.hDC=GetDC(canvas);
+        GetClientRect(canvas,&draw.rcItem);
+        m.monitorDraw(draw);
+        ReleaseDC(canvas,draw.hDC);
+        if(m.tiles[5].active || !m.tiles[5].last || IsRectEmpty(&m.tiles[5].rect) ||
+           !IsRectEmpty(&m.tiles[6].rect))throw runtime_error("Monitor filter or release failed");
+        SendMessage(m.monitor,WM_COMMAND,1202,0);
+        if(m.located!=code || m.draft!=snapshot || m.pending.global!=snapshot || m.pending.layers!=savedLayers)
+            throw runtime_error("Monitor changed assignments or failed Locate");
+        input::sticks.pop_back();
+        input::groups.pop_back();
+        m.monitorDevices();
+        DestroyWindow(m.monitor);
+    }
+
     static INT_PTR CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     try
     {
         auto self = (Mapper *)GetWindowLongPtr(w, DWLP_USER);
+        if (msg == WM_MEASUREITEM && wp==1100){
+            RECT size{0,0,0,13};
+            MapDialogRect(w,&size);
+            ((MEASUREITEMSTRUCT *)lp)->itemHeight=max(18L,size.bottom);
+            return TRUE;
+        }
+        if (self && msg == WM_DRAWITEM && wp==1100){
+            self->draw(*(DRAWITEMSTRUCT *)lp);
+            return TRUE;
+        }
         if (msg == WM_INITDIALOG)
         {
             self = (Mapper *)lp;
             SetWindowLongPtr(w, DWLP_USER, lp);
-            for (int i = 0; i < input::Count; ++i)
-            {
-                string label = input::actions[i].name;
-                if (input::centered(i) && i != input::Steering)
-                    label += " (axis)";
-                if (i == input::Brake)
-                    label = "Vehicle / Shared brake";
-                SendDlgItemMessageA(w, 1100, LB_ADDSTRING, 0, (LPARAM)label.c_str());
-            }
-            SendDlgItemMessage(w, 1100, LB_SETCURSEL, 0, 0);
+            self->configure(w);
             self->devices(w);
             SetTimer(w, 2, 50, nullptr);
             return TRUE;
         }
         if (!self)
             return FALSE;
+        if(msg==WM_DEVICECHANGE && wp==7){ // DBT_DEVNODES_CHANGED
+            SetTimer(w,3,500,nullptr);
+            return TRUE;
+        }
+        if(msg==WM_TIMER && wp==3){
+            if(!IsWindowEnabled(w))return TRUE;
+            KillTimer(w,3);
+            self->rescan(w);
+            return TRUE;
+        }
         if (msg == WM_TIMER && wp == 1)
         {
             self->tick(w);
@@ -281,6 +803,8 @@ struct Mapper
         {
             self->stop(w);
             KillTimer(w, 2);
+            KillTimer(w, 3);
+            if(self->monitor)DestroyWindow(self->monitor);
             for (auto &j : input::sticks)
                 if (j.device)
                     j.device->Unacquire();
@@ -290,6 +814,24 @@ struct Mapper
         if (msg != WM_COMMAND)
             return FALSE;
         int id = LOWORD(wp), notify = HIWORD(wp);
+        if(self->filtering)return TRUE;
+        if(id==1126){self->chooseController(w);return TRUE;}
+        if(id==1125){
+            self->stop(w);
+            self->update(w,false);
+            self->openMonitor(w);
+            return TRUE;
+        }
+        if(id==1118){self->locate(w);return TRUE;}
+        if(id==1122){self->stop(w);self->clearFilters(w);return TRUE;}
+        if(id==1117 && notify!=EN_CHANGE)return TRUE;
+        if(id==1117 || ((id==1119 || id==1120)&&notify==CBN_SELCHANGE)){
+            if(self->ticks)self->stop(w);
+            self->located.clear();
+            self->list(w);
+            self->update(w);
+            return TRUE;
+        }
         if (id == 1108)
         {
             self->listen(w);
@@ -304,34 +846,65 @@ struct Mapper
         }
         if (id == IDOK)
         {
-            input::save(self->draft);
-            input::bindings = self->draft;
+            if(GetFocus()==GetDlgItem(w,1117)){
+                if(!self->rows.empty())SetFocus(GetDlgItem(w,1100));
+                return TRUE;
+            }
+            self->registry.captureExisting(self->pending);
+            self->pending.commit(self->registry.serialize());
+            input::controllerRegistry=self->registry;
+            input::refreshControllers();
+            input::calibrations=self->registry.calibrations;
             EndDialog(w, 1);
             return TRUE;
         }
         if ((id == 1100 && notify == LBN_SELCHANGE) || (id == 1101 && notify == CBN_SELCHANGE))
-            self->update(w);
+            self->update(w,id==1100);
         if (id == 1102 && notify == CBN_SELCHANGE)
             self->sources(w);
         if (id == 1103 && notify == CBN_SELCHANGE)
         {
-            self->slot(w) = self->sourceCodes.at(sel(w, 1103));
+            self->assign(w,modifiedSource(sel(w,1113),self->sourceCodes.at(sel(w, 1103))));
+        }
+        if(id==1110 && notify==CBN_SELCHANGE){
+            self->located.clear();
+            self->refreshScope(w);
+        }
+        if(id==1113 && notify==CBN_SELCHANGE && !self->slot(w).empty())
+            self->assign(w,modifiedSource(sel(w,1113),input::baseBinding(self->slot(w))));
+        if(id==1114 && notify==BN_CLICKED){
+            self->located.clear();
+            self->list(w);
             self->update(w);
         }
-        if (id == 1104)
-        {
-            self->slot(w).clear();
-            self->update(w);
+        if(id==1115 && self->level){
+            self->pending.inherit(self->context,self->level,self->action(w));
+            self->refreshScope(w);
         }
+        if(id==1104)
+            self->assign(w,"");
         if (id == 1105)
         {
-            input::enumerate();
-            self->devices(w);
+            self->rescan(w);
         }
         if (id == 1107)
         {
-            self->draft = input::defaults();
-            self->update(w);
+            auto question=self->level ? "Remove all overrides in this scope and inherit the parent assignments?" :
+                                        "Restore global factory assignments and clear axis calibration? More specific overrides will be kept.";
+            if(MessageBoxA(w,question,"Reset input mappings",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES){
+                if(!self->level){
+                    self->registry.automatic.clear();
+                    self->registry.edited.clear();
+                    self->registry.calibrations.clear();
+                }
+                auto defaults=input::defaults();
+                for(int i=0;i<input::Count;++i){
+                    if(self->level)self->pending.inherit(self->context,self->level,i);
+                    else self->pending.set(self->context,0,i,defaults[i]);
+                }
+                self->registry.detect(self->pending);
+                self->refreshScope(w);
+            }
         }
         return TRUE;
     }
@@ -560,6 +1133,8 @@ struct Panel
         EndDialog(w, 1);
         return TRUE;
     }
+    bool scenarioClockSet=false;
+    bool scenarioDynamic=false;
     bool scenarioCloud = false, scenarioAir = false, scenarioGround = false, scenarioWater = false;
     void settingsSummary(HWND w)
     {
@@ -593,6 +1168,14 @@ struct Panel
             line += "  |  Scenario water";
         else
             line += "  |  Auto wind / " + string(seaNames[config.seaState]) + " seas";
+        if(a.dynamic.enabled){
+            if(a.dynamic.count){
+                auto k=a.dynamic.at(config.editor.meltOffset);
+                line="Dynamic weather  |  "+to_string(a.dynamic.count)+" keys  |  "+
+                     to_string(int(k.cover*100+.5f))+"% cover  |  "+to_string(int(k.speed+.5f))+" kt";
+            }else line="Dynamic weather  |  "+line;
+            if(a.dynamic.autoSurface)line+="  |  Auto ground";
+        }else if(scenarioDynamic && !config.ignoreScenarioWeather)line="Scenario weather timeline  |  "+line;
         line += "  |  Graphics " + string(qualityNames[qualityIndex(graphicsValues(config))]);
         if (!config.clouds)
             line += " (clouds hidden)";
@@ -1407,7 +1990,7 @@ struct Panel
     int freeSite = -1;
     void scenario(HWND w)
     {
-        scenarioCloud=scenarioAir=scenarioGround=scenarioWater=false;
+        scenarioDynamic=scenarioClockSet=scenarioCloud=scenarioAir=scenarioGround=scenarioWater=false;
         int i = sel(w, 1019);
         if (i > 0)
         {
@@ -1417,10 +2000,19 @@ struct Panel
             auto root = pilot::Element::read(pilot::resolve("scenarios", name));
             sites(w, placeIndex(root.attr("entry")));
             config.scenario = name;
+            if(!root.attr("startUtc").empty()){
+                scenarioClockSet=true;
+                config.scenarioClock(root.attr("startUtc"));
+                choose(w,1006,config.zone);
+                DateTime_SetSystemtime(GetDlgItem(w,1004),GDT_VALID,&config.start);
+                DateTime_SetSystemtime(GetDlgItem(w,1005),GDT_VALID,&config.start);
+            }
+            scenarioAir=root.attr("conditions")=="1";
             for(auto &e:root.children){
                 scenarioCloud|=e.tag=="cloudLayer";
                 scenarioAir|=e.tag=="airRegion";
                 scenarioGround|=e.tag=="surfaceWeather";
+                scenarioDynamic|=e.tag=="dynamicWeather" && e.attr("enabled","1")=="1";
                 scenarioWater|=e.tag=="Water";
             }
             SetDlgItemTextA(w, 1020, root.attr("description", "Scenario defines the entry and vehicles.").c_str());
@@ -1633,7 +2225,7 @@ struct Panel
         choose(w, 1019, indexOf(config.scenarios, scene) + 1);
         scenario(w);
         for (int i = 0; i < int(config.zones.size()); i++)
-            if (config.zones[i].name == zone)
+            if ((!scenarioClockSet) && config.zones[i].name == zone)
             {
                 config.zone = i;
                 choose(w, 1006, i);
@@ -1778,6 +2370,7 @@ struct Panel
         }
         return DefSubclassProc(h, m, wp, lp);
     }
+    bool offerHardware=false;
     static INT_PTR CALLBACK proc(HWND w, UINT message, WPARAM wp, LPARAM lp)
     try
     {
@@ -1793,6 +2386,17 @@ struct Panel
         if (!self)
             return FALSE;
 
+        if(message==WM_DEVICECHANGE && wp==7 && self->offerHardware){
+            SetTimer(w,81,700,nullptr);
+            return TRUE;
+        }
+        if(message==WM_TIMER && wp==81){
+            if(!IsWindowEnabled(w))return TRUE;
+            KillTimer(w,81);
+            input::enumerate();
+            input::refreshControllers();
+            return TRUE;
+        }
         if (message == WM_GETMINMAXINFO && self->minimum.x)
         {
             ((MINMAXINFO *)lp)->ptMinTrackSize = self->minimum;
@@ -1901,6 +2505,12 @@ struct Panel
             EndDialog(w, 0);
             return TRUE;
         }
+        if(id==1034){
+            SoundDialog dialog;
+            if(DialogBoxParamW(GetModuleHandle(nullptr),MAKEINTRESOURCEW(209),w,SoundDialog::proc,(LPARAM)&dialog)==-1)
+                throw runtime_error("Cannot open sound settings");
+            return TRUE;
+        }
         if(id==1030){
             openFlightLab(w,self->config.vehicle);
             return TRUE;
@@ -1948,7 +2558,16 @@ struct Panel
         }
         if (id == 1008)
         {
-            Mapper mapper;
+            string vehicle=self->config.vehicle;
+            if(!self->config.scenario.empty()){
+                auto root=pilot::Element::read(pilot::resolve("scenarios",self->config.scenario));
+                auto id=root.child("pilot").attr("vehicle");
+                vehicle.clear();
+                for(auto &unit:root.children)
+                    if(!id.empty() && unit.tag=="vehicle" && unit.attr("id")==id)
+                        vehicle=unit.attr("type");
+            }
+            Mapper mapper(vehicle);
             if (DialogBoxParamA(GetModuleHandle(nullptr), MAKEINTRESOURCEA(102), w, Mapper::proc, (LPARAM)&mapper) ==
                 -1)
                 throw runtime_error("Unable to open input mappings.");
@@ -2041,6 +2660,7 @@ inline bool show(Launch &c,bool canResume,bool &resuming)
     INITCOMMONCONTROLSEX common{sizeof(common), ICC_TAB_CLASSES | ICC_DATE_CLASSES | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&common);
     Panel panel{c};
+    panel.offerHardware=true;
     panel.canResume=canResume;
     auto hook = SetWindowsHookEx(WH_MSGFILTER, shortcuts, nullptr, GetCurrentThreadId());
     auto result =

@@ -18,14 +18,43 @@ Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool ca
     auto &s = model.spec;
     Assets assets;
     assets.inspect = inspect;
-    auto setting=[&](string key,float fallback,float high){
+    if(!inspect)for(auto &part:root.child("Structure").children)if(part.tag=="Wing"){
+        auto mesh=index(attr(part,"Mesh"));
+        double y=attr(part,"CutM");
+        auto id=part.attr("Id");
+        if(mesh<0||mesh>=int(meshes.size())||abs(y)<.1||abs(y)>100||id.empty()||id.size()>64||
+           any_of(assets.cuts.begin(),assets.cuts.end(),[&](auto &c){return c.id==id||c.y*y>0;}))
+            throw runtime_error("Invalid outer wing cut");
+        int detail=-1;
+        if(part.attrs.count("DetailMesh")){
+            detail=index(attr(part,"DetailMesh"));
+            if(detail<0||detail>=int(meshes.size())||detail==mesh)throw runtime_error("Invalid outer wing detail mesh");
+        }
+        auto sectionNode=[&](string key)->string{
+            if(!part.attrs.count(key))return {};
+            for(auto &s:root.child("Controls").child("Sections").children)
+                if(s.attr("Name")==part.attr(key)&&s.child("NodeNames").children.size()==1)
+                    return s.child("NodeNames").children.front().attr("Name");
+            throw runtime_error("Unknown outer wing "+key);
+        };
+        assets.cuts.push_back({id,mesh,y,detail,sectionNode("Section"),sectionNode("SlatSection")});
+    }
+    auto setting=[&](string key,float fallback,float high,bool strict=false){
         string value=root.attr(key);
-        if(value.empty())return fallback;
+        if(value.empty() && (!strict || !root.attrs.count(key)))return fallback;
         size_t used=0;
-        float x=stof(value,&used);
+        float x;
+        try { x=stof(value,&used); }
+        catch(const logic_error &) { throw runtime_error("Invalid "+key); }
         if(used!=value.size() || !(x>=0 && x<=high))throw runtime_error("Invalid "+key);
         return x;
     };
+    if(root.attrs.count("PaintReflection") || root.attrs.count("PaintGrazing") || root.attrs.count("PaintRoughness")){
+        r.paintCoat={setting("PaintReflection",.05f,1,true),setting("PaintGrazing",.86f,1,true),
+                     setting("PaintRoughness",.006f,1,true),8731.f};
+        if(r.paintCoat.y<r.paintCoat.x)
+            throw runtime_error("PaintGrazing must be at least PaintReflection");
+    }
     assets.glassReflection=setting("GlassReflection",1,2);
     assets.companionORM=root.attr("CompanionORM")=="true";
     assets.glassRoughness=setting("GlassRoughness",1,4);

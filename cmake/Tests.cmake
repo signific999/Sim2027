@@ -1,4 +1,8 @@
 enable_testing()
+add_executable(TireHoldTests tests/vehicles/tire_hold.cpp)
+target_compile_options(TireHoldTests PRIVATE /EHsc)
+target_link_libraries(TireHoldTests PRIVATE SimPhysics)
+add_test(NAME TireHold COMMAND TireHoldTests)
 add_executable(CacheRetentionTests tests/vehicles/cache_retention.cpp)
 target_compile_options(CacheRetentionTests PRIVATE /EHsc)
 target_compile_definitions(CacheRetentionTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

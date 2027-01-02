@@ -4,3 +4,17 @@ https://freesound.org/people/therisingorder/sounds/271337/
 slide.wav from Chrysler LHS tire squeal 04 by audible-edge, Freesound 71739, 10.85-13.83 s
 https://freesound.org/people/audible-edge/sounds/71739/
 Edited HQ MP3 previews. Mono 48 kHz PCM, band limited and crossfaded for looping.
+
+Weather recordings, CC0 1.0 https://creativecommons.org/publicdomain/zero/1.0/
+Freesound HQ MP3 previews, filtered, gain adjusted, mono 48 kHz 16-bit PCM.
+wet-brake.wav and wet-scrub.wav from abrupt stopping car on wet ground.aif
+by Ermens, 10.86-12.58 s and 3.80-5.13 s, faded ends
+https://freesound.org/people/Ermens/sounds/199525/
+spray.wav from Passing Car (Wet road) by Breviceps, 0.58-2.12 s,
+level smoothed with 230 ms equal-power loop crossfade
+https://freesound.org/people/Breviceps/sounds/462862/
+slush.wav from car_30 by icemonkey67, 1.27-2.59 s, faded ends
+https://freesound.org/people/icemonkey67/sounds/886791/
+snow.wav from auto car passby slow on snow crunchy.flac by kyles,
+4.66-6.01 s, faded ends
+https://freesound.org/people/kyles/sounds/450715/

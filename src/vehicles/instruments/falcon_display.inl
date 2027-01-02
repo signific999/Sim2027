@@ -6,7 +6,8 @@
         if(falconRoute.empty())falconRoute.push_back(origin);
         for(int i=0;i<2;i++){
             if(pressed(i?FalconRight:FalconLeft)){
-                do c.page[i]=(c.page[i]+1)%4;while(c.page[i]==c.page[1-i]);
+                int pages=rig->radar||!rig->stores.empty()?5:4;
+                do c.page[i]=(c.page[i]+1)%pages;while(c.page[i]==c.page[1-i]);
             }
             if(pressed(i?FalconRightBright:FalconLeftBright))c.brightness[i]=min(1.f,c.brightness[i]+.15f);
             if(pressed(i?FalconRightDim:FalconLeftDim))c.brightness[i]=max(0.f,c.brightness[i]-.15f);
@@ -43,7 +44,7 @@
             unsigned faint=ink&0xfefefe;faint=(faint>>1)&0x7f7f7f;
             auto text=[&](double x,double y,string label,int size=18){d.text(x,y,label,ink,size,1);};
             int page=c.page[i];
-            text(170,19,page==0?"FLCS":page==1?"HSD":page==2?"TEST":"HUD",22);
+            text(170,19,page==0?"FLCS":page==1?"HSD":page==2?"TEST":page==3?"HUD":"SMS",22);
             d.line(16,36,324,36,faint);
             if(page==0){
                 int j=0;
@@ -107,6 +108,53 @@
                 d.ring(170,174,5,ink,2);
                 text(170,275,num(b.velocity.z*196.85)+" FPM");
 
+            }else if(page==4){
+                // Independent weapon and radar indications. The scope uses
+                // sampled contacts, with azimuth across and range up.
+                text(51,19,gunsArmed?"ARM":"SAFE",17);
+                text(279,19,num(c.range)+" NM",17);
+                int ir=0,radar=0,rounds=0;
+                for(auto &store:rig->stores)if(store.attached){
+                    if(store.radar)++radar;
+                    else ++ir;
+                }
+                for(size_t j=0;j<rig->guns.size();++j)
+                    rounds+=rig->guns[j].rounds-guns[j].fired;
+                text(69,56,"GUN "+num(rounds),17);
+                text(173,56,"IR "+num(ir),17);
+                text(269,56,"RDR "+num(radar),17);
+                constexpr const char *cue[]={"","IR SEARCH","IR LOCK","RDR SEARCH","RDR LOCK"};
+                text(170,83,seekerCue?cue[seekerCue]:ir+radar?"GUN":"NO STORES",18);
+                d.line(16,102,324,102,faint);
+                if(!rig->radar||rig->radar->mode==Awg9::Standby){
+                    text(170,194,rig->radar?"RADAR STBY":"NO RADAR");
+                }else{
+                    auto &r=*rig->radar;
+                    auto local=b.attitude.inverse();
+                    auto contact=[&](const Awg9::Return &t){
+                        V p=local.rotate(t.offset);
+                        double x=170-128*atan2(p.y,p.x)/(65*rad);
+                        double y=274-125*p.length()/(1852.*c.range);
+                        if(abs(x-170)>128||y<149)return;
+                        d.box(x-5,y-2,10,4,ink);
+                        if(t.id==r.locked)d.ring(x,y,9,ink,2);
+                        else if(t.id==r.hooked)d.line(x-6,y+5,x+6,y+5,ink,2);
+                    };
+                    text(68,122,r.locked>=0?"LOCK":"SCAN",17);
+                    auto lock=r.find(r.locked);
+                    text(235,122,lock?num(lock->offset.length())+" M":num(r.tracks.size())+" TRK",17);
+                    for(double y:{149.,211.5,274.})d.line(42,y,298,y,faint);
+                    for(double x:{42.,170.,298.})d.line(x,149,x,274,faint);
+                    for(auto &t:r.tracks)contact(t);
+                }
+            }else if(rig->damageSystems.active){
+                const auto &sys=rig->damageSystems;
+                text(170,66,"FUEL   "+num(vehicle.fuel/.45359237)+" LB");
+                text(170,108,"LEAK   "+num(sys.leakRate*60)+" KG/MIN");
+                text(170,150,"HYD   "+num(sys.pressure*100)+" PCT");
+                text(170,192,"BUS   "+num(sys.voltage*100)+" PCT");
+                text(170,234,"EXCESS HEAT   "+num(sys.temperature*100)+" PCT");
+                text(170,276,"RPM   "+num(rig->engines.at(0).rpm));
             }else{
                 text(170,80,c.active?"FLCS   ON":"FLCS   DIRECT");
                 text(170,127,rig->optic.style?"HUD   CONFIGURED":"HUD   OFF");
@@ -115,7 +163,7 @@
                 text(170,268,"G   "+num(10*rig->gLoad)+" / 10");
             }
             d.line(16,300,324,300,faint);
-            text(52,320,"SWAP");text(170,320,"NEXT");text(286,320,page==1?"RNG":"");
+            text(52,320,"SWAP");text(170,320,"NEXT");text(286,320,page==1||page==4?"RNG":"");
         }
         d.finish();gpu.bridgeScreen=d.words;
     }

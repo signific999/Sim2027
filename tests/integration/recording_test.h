@@ -35,8 +35,133 @@ inline int test(){
     try{t.seek(1);}catch(const runtime_error &){rejected=true;}
     check(rejected);
     cout<<"Recording transport, 300 units and corruption checks passed"<<endl;
+    t.close();
+    {
+        Launch setup;
+        setup.selectScenario("PilotChallenge.xml");
+        World w;
+        pilot::Scene race;
+        race.init(setup,w,pilot::Actor{});
+        auto &west=*race.units.at(0).sim->expert;
+        auto &east=*race.units.at(1).sim->expert;
+        t.start(path.c_str());
+        auto take=[&](double time){
+            race.courseTime=time;
+            t.frame.capture(race,time,race.hours,time);
+            t.append();
+        };
+        take(0);
+        west.mind->skill=fleet::PilotMind::Separate;
+        take(.2);
+        west.score.cross(1.5,-.25);
+        east.score.cross(-5,1);
+        take(10);
+        take(120);
+        t.open(path.c_str());
+        check(t.events.size()==3 && t.index[1].events==16 && t.index[2].events==8 && t.index[3].events==32);
+        auto view=t.frame.display();
+        t.seek(120);t.frame.apply(*view);
+        check(view->recordedStandings.find("Winner West")!=string::npos);
+        check(t.frame.competition->card.score[0].points==98);
+        t.seek(.2);t.frame.apply(*view);
+        check(t.frame.competition->pilots[0].skill==fleet::PilotMind::Separate &&
+              view->recordedStandings.find("Winner")==string::npos);
+        t.seek(0);
+        check(t.frame.competition->pilots[0].skill==fleet::PilotMind::Route);
+        t.close();
+        Panel review;
+        review.open(path.c_str());
+        review.create(nullptr,false,true);
+        auto click=[&](int button){
+            SendMessage(GetDlgItem(review.window,button),BM_CLICK,0,0);
+            review.update(0);
+        };
+        auto shows=[](HWND control,const char *expected){
+            char line[512]{};
+            GetWindowTextA(control,line,sizeof line);
+            return strstr(line,expected)!=nullptr;
+        };
+        click(23);
+        check(shows(review.landing,"Separate") && shows(review.profileLine,"Decision") && shows(review.detail,"closure"));
+        click(19);
+        check(shows(review.landing,"East"));
+        click(14);
+        check(shows(review.standings,"Winner West") && shows(review.profileLine,"Finish"));
+        click(22);
+        check(shows(review.profileLine,"Gate") && !shows(review.standings,"Winner"));
+        review.finish();
+        cout<<"Competition decision, simultaneous gates, timeout, scoring and rewind passed"<<endl;
+    }
     pilot::Actor actor;actor.load("actors/Actor1.XML");
     World world;
+    {
+        Launch test;test.selectScenario("F14BRange.xml");
+        pilot::Scene flight;flight.init(test,world,actor);
+        auto &lead=*flight.driver();
+        Frame loaded,released;
+        loaded.capture(flight,0,flight.hours,0);
+        lead.gunsArmed=true;
+        check(lead.releaseStore(0));
+        lead.advanceStores(world,.5);
+        auto &source=lead.flights.front();
+        source.target=flight.drone.id;
+        source.guided=true;
+        source.course=dyn::Z;
+        released.capture(flight,.5,flight.hours,0);
+        auto view=released.display();
+        auto &jet=*view->units.at(flight.occupied).sim;
+        check(jet.flights.size()==1&&!jet.rig->stores.front().attached);
+        check(jet.flights[0].guided && jet.flights[0].target==flight.drone.id &&
+              jet.flights[0].course.z==1);
+        // Rewind directly onto an old frame with the same number of stores.
+        // The reused element must lose all guidance from the newer frame.
+        auto previous=released;
+        auto &bytes=previous.units.at(flight.occupied).payload.data;
+        bytes.resize(bytes.size()-sizeof(int)-sizeof(bool)-3*sizeof(double));
+        previous.apply(*view);
+        check(!jet.flights[0].guided && jet.flights[0].target==-1 &&
+              (jet.flights[0].course-source.attitude.rotate(dyn::X)).length()<1e-9);
+        loaded.apply(*view);
+        check(jet.flights.empty()&&jet.rig->stores.front().attached);
+        released.apply(*view);
+        check(jet.flights.size()==1&&fleet::delta(jet.flights[0].at,lead.flights[0].at).length()<.001);
+        check(jet.flights[0].guided && jet.flights[0].target==flight.drone.id &&
+              jet.flights[0].course.z==1);
+    }
+    for(string scenario:{"MustangBreakup.xml","MustangWingBreakup.xml"}){
+        Launch test;test.selectScenario(scenario);
+        pilot::Scene flight;flight.init(test,world,actor);
+        auto eye=flight.driver()->origin;
+        Frame before,after;
+        before.capture(flight,0,flight.hours,0);
+        for(int i=0;i<180;i++)flight.update({},1./60,world,eye,false,0,0);
+        auto &source=*flight.units.front().sim;
+        for(int i=0;i<4;++i)source.rig->damageSystems.hit(i,.5);
+        source.rig->stepDamageSystems(5,80,.9,source.vehicle.fuel);
+        after.capture(flight,3,flight.hours,0);
+        auto view=after.display();
+        auto &s=*view->units.front().sim;
+        auto &sys=s.rig->damageSystems;
+        check(sys.active && sys.temperature>0 && sys.pressure<1 && sys.voltage<1);
+        auto &f=s.damage.surfaces.at(0);
+        check(f.detached&&s.rig->nodes[f.binding.node].separated);
+        auto position=f.location;
+        before.apply(*view);
+        check(!sys.active && sys.pressure==1 && sys.voltage==1 && sys.temperature==0 && sys.leakRate==0);
+        check(!f.detached&&!s.rig->nodes[f.binding.node].separated);
+        after.apply(*view);
+        check(sys.active && sys.damage==source.rig->damageSystems.damage &&
+              sys.leakRate==source.rig->damageSystems.leakRate);
+        check(f.detached&&fleet::delta(position,f.location).length()<.001);
+        if(scenario=="MustangWingBreakup.xml"){
+            auto &parts=s.damage.surfaces;
+            auto wing=find_if(parts.begin(),parts.end(),[](auto &part){return part.binding.cap>=0&&part.detached;});
+            check(wing!=parts.end()&&!s.rig->nodes[wing->binding.cap].separated);
+            before.apply(*view);
+            check(!wing->detached&&s.rig->nodes[wing->binding.cap].separated);
+        }
+        cout<<scenario<<" release and rewind passed"<<endl;
+    }
     Launch cfg;cfg.selectScenario("TrumanRecovery.xml");
     pilot::Scene scene;scene.init(cfg,world,actor);
     check(scene.units.size()==2);

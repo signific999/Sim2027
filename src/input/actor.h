@@ -70,8 +70,55 @@ struct Actor
         bool held;
         double data;
         string axis;
+        bool motion;
     };
+    static constexpr const char *motionNames[]={
+        "ActorWalkForward",
+        "ActorWalkBackward",
+        "ActorTurnLeft",
+        "ActorTurnRight",
+        "ActorLookUp",
+        "ActorLookDown",
+        "RaiseEye",
+        "LowerEye",
+        "ViewExternalAngleLeft",
+        "ViewExternalAngleRight",
+        "ViewExternalAngleUp",
+        "ViewExternalAngleDown",
+        "ViewExternalCloser",
+        "ViewExternalFarther",
+        "ViewZoomIn",
+        "ViewZoomOut",
+        "ViewNormal",
+        "ViewFollow",
+        "ViewExternal",
+        "ViewFixed",
+        "CycleVisibleSource"
+    };
+    static_assert(size(motionNames)==input::NormalHatUp-input::ActorWalkForward);
+    static int motionIndex(const string &name){
+        if(name=="ViewLookPOV")return input::NormalHatUp;
+        if(name=="ViewExternalPOV")return input::OrbitHatUp;
+        auto it=find(begin(motionNames),end(motionNames),name);
+        return it==end(motionNames)?-1:input::ActorWalkForward+int(it-begin(motionNames));
+    }
     vector<Command> commands;
+    input::ActorBindings mapped{};
+    array<bool,tuple_size_v<input::ActorBindings>> heldActions{};
+    void mappedActions(Actions &out,const array<double,input::Count> &values){
+        static constexpr const char *names[]={"NextOperator","PreviousOperator","ToggleRecording","AddWorldEntry"};
+        for(size_t i=0;i<heldActions.size();++i){
+            bool down=values[input::SeatNext+i]>.5;
+            int a=input::SeatNext+int(i);
+            if(a<input::NormalHatUp && down && (!heldActions[i] || (a>=input::ActorWalkForward && a<input::ViewNormal)))
+                out.fired.insert(a<input::ActorWalkForward?names[i]:motionNames[a-input::ActorWalkForward]);
+            heldActions[i]=down;
+        }
+        for(int base:{input::NormalHatUp,input::OrbitHatUp}){
+            out.hatX+=values[base+1]-values[base+3];
+            out.hatY+=values[base]-values[base+2];
+        }
+    }
     array<bool, 258> previous{};
     double height = 1.625, sitting = .736;
     string boardingKey;
@@ -100,6 +147,27 @@ struct Actor
             bool held = !action.empty();
             if (!held)
                 action = e.attr("Onpress");
+            // Import the legacy defaults once. Only the action mapper dispatches these.
+            if(action=="ViewNextOperatorPos" || action=="ToggleRecording" ||
+               action=="CopyLocation" || action=="AddWorldEntry"){
+                if(!id || id>=256 || e.attr("Option","Any")!="Any" || held)
+                    throw runtime_error("Expected an Any-mode actor shortcut for "+action);
+                auto &args=e.child("Arguments").children;
+                bool reverse=any_of(args.begin(),args.end(),[](const auto &arg){return arg.text=="reverse";});
+                auto dest=action=="ViewNextOperatorPos"?(reverse?input::SeatPrevious:input::SeatNext):
+                          action=="ToggleRecording"?input::RecordToggle:input::AddWorldEntry;
+                auto mod=e.child("Modifiers").text;
+                int mask=int(mod.find("Shift")!=string::npos)+2*int(mod.find("Control")!=string::npos)+
+                         4*int(mod.find("Alt")!=string::npos);
+                string code=(mask?"mod"+to_string(mask)+":":"")+"k"+to_string(id);
+                auto &slots=mapped[dest-input::SeatNext];
+                if(find(slots.begin(),slots.end(),code)==slots.end()){
+                    auto slot=find(slots.begin(),slots.begin()+2,"");
+                    if(slot==slots.begin()+2)throw runtime_error("Too many actor shortcuts for "+action);
+                    *slot=code;
+                }
+                continue;
+            }
             static const set<string> supported = {"ActorTurnLeft",
                                                   "ActorTurnRight",
                                                   "ActorWalkForward",
@@ -139,6 +207,27 @@ struct Actor
                     boardingKey += "Shift+";
                 boardingKey += e.attr("Id");
             }
+            int dest=motionIndex(action);
+            if(dest>=input::NormalHatUp){
+                for(int d=0;d<4;++d)mapped[dest-input::SeatNext+d][0]="anyhatp"+to_string(d);
+            }else if(dest>=0){
+                auto mod=e.child("Modifiers").text;
+                int mask=int(mod.find("Shift")!=string::npos)+2*int(mod.find("Control")!=string::npos)+
+                         4*int(mod.find("Alt")!=string::npos);
+                string code=(mask?"mod"+to_string(mask)+":":"")+"k"+to_string(id);
+                auto &slots=mapped[dest-input::SeatNext];
+                if(find(slots.begin(),slots.end(),code)==slots.end()){
+                    auto slot=find(slots.begin(),slots.begin()+2,"");
+                    if(slot==slots.begin()+2)throw runtime_error("Too many actor shortcuts for "+action);
+                    *slot=code;
+                }
+            }
+            // Shift accelerates the same motion. Keep the alternate slot free.
+            if(dest>=input::ActorWalkForward && dest<=input::ActorLookDown){
+                auto &slots=mapped[dest-input::SeatNext];
+                if(slots[0]=="mod1:"+slots[1])swap(slots[0],slots[1]);
+                if(slots[1]=="mod1:"+slots[0])slots[1].clear();
+            }
             recenterDefined |= action == "RecenterVRHMD" && id < 256;
             auto &args = e.child("Arguments").children;
             double data = stod(e.attr("Data", "0"));
@@ -148,13 +237,13 @@ struct Actor
                 axis = args[0].text;
                 data = stod(args[1].text);
             }
-            commands.push_back({id, e.attr("Option", "Any"), e.child("Modifiers").text, action, held, data, axis});
+            commands.push_back({id, e.attr("Option", "Any"), e.child("Modifiers").text, action, held, data, axis, dest>=0});
         }
-        if (commands.empty())
+        if (commands.empty() && mapped==input::ActorBindings{})
             throw runtime_error("No supported Actor commands");
     }
     using Keys = array<bool, 258>;
-    Actions evaluate(const Keys &keys, string mode, double dt, bool vr, double hatX = 0, double hatY = 0)
+    Actions evaluate(const Keys &keys, string mode, double dt, bool vr, double hatX = 0, double hatY = 0, bool mappedMotion=false)
     {
         Actions out;
         out.fast = keys[VK_SHIFT];
@@ -162,6 +251,7 @@ struct Actor
         for (bool specific : {true, false})
             for (auto &c : commands)
             {
+                if (mappedMotion && c.motion)continue;
                 if (specific ? (c.mode != mode) : (c.mode != "Any" || claimed.contains(c.key)))
                     continue;
                 if (!keys[c.key] || (!vr && c.action == "OpenXRHMD_AddOffset"))
@@ -204,31 +294,21 @@ struct Actor
     Actions poll(string mode, double dt, bool vr, bool foreground)
     {
         Keys keys{};
-        double x = 0, y = 0;
         if (foreground)
         {
             for (auto &c : commands)
-                if (c.key < 256)
+                if (!c.motion && c.key < 256)
                     keys[c.key] = GetAsyncKeyState(c.key) & 0x8000;
             for (int k : {VK_SHIFT, VK_CONTROL})
                 keys[k] = GetAsyncKeyState(k) & 0x8000;
-            for (auto &j : input::sticks)
-                if (j.live && !j.hats.empty() && LOWORD(j.state.rgdwPOV[0]) != 0xffff)
-                {
-                    double angle = j.state.rgdwPOV[0] * .00017453292519943296;
-                    keys[256] = true;
-                    x = sin(angle);
-                    y = cos(angle);
-                    break;
-                }
         }
-        // XML owns keyboard view commands. Retain distinct mapped device buttons.
+        // Recenter still has XML keyboard shortcuts and independent device buttons.
         bool device = false;
         for (auto &id : input::bindings[input::Recenter])
             if (!id.starts_with("k") || !recenterDefined)
                 device |= input::read(id, foreground) > .5;
         keys[257] = device;
-        auto a = evaluate(keys, mode, dt, vr, x, y);
+        auto a = evaluate(keys, mode, dt, vr, 0, 0, true);
         if (device)
             a.fired.insert("RecenterVRHMD");
         return a;

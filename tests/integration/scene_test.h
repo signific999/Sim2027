@@ -11,6 +11,17 @@ inline int testScene()
     Actor actor, second;
     actor.load("actors/Actor1.XML");
     second.load("actors/Actor2.XML");
+    check(actor.mapped[0][0]=="k191" && actor.mapped[1][0]=="mod1:k191" &&
+          actor.mapped[2][0]=="mod3:k81" && actor.mapped[3][0]=="mod3:k80","Actor1 mapped commands");
+    check(second.mapped[1][0]=="mod1:k191" && second.mapped[2][0].empty(),"Actor2 separate shortcuts");
+    array<double,input::Count> mapped{};
+    mapped[input::RecordToggle]=mapped[input::AddWorldEntry]=1;
+    Actions pulse;
+    actor.mappedActions(pulse,mapped);
+    check(pulse.has("ToggleRecording") && pulse.has("AddWorldEntry"),"Actor command first press");
+    pulse={};actor.mappedActions(pulse,mapped);
+    check(pulse.fired.empty(),"Held actor command repeated");
+    actor.mappedActions(pulse,{});
     check(abs(actor.height - 5.33 * .3048) < 1e-6, "standing eye height");
     Actor::Keys keys{};
     keys[VK_TAB] = true;
@@ -51,6 +62,19 @@ inline int testScene()
     Camera camera;
     Launch cfg;
     Scene scene;
+    cfg.selectScenario("F14BRange.xml");
+    scene.init(cfg,w,actor);
+    {
+        auto &seats=*scene.driver()->rig;
+        check(seats.views.size()>1,"Seat cycle fixture");
+        Actions next,previous;
+        next.fired.insert("NextOperator");
+        previous.fired.insert("PreviousOperator");
+        scene.update(previous,.02,w,camera,false,0,0);
+        check(seats.view==seats.views.size()-1,"Reverse seat wrap");
+        scene.update(next,.02,w,camera,false,0,0);
+        check(seats.view==0 && scene.mode=="Normal","Forward seat wrap");
+    }
     cfg.selectScenario("SaltLake.xml");
     scene.init(cfg, w, actor);
     auto frame = [&](int key, double dt = .05) {

@@ -90,6 +90,22 @@ class VehicleDefinitions(unittest.TestCase):
         self.assertFalse(renamed["errors"])
         self.assertEqual(renamed["profiles"]["sound"], "GearedV12")
         self.assertEqual(renamed["components"]["fixedGuns"], "6")
+        self.assertEqual(renamed["components"]["damageComponents"], "5")
+        self.assertEqual(renamed["components"]["separableSurfaces"], "14")
+        part = self.tree.find("Structure/Aileron")
+        section = part.get("Section")
+        part.set("Section", "Missing")
+        self.assertIn("overlapping aileron", str(self.resolve()["errors"]))
+        part.set("Section", section)
+        wing = self.tree.find("Structure/Wing")
+        fraction = wing.get("AreaFraction")
+        wing.set("AreaFraction", "1")
+        self.assertIn("Invalid outer wing dimensions", str(self.resolve()["errors"]))
+        wing.set("AreaFraction", fraction)
+        component = self.tree.find("DamageModel/Component[@Role='Engine']")
+        component.set("Role", "Tail")
+        self.assertIn("duplicate damage component", str(self.resolve()["errors"]))
+        component.set("Role", "Engine")
         belt = self.tree.find("Weapons/FixedGuns/Belt")
         original = belt.get("Gun")
         belt.set("Gun", "Missing")
@@ -110,12 +126,54 @@ class VehicleDefinitions(unittest.TestCase):
         report = self.resolve()
         self.assertFalse(report["errors"])
         self.assertEqual(report["components"]["fixedGuns"], "5")
+        self.assertEqual(report["components"]["damageComponents"], "6")
+        self.assertEqual(report["components"]["separableSurfaces"], "16")
+        detail = self.tree.find("Structure/Wing")
+        mesh = detail.get("DetailMesh")
+        detail.set("DetailMesh", detail.get("Mesh"))
+        self.assertIn("Invalid outer wing detail mesh", str(self.resolve()["errors"]))
+        detail.set("DetailMesh", mesh)
+        part = self.tree.find("Structure/Aileron")
+        mass = part.get("MassKg")
+        part.set("MassKg", "-1")
+        self.assertIn("Invalid separable aileron", str(self.resolve()["errors"]))
+        part.set("MassKg", mass)
+        profile = self.tree.find("DamageModel")
+        radius = profile.get("nacelleRadius")
+        profile.set("nacelleRadius", "100")
+        self.assertIn("damage nacelles", str(self.resolve()["errors"]))
+        profile.set("nacelleRadius", radius)
         cannon = self.tree.find("Weapons/FixedGuns/Belt[@Group='Cannon']")
         for field, bad in (("Group", "Typo"), ("RateHz", "0"), ("TracerEvery", "1.5")):
             original = cannon.get(field)
             cannon.set(field, bad)
             self.assertTrue(self.resolve()["errors"])
             cannon.set(field, original)
+
+    def check_jet_structure(self, report, components, surfaces):
+        self.assertFalse(report["errors"], report["errors"])
+        self.assertEqual(report["components"]["damageComponents"], str(components))
+        self.assertEqual(report["components"]["separableSurfaces"], str(surfaces))
+        wings = self.tree.findall("Structure/Wing")
+        self.assertEqual(len(wings), 2)
+        # Mirrored geometry must not borrow the other side's lift panel.
+        panel = wings[0].get("Panel")
+        wings[0].set("Panel", wings[1].get("Panel"))
+        self.assertIn("Invalid outer wing panel", str(self.resolve()["errors"]))
+        wings[0].set("Panel", panel)
+
+    def test_twin_jet_structure(self):
+        for aircraft, filename, surfaces in (("F14B", "F14Bv6.veh", 6),
+                                             ("F15D", "f15c_all.veh", 18)):
+            with self.subTest(aircraft=aircraft):
+                source = ROOT / "vehicles" / aircraft
+                target = self.folder / ("Survey" + str(surfaces))
+                shutil.copytree(source, target, ignore=shutil.ignore_patterns(
+                    "*.blend*", "*.veh", "*.rgba", "geometry.bin"))
+                self.file = target / "Twin.veh"
+                self.tree = ET.parse(source / filename)
+                self.tree.getroot().set("Name", "Renamed twin turbofan")
+                self.check_jet_structure(self.resolve(), 6, surfaces)
 
     def test_jet_starter(self):
         source = ROOT / "vehicles/F16"
@@ -127,6 +185,7 @@ class VehicleDefinitions(unittest.TestCase):
         self.assertFalse(report["errors"])
         self.assertEqual(report["components"]["jetStartKey"], "J")
         self.assertEqual(report["components"]["fixedGuns"], "1")
+        self.check_jet_structure(report, 5, 12)
         profile = self.tree.find("Weapons/FixedGuns")
         for key, bad in (("Mechanism", "Unknown"), ("RateHz", "101")):
             old = profile.get(key)

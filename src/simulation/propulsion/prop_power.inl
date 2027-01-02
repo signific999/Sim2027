@@ -35,7 +35,7 @@ void propPower(EngineData &e,Vehicle &v,const Environment &env,double dt){
     double drive=running?max(fraction*lerp(p.curve[i],p.curve[i+1],x-i),
         p.idleTorque*clamp((e.idle-e.rpm)/(.15*e.idle),0.,1.)):0;
     bool cranking=!e.enabled && p.starter && p.cutout>0;
-    double net=drive*mixturePower-loss+(cranking && e.rpm<p.cutout?p.starterTorque:0);
+    double net=drive*mixturePower*e.propHealth*damageSystems.powerLimit()-loss+(cranking && e.rpm<p.cutout?p.starterTorque:0);
     e.force=0;
     V reaction, angularInertia;
     for(auto &d:p.disks){

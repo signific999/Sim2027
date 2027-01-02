@@ -183,6 +183,35 @@ inline int verifySessions()
     }
     char program[] = "sim", density[] = "--density", dense[] = "3";
     {
+        Launch air;
+        auto &w=air.weather;
+        auto rh=[&](double alt,double cover){return w.relativeHumidity(alt,3000,5000,cover);};
+        if(w.condensation!=1 || !(rh(4000,1)>rh(1000,1) && rh(1000,1)>rh(1000,0) &&
+           rh(9000,1)<rh(1000,1)))throw runtime_error("Condensation humidity profile");
+        w.presetAir(3);
+        if(w.relativeHumidity(1500,3000,5000,0,10)<.98 || rh(1500,0)>.5)
+            throw runtime_error("Condensation fog height");
+        w.mode=2;
+        if(rh(4000,0)!=rh(4000,1))throw runtime_error("Natural moisture depends on manual cover");
+        char humidity[]="--humidity", dry[]="0", wet[]="1", control[]="--condensation";
+        char force[]="force", off[]="off", automatic[]="auto", tooWet[]="1.01", invalid[]="always";
+        char *dryRun[]={program,humidity,dry,control,force};
+        air.arguments(5,dryRun);
+        if(rh(4000,1)!=0 || w.condensation!=2)throw runtime_error("Force must preserve dry weather");
+        char *wetRun[]={program,humidity,wet,control,off};
+        air.arguments(5,wetRun);
+        if(rh(9000,0)!=1 || w.condensation!=0)throw runtime_error("Condensation off");
+        char *reset[]={program,control,automatic};
+        air.arguments(3,reset);
+        if(w.condensation!=1)throw runtime_error("Automatic condensation");
+        char *badHumidity[]={program,humidity,tooWet}, *badMode[]={program,control,invalid};
+        for(auto bad:{badHumidity,badMode}){
+            try {air.arguments(3,bad);}
+            catch(const runtime_error &){continue;}
+            throw runtime_error("Invalid condensation option accepted");
+        }
+    }
+    {
         Launch grove;
         char profile[]="--surface-profile", path[]="scenarios/CrystalGrove.txt";
         char detail[]="--surface-detail", level[]="2", entry[]="--entry", site[]="jezbed";

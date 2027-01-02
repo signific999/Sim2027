@@ -173,6 +173,8 @@ struct Properties
     {
         Node node;
         wstring key, value, path;
+        enum class Edit { Source, Forward, Left, Up, Pitch, Yaw, Roll };
+        Edit edit = Edit::Source;
     };
     vector<Field> fields;
     int row = -1;

@@ -14,6 +14,7 @@
 #include <map>
 #include <shlobj.h>
 #include <sstream>
+#include "controller_calibration.h"
 
 // Bind devices to actions. Consumers only see the resulting normalized values.
 namespace input
@@ -90,6 +91,21 @@ enum Action
     AircraftMaster, AircraftBeam, AircraftPosition, AircraftAntiCollision, AircraftFormation, AircraftFlood, AircraftRefuel,
     ShipExterior, ShipScene, ShipSearch, ShipAim, ShipSystem, ShipTarget, ShipExecute, ShipSite, ShipLocal, ShipEntry,
     CarSignalLeft, CarSignalRight, CarHazards, GunSafety, GunTrigger, CannonTrigger, AllGunsTrigger,
+    StoreSelect, StoreRelease,
+    PrimaryTrigger, SecondaryTrigger, SelectGuns, SelectInfrared, SelectRadar, ArmSwitch,
+    PrimaryX, PrimaryY, PowerLever, ModeCycle, IncreaseSetting, DecreaseSetting, Auxiliary1, Auxiliary2,
+#define RADAR_ACTION(id, label, code) id,
+#include "radar_actions.inl"
+#undef RADAR_ACTION
+    SeatNext, SeatPrevious, RecordToggle, AddWorldEntry,
+    ActorWalkForward, ActorWalkBackward, ActorTurnLeft, ActorTurnRight,
+    ActorLookUp, ActorLookDown, RaiseEye, LowerEye,
+    ViewExternalAngleLeft, ViewExternalAngleRight, ViewExternalAngleUp, ViewExternalAngleDown,
+    ViewExternalCloser, ViewExternalFarther, ViewZoomIn, ViewZoomOut,
+    ViewNormal, ViewFollow, ViewExternal, ViewFixed,
+    CycleVisibleSource, NormalHatUp, NormalHatRight, NormalHatDown,
+    NormalHatLeft, OrbitHatUp, OrbitHatRight, OrbitHatDown,
+    OrbitHatLeft,
     Count
 };
 struct Definition
@@ -108,11 +124,11 @@ constexpr Definition actions[] = {
     {"Ascend", 'E'},
     {"Descend", 'Q'},
     {"Look horizontal", 0},
-    {"Look left", VK_LEFT},
-    {"Look right", VK_RIGHT},
+    {"Look left", 0},
+    {"Look right", 0},
     {"Look vertical", 0},
-    {"Look up", VK_UP},
-    {"Look down", VK_DOWN},
+    {"Look up", 0},
+    {"Look down", 0},
     {"Boost", VK_SHIFT},
     {"Mouse look", VK_RBUTTON},
     {"Increase speed", 0},
@@ -217,6 +233,58 @@ constexpr Definition actions[] = {
     {"Aircraft / Fire guns", VK_DELETE},
     {"Aircraft / Fire cannon", VK_OEM_PERIOD},
     {"Aircraft / Fire all guns", VK_OEM_COMMA},
+    {"Aircraft / Cycle gun and missile sight", VK_OEM_3},
+    {"Aircraft / Release selected missile", VK_OEM_2},
+    {"Operator / Primary trigger", 0},
+    {"Operator / Secondary trigger", 0},
+    {"Aircraft / Select guns", 0},
+    {"Aircraft / Select infrared missile", 0},
+    {"Aircraft / Select radar missile", 0},
+    {"Aircraft / Maintained master arm switch", 0},
+    {"Operator / Primary X", 0},
+    {"Operator / Primary Y", 0},
+    {"Operator / Power lever", 0},
+    {"Operator / Cycle mode", 0},
+    {"Operator / Increase setting", 0},
+    {"Operator / Decrease setting", 0},
+    {"Operator / Auxiliary 1", 0},
+    {"Operator / Auxiliary 2", 0},
+#define RADAR_ACTION(id, label, code) {"Radar / " label, 0},
+#include "radar_actions.inl"
+#undef RADAR_ACTION
+    {"Actor / Next operator position",0},
+    {"Actor / Previous operator position",0},
+    {"Actor / Toggle recording",0},
+    {"Actor / Add entry from current location",0},
+    {"Actor / Normal - Walk forward",0},
+    {"Actor / Normal - Walk backward",0},
+    {"Actor / Normal - Turn left",0},
+    {"Actor / Normal - Turn right",0},
+    {"Actor / Normal - Look up",0},
+    {"Actor / Normal - Look down",0},
+    {"Actor / Normal - Raise eye",0},
+    {"Actor / Normal - Lower eye",0},
+    {"Actor / External and follow - Orbit left",0},
+    {"Actor / External and follow - Orbit right",0},
+    {"Actor / External and follow - Orbit up",0},
+    {"Actor / External and follow - Orbit down",0},
+    {"Actor / External and follow - Move closer",0},
+    {"Actor / External and follow - Move farther",0},
+    {"Actor / Zoom in",0},
+    {"Actor / Zoom out",0},
+    {"Actor / Normal view",0},
+    {"Actor / Follow view",0},
+    {"Actor / External view",0},
+    {"Actor / Fixed view",0},
+    {"Actor / Cycle visible source",0},
+    {"Actor / Normal POV up",0},
+    {"Actor / Normal POV right",0},
+    {"Actor / Normal POV down",0},
+    {"Actor / Normal POV left",0},
+    {"Actor / Orbit POV up",0},
+    {"Actor / Orbit POV right",0},
+    {"Actor / Orbit POV down",0},
+    {"Actor / Orbit POV left",0},
 };
 static_assert(size(actions) == Count);
 struct AxisPair
@@ -238,6 +306,8 @@ constexpr AxisPair axes[] = {
 };
 inline const AxisPair *centered(int action)
 {
+    static constexpr AxisPair primary[]={{PrimaryX,Left,Right,"Move right"},{PrimaryY,Backward,Forward,"Pull back"}};
+    if(action==PrimaryX || action==PrimaryY)return &primary[action-PrimaryX];
     for (auto &pair : axes)
         if (pair.axis == action)
             return &pair;
@@ -271,12 +341,15 @@ inline void mergeAxes(Mapping &m)
         }
     }
 }
+using ActorBindings = array<Slots,Count-SeatNext>;
+inline ActorBindings actorDefaults{};
 inline Mapping defaults()
 {
     Mapping m{};
     for (int a = 0; a < Count; a++)
         if (actions[a].key)
             m[a][0] = "k" + to_string(actions[a].key);
+    copy(actorDefaults.begin(),actorDefaults.end(),m.begin()+SeatNext);
     m[Faster][0] = "wheel+";
     m[Slower][0] = "wheel-";
     m[Forward][1] = "xr1+";
@@ -290,10 +363,18 @@ inline Mapping defaults()
     return m;
 }
 inline Mapping bindings = defaults();
+inline bool assigned(int action){
+    for(const auto &id:bindings.at(action))if(!id.empty())return true;
+    return false;
+}
+inline string baseBinding(const string &id){
+    return id.size()>5 && id.starts_with("mod") && id[4]==':' ? id.substr(5):id;
+}
 inline string profileFile = "controls.txt";
 inline void selectActor(const filesystem::path &actor)
 {
     string name = actor.stem().string();
+    actorDefaults={};
     profileFile = _stricmp(name.c_str(), "Actor1") == 0 ? "controls.txt" : "controls-" + name + ".txt";
     bindings = defaults();
 }
@@ -304,7 +385,8 @@ inline filesystem::path profile()
         throw runtime_error("Cannot open user settings folder");
     return filesystem::path(dir) / L"Sim2027" / profileFile;
 }
-inline void save(const Mapping &m, filesystem::path file = profile())
+using Overrides=map<string,map<int,Slots>>;
+inline void save(const Mapping &m, filesystem::path file = profile(),const Overrides &layers={},const string &deviceData={})
 {
     filesystem::create_directories(file.parent_path());
     auto staging = file;
@@ -316,21 +398,34 @@ inline void save(const Mapping &m, filesystem::path file = profile())
     for (auto i : {RudderLeft, RudderRight})
         if (!m[i][2].empty() || !m[i][3].empty())
             f << quoted(string(actions[i].name)+" extra") << " " << quoted(m[i][2]) << " " << quoted(m[i][3]) << "\n";
+    for(auto &[scope,rows]:layers)for(auto &[i,row]:rows){
+        f<<"@scope "<<quoted(scope)<<' '<<quoted(actions[i].name);
+        for(auto &slot:row)f<<' '<<quoted(slot);
+        f<<'\n';
+    }
+    if(!deviceData.empty())f<<"@controllers-v1\n"<<deviceData;
     f.close();
     if (!f)
         throw runtime_error("Cannot save control settings");
     filesystem::rename(staging, file);
 }
-inline void load(filesystem::path file = profile())
+inline void load(filesystem::path file = profile(),Overrides *layers=nullptr)
 {
     ifstream f(file);
     string name, k, s;
     if (!(f >> name) || name != "Sim2027-v1")
         return;
-    bool legacy = true;
+    bool legacy = true, oldLook = true;
     Slots oldLeft{}, oldRight{};
-    while (f >> quoted(name) >> quoted(k) >> quoted(s))
+    while (f >> quoted(name) && name!="@controllers-v1" && f >> quoted(k) >> quoted(s))
     {
+        if(name==actions[ActorWalkForward].name)oldLook=false;
+        if(name=="@scope"){
+            Slots row;
+            for(auto &id:row)if(!(f>>quoted(id)))throw runtime_error("Incomplete control override");
+            if(layers)for(int i=0;i<Count;++i)if(s==actions[i].name)(*layers)[k][i]=row;
+            continue;
+        }
         if(name=="Helicopter / Engine throttle")name=actions[EngineLever].name;
         if (name == actions[Rudder].name) legacy = false;
         if (name == "Aircraft / Rudder left") oldLeft = {k,s};
@@ -344,6 +439,11 @@ inline void load(filesystem::path file = profile())
         for (int i = 0; i < Count; i++)
             if (name == actions[i].name)
                 bindings[i] = {k, s};
+    }
+    // Older profiles saved these four inert XML-shadowed defaults.
+    if(oldLook){
+        for(auto [a,k]:{pair{YawLeft,VK_LEFT},pair{YawRight,VK_RIGHT},pair{PitchUp,VK_UP},pair{PitchDown,VK_DOWN}})
+            if(bindings[a][0]=="k"+to_string(k))bindings[a][0].clear();
     }
     if (legacy)
     {
@@ -379,6 +479,10 @@ struct Joystick
     DIJOYSTATE2 state{};
     vector<DWORD> axes, buttons, hats;
     bool live = false, assigned = false;
+    string name, productName, product;
+    DWORD type = 0;
+    map<DWORD,string> axisNames;
+    map<DWORD,pair<WORD,WORD>> axisUsage;
 };
 inline vector<Group> groups;
 inline vector<Joystick> sticks;
@@ -397,6 +501,8 @@ inline BOOL CALLBACK object(const DIDEVICEOBJECTINSTANCEA *o, void *ref)
         if (offset > DIJOFS_SLIDER(1))
             return DIENUM_CONTINUE;
         joy.axes.push_back(offset);
+        joy.axisNames[offset]=label;
+        joy.axisUsage[offset]={o->wUsagePage,o->wUsage};
         for (auto sign : {"+", "-", "full", "reverse"})
             sources.push_back({joy.prefix + to_string(offset) + sign, label + " " + sign});
     }
@@ -425,6 +531,19 @@ inline BOOL CALLBACK device(const DIDEVICEINSTANCEA *info, void *)
     char ascii[64]{};
     WideCharToMultiByte(CP_ACP, 0, guid, -1, ascii, sizeof(ascii), nullptr, nullptr);
     joy.prefix = "joy" + string(ascii) + "/";
+    joy.name=info->tszInstanceName;
+    joy.productName=info->tszProductName;
+    joy.type=info->dwDevType;
+    DIPROPDWORD vidpid{};
+    vidpid.diph={sizeof(vidpid),sizeof(vidpid.diph),0,DIPH_DEVICE};
+    if(FAILED(joy.device->GetProperty(DIPROP_VIDPID,&vidpid.diph)) &&
+       (info->dwDevType&DIDEVTYPE_HID))
+        vidpid.dwData=info->guidProduct.Data1;
+    if(LOWORD(vidpid.dwData) && HIWORD(vidpid.dwData)){
+        char product[10]{};
+        sprintf_s(product,"%04X:%04X",unsigned(LOWORD(vidpid.dwData)),unsigned(HIWORD(vidpid.dwData)));
+        joy.product=product;
+    }
     groups.push_back({string(info->tszInstanceName) + " #" + to_string(sticks.size() + 1), {}});
     // Query by the application's data-format offsets. Some devices enumerate
     // different native offsets from the ones returned in DIJOYSTATE2.
@@ -471,6 +590,9 @@ inline void enumerate()
         if (!label.empty())
             keys.controls.push_back({"k" + to_string(k), label});
     }
+    int direction=0;
+    for(auto label:{"Up","Right","Down","Left"})
+        keys.controls.push_back({"anyhatp"+to_string(direction++),string("Any primary POV ")+label});
     groups.push_back(move(keys));
     Group headset{"OpenXR controllers", {}};
     for (int i = 0; i < int(size(xrNames)); i++)
@@ -512,7 +634,8 @@ inline double axis(double x)
 {
     return clamp((x - .12) / .88, 0., 1.);
 }
-inline double read(const string &id, bool foreground, double *signedAxis = nullptr)
+inline double read(const string &id, bool foreground, double *signedAxis = nullptr,
+                   const Calibrations &ranges=calibrations)
 {
     if (id.empty())
         return 0;
@@ -552,12 +675,13 @@ inline double read(const string &id, bool foreground, double *signedAxis = nullp
             memcpy(&raw, data, 4);
             if (*end == 'p')
                 return LOWORD(raw) != 0xffff && ((raw + 4500) / 9000) % 4 == atoi(end + 1);
-            double x = clamp(raw / 10000., -1., 1.);
+            double x=calibratedAxis(ranges,string_view(id.data(),end-id.c_str()),raw);
             if (signedAxis)
                 *signedAxis = x;
             if (*end == 'f' || *end == 'r')
                 return .5 + .5 * (*end == 'f' ? x : -x);
-            return axis(*end == '-' ? -x : x);
+            double half=*end=='-' ? -x:x;
+            return calibratedCenter(ranges,id)?max(0.,half):axis(half);
         }
     return 0;
 }
@@ -599,10 +723,30 @@ inline void pollDevices(bool foreground)
         j.live = SUCCEEDED(j.device->GetDeviceState(sizeof(j.state), &j.state));
     }
 }
-inline double actionReading(int action, const string &id, bool foreground, double *raw = nullptr)
+inline double actionReading(int action, const string &id, bool foreground, double *raw = nullptr,
+                            const Calibrations &ranges=calibrations)
 {
+    if(id.size()>5 && id.starts_with("mod") && id[4]==':'){
+        int mask=(GetAsyncKeyState(VK_SHIFT)<0)+2*(GetAsyncKeyState(VK_CONTROL)<0)+4*(GetAsyncKeyState(VK_MENU)<0);
+        if(!foreground || mask!=id[3]-'0')return 0;
+        return actionReading(action,id.substr(5),foreground,raw,ranges);
+    }
+    // A POV diagonal contributes to both components, even on a remapped hat.
+    if((action>=NormalHatUp || id.starts_with("anyhat")) && foreground && id.size()>2 &&
+       id[id.size()-2]=='p' && id.back()>='0' && id.back()<='3'){
+        for(auto &j:sticks)if(j.live)for(auto offset:j.hats){
+            if(id.starts_with("anyhat") ? offset!=DIJOFS_POV(0) :
+               string_view(id).substr(0,id.size()-2)!=j.prefix+to_string(offset))continue;
+            if(offset>sizeof(j.state)-sizeof(DWORD))continue;
+            DWORD angle;
+            memcpy(&angle,reinterpret_cast<const unsigned char*>(&j.state)+offset,4);
+            if(LOWORD(angle)!=0xffff)
+                return max(0.,cos((double(angle)-9000*(id.back()-'0'))*.00017453292519943296));
+        }
+        return 0;
+    }
     double axisValue = 2;
-    double x = read(id, foreground, &axisValue);
+    double x = read(id, foreground, &axisValue,ranges);
     if (raw)
         *raw = axisValue;
     // A spring-centered throttle mini-stick can drift outside the usual 12% dead zone.
@@ -615,6 +759,7 @@ inline double actionReading(int action, const string &id, bool foreground, doubl
     if (axisValue <= 1 && centered(action))
     {
         double v = id.ends_with("reverse") || id.ends_with("-") ? -axisValue : axisValue;
+        if(calibratedCenter(ranges,id))return v;
         return action == Steering ? v : axis(v) - axis(-v);
     }
     return x;
@@ -624,14 +769,34 @@ inline double combined(int action, double first, double second)
     return centered(action) ? clamp(first + second, -1., 1.) : max(first, second);
 }
 // Resolve keyboard conflicts at the binding level so an alternate device remains available.
-inline void mapActions(bool foreground, const array<bool, 256> *consumed = nullptr)
+inline void mapActions(bool foreground, const array<bool, 256> *consumed = nullptr,string_view mode="Normal")
 {
+    int mods=foreground?(GetAsyncKeyState(VK_SHIFT)<0)+2*(GetAsyncKeyState(VK_CONTROL)<0)+4*(GetAsyncKeyState(VK_MENU)<0):0;
+    bool orbit=mode=="Follow" || mode=="External";
+    auto enabled=[&](int a){
+        if((a>=ActorWalkForward && a<=LowerEye)||(a>=NormalHatUp && a<=NormalHatLeft))return mode=="Normal";
+        if((a>=ViewExternalAngleLeft && a<=ViewExternalAngleDown)||a>=OrbitHatUp)return orbit;
+        if(a==ViewExternalCloser || a==ViewExternalFarther)return orbit || mode=="Sun";
+        return true;
+    };
+    array<string_view,Count*4> chords;
+    size_t chordCount=0;
+    if(mods)for(int a=0;a<Count;++a)if(enabled(a))for(const auto &id:bindings[a])
+        if(id.size()>5 && id.starts_with("mod") && id[3]=='0'+mods && id[4]==':')
+            chords[chordCount++]=string_view(id).substr(5);
     auto mapped = [&](int action, const string &id) {
+        if(!enabled(action))return 0.;
+        if(action>=ActorWalkForward && id.starts_with("k") && mods &&
+           !(mods==1 && (action<=ActorLookDown || action==ViewNormal)))return 0.;
+        if((orbit || mode=="Sun") && (action==ViewZoomIn || action==ViewZoomOut))
+            for(int other:{ViewExternalCloser,ViewExternalFarther})
+                for(auto &source:bindings[other])if(source==id)return 0.;
+        if(chordCount && find(chords.begin(),chords.begin()+chordCount,string_view(id))!=chords.begin()+chordCount)
+            return 0.;
         if (consumed && id.starts_with("k"))
         {
             int key = atoi(id.c_str() + 1);
-            if ((key > 0 && key < 256 && (*consumed)[key]) || action == EnterExit || action == Cockpit ||
-                action == YawLeft || action == YawRight || action == PitchUp || action == PitchDown)
+            if ((key > 0 && key < 256 && (*consumed)[key]) || action == EnterExit || action == Cockpit)
                 return 0.;
         }
         return actionReading(action, id, foreground);

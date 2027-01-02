@@ -1,12 +1,13 @@
 bool Rig::lightEnabled(const AircraftLight &f, double speed, bool running) const
 {
+    if(!damageSystems.powered())return false;
     using L = AircraftLight;
     const auto &bank = exteriorLights;
     if(f.circuit>=0)return cruiserLamps.gain[f.circuit]>0 &&
         (!f.period||fmod(cruiserLamps.clock+f.period-f.phase,f.period)<f.on) &&
         (f.node<0||!nodes[f.node].hidden);
     if (!bank.master && f.role != L::Approach) return false;
-    if (f.node >= 0 && nodes[f.node].hidden) return false;
+    if (f.node >= 0 && (nodes[f.node].hidden || nodes[f.node].separated)) return false;
     bool overrideSweep = false;
     if (f.gear || f.gearOverride)
     {
@@ -57,7 +58,11 @@ int Rig::drawAircraftLights(GPU &gpu, const Pose &body, double speed)
         if (!lightEnabled(f, speed, running)) continue;
         if(f.circuit==ShipLamps::Ramp && (f.emitter>=0 ? f.node>=0 : f.at.x< -15) && cruiserLamps.status.y<.99)continue;
         const auto &pose = f.node < 0 ? body : nodes[f.node].pose;
-        V p = pose.apply(f.at), axis = pose.q.rotate(f.axis);
+        // Reproduce the skin shear in wing-local space before applying sweep.
+        // Position lights use the deformed surface normal for their sector.
+        Flex flex=f.node<0?Flex{}:nodes[f.node].flex;
+        V p = pose.apply(f.at+Z*flex.height(f.at.y));
+        V axis = pose.q.rotate(flex.slope==0?f.axis:(f.axis-Y*(flex.slope*f.axis.z)).unit());
         using S=ShipLamps;
         V colorValue=f.rgb;
         double gain=1;
@@ -71,7 +76,7 @@ int Rig::drawAircraftLights(GPU &gpu, const Pose &body, double speed)
                 if((f.emitter>=0 ? f.node>=0 : f.at.x< -12.8) && colorValue.y<.99)continue;
             }
         }
-        V half = pose.q.rotate(f.end - f.at) * .5;
+        V half = pose.q.rotate(f.end - f.at + Z*(flex.slope*(f.end.y-f.at.y))) * .5;
         V center = p + half;
         double distance = center.length();
         if (distance < .02 || distance >= 6500) continue;

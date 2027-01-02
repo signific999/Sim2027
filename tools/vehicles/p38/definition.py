@@ -7,6 +7,27 @@ home=Path(__file__).resolve().parents[3]/'vehicles/P38'
 doc=ET.parse(home/'source/P-38.xml')
 r=doc.getroot()
 r.set("SoundProfile","TurboV12")
+structure=ET.SubElement(r,'Structure')
+for side,y in [('Left','5.96'),('Right','-5.96')]:
+    ET.SubElement(structure,'Aileron',Id=side.lower()+'Aileron',Section=side+'Aileron',
+                  CenterM=f'-0.86 {y} 0.52',MassKg='12',SpanM='2.79',ChordM='0.54')
+def leaf(role,section,center,mass,span,chord):
+    ET.SubElement(structure,role,Id=section[0].lower()+section[1:],Section=section,
+                  CenterM=center,MassKg=str(mass),SpanM=str(span),ChordM=str(chord))
+leaf('Elevator','Elevator','-6.86 0 0.61',17,4.48,.68)
+leaf('GearDoor','FrontGearDoor','1.35 0 -0.62',4,2.27,.33)
+for side,sign in [('Left',''),('Right','-')]:
+    leaf('Rudder',side+'Rudder',f'-7.15 {sign}2.4 0.96',8,1.97,.59)
+    leaf('Flap','FlapsOuter'+side,f'-1.0 {sign}3.81 0.26',7,1.51,.82)
+    leaf('Flap','FlapsInner'+side,f'-1.5 {sign}1.05 0',8,1.63,.85)
+    for door,y in [('L',2.59 if side=='Left' else 2.21),('R',2.21 if side=='Left' else 2.59)]:
+        leaf('GearDoor',side+door+'GearDoor',f'-1.36 {sign}{y} -0.24',5,2.72,.67)
+    ET.SubElement(structure,'Wing',Id=side.lower()+'OuterWing',Mesh='0',DetailMesh='1',CutM=sign+'4.58',
+                  CenterM=f'-0.28 {sign}6.0 0.53',MassKg='78',SpanM='3.31',ChordM='1.13',AreaFraction='0.31')
+damage=ET.SubElement(r,'DamageModel',wingRoot='0.7',tailStart='-4',engineStart='0.35',nacelleRadius='0.68')
+for key,role in [('leftWing','Port'),('rightWing','Starboard'),('tail','Tail'),('body','Center'),
+                 ('leftEngine','PortEngine'),('rightEngine','StarboardEngine')]:
+    ET.SubElement(damage,'Component',Id=key,Role=role)
 # P-38J 43-28392, 60 inHg rating. See apps/FlightLab/p38_calibration.py.
 # Aggregate wing fit to clean and extended power-off stall speeds.
 ET.SubElement(r,'FlightDynamics',Cd0='0.0277',LiftSlope='8.4',MaxLift='2.25',FlapMaxLift='0.94')
@@ -141,8 +162,9 @@ r.find(".//XMLActuator[Name='GearDoors']").set('Value','0')
 # Practice load included in the existing operating weight, as on the Mustang.
 profile=ET.Element('FixedGuns',RateHz='12',SpeedMps='838.2',TracerEvery='3',ExpendedKg='0.112')
 r.find('Weapons').insert(0,profile)
-for gun in ('NoseGun1','NoseGun2','NoseGun3','NoseGun4'):
-    ET.SubElement(profile,'Belt',Gun=gun,Rounds='500')
+# Shared trigger, independent cyclic rates. Illustrative mechanical variation.
+for gun,hz in [('NoseGun1','12'),('NoseGun2','11.73'),('NoseGun3','11.6'),('NoseGun4','11.87')]:
+    ET.SubElement(profile,'Belt',Gun=gun,RateHz=hz,Rounds='500')
 ET.SubElement(profile,'Belt',Gun='NoseGun5',Rounds='150',Group='Cannon',
               RateHz='10',SpeedMps='850',TracerEvery='2',ExpendedKg='0.255')
 ET.indent(doc,space='  ')

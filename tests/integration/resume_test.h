@@ -35,8 +35,20 @@ inline void editorStartTest(){
     source.editor.active=true;
     source.editor.meltOffset=3.5;
     source.weather.ground.mode=2;source.weather.ground.width=85;
+    auto &ap=source.weather.ground.airport;
+    ap.enabled=true;ap.id="KSLC";ap.taxiMode=2;
+    ap.runway.water=6;ap.taxi.snow=.75f;ap.taxi.treatment=1;
+    ap.count=2;ap.rule(1).id="KPVU";ap.rule(1).runway.ice=.8f;
     source.weather.regions[0].mode=2;source.weather.regions[0].radiusKm=52;
     source.weather.windKts=14;
+    source.weather.humidity=.85f;
+    source.weather.thermal.mode=2;source.weather.thermal.adjustment=-3;
+    source.weather.thermal.anomaly=6;source.weather.thermal.east=9;
+    source.weather.dynamic.enabled=true;
+    source.weather.dynamic.count=1;
+    source.weather.dynamic.keys[0].precipitation=4;
+    source.weather.windProfile.count=1;
+    source.weather.windProfile.layers[0].height=1500;
     source.cloudCover=.73f;source.seaState=3;
     editorLaunch::Ocean ocean;
     ocean.water.count=1;ocean.water.rules[0].state=2.5f;
@@ -94,7 +106,12 @@ inline void editorStartTest(){
             places.pop_back();
         }
         require(resumed.editor.active && resumed.editor.meltOffset==3.5 && resumed.location==c.location &&
-                resumed.weather.ground.width==85);
+                resumed.weather.extendedWeather()==source.weather.extendedWeather() &&
+                resumed.weather.ground.width==85 && resumed.weather.ground.airport.enabled &&
+                resumed.weather.ground.airport.id=="KSLC" && resumed.weather.ground.airport.runway.water==6 &&
+                resumed.weather.ground.airport.taxiMode==2 && resumed.weather.ground.airport.taxi.snow==.75f &&
+                resumed.weather.ground.airport.count==2 && resumed.weather.ground.airport.rule(1).id=="KPVU" &&
+                resumed.weather.ground.airport.rule(1).runway.ice==.8f);
         c.scenarioClouds();
         require(c.cloudCover==.73f && c.weather.ground.width==85 && c.weather.regions[0].radiusKm==52 &&
                 c.weather.windKts==14 && c.seaState==3 && c.editor.meltOffset==3.5);
@@ -173,8 +190,122 @@ inline void holdTest(){
     require(gpu->hud.size()>100 && abs(gpu->hud.front().origin.x-.1f)<.001f);
     cout<<"Resume hold, clock and stereo prompt passed"<<endl;
 }
+inline void roundCodecTest(){
+    pilot::Scene::PracticeRound r{};
+    r.owner=0;r.age=.5;r.velocity={25,12,16};r.wind={1,2,3};r.tracer=r.cannon=true;
+    // Reproduce the old on-disk byte order independently of the new codec.
+    Archive old;
+    unsigned char flags=3;
+    old(r.at.lon,r.at.lat,r.at.alt,r.velocity,r.wind,r.owner,flags,r.age);
+    Archive clean;
+    roundState(clean,r,2,version);
+    require(clean.data==old.data&&clean.data.size()==85);
+    r.remaining=.48;r.ignore=1;r.transit=.75;r.scored=r.intercepted=true;
+    Archive inside;
+    roundState(inside,r,2,version);
+    require(inside.data.size()==105);
+    old.reading=true;
+    roundState(old,r,2,14);
+    require(r.tracer&&r.cannon&&r.remaining==1&&r.ignore==-1&&r.transit==0&&!r.scored&&!r.bounced&&!r.intercepted);
+    inside.reading=true;
+    roundState(inside,r,2,version);
+    require(r.remaining==.48&&r.ignore==1&&r.transit==.75&&r.scored&&r.intercepted&&!r.bounced);
+    inside.data.resize(104);
+    inside.pos=0;
+    bool rejected=false;
+    try{roundState(inside,r,2,version);}catch(const runtime_error &){rejected=true;}
+    require(rejected);
+}
+#include "expert_pilot.inl"
+#include "pilot_reasoning.inl"
+#include "pilot_missions.inl"
+inline void flightHoldTest(){
+    Launch cfg;
+    cfg.selectScenario("FlightHold.xml");
+    cfg.today();
+    World w;
+    pilot::Scene scene;
+    scene.init(cfg,w,pilot::Actor{});
+    auto &left=*scene.units.at(1).sim;
+    auto &right=*scene.units.at(2).sim;
+    require(scene.startPaused && !scene.driver()->hold.enabled && left.hold.enabled && right.hold.enabled);
+    require(left.lever==.7 && right.hold.throttle==-1 && left.hold.targetAltitude==3500);
+    scene.toggleHold();
+    require(scene.driver()->hold.enabled && right.hold.enabled);
+    scene.toggleHold();
+    require(!scene.driver()->hold.enabled && left.hold.enabled);
+    Camera eye=scene.driver()->origin;
+    for(int frame=0;frame<600;frame++)scene.update({},1./60,w,eye,false,0,0);
+    for(auto sim:{&left,&right}){
+        auto forward=sim->vehicle.body.attitude.rotate(dyn::X);
+        cout<<"Drone hold "<<sim->type<<" altitude "<<sim->origin.alt<<" heading "<<atan2(forward.x,forward.y)/rad
+            <<" throttle "<<sim->lever<<endl;
+        require(abs(sim->origin.alt-3500)<35 && forward.y>.98);
+    }
+    require(left.lever==.7);
+    bool settled=true;
+    for(string type:{"R44","AH64","F16","F14B","F15D","P38"}){
+        auto entry=eye;
+        entry.alt=3500;
+        entry.yaw=0;
+        fleet::Session sim(type,entry,w,"",true);
+        sim.hold.read({{"enabled","1"}});
+        sim.initializeHold(true);
+        cout<<"Initial "<<type<<" speed "<<sim.vehicle.body.velocity.length()<<" lever "<<sim.lever<<" trim "<<sim.hold.trimPitch<<" residual "<<sim.rig->trimResidual<<endl;
+        sim.hold.targetHeading=5*rad;
+        sim.hold.targetAltitude+=10;
+        for(int frame=0;frame<1200;frame++)sim.advance(1./60,w);
+        auto forward=sim.vehicle.body.attitude.rotate(dyn::X);
+        cout<<"Drone hold "<<type<<" altitude "<<sim.origin.alt<<" heading "<<atan2(forward.x,forward.y)/rad<<endl;
+        cout<<"Final speed "<<sim.vehicle.body.velocity.length()<<" pitch "<<forward.z<<" bias "<<sim.hold.pitchBias<<endl;
+        settled &= abs(sim.origin.alt-3510)<3 && abs(atan2(forward.x,forward.y)/rad-5)<2 && forward.y>.97;
+    }
+    require(settled);
+    fleet::FlightHold overrideHold=left.hold;
+    overrideHold.read({{"throttle","automatic"},{"enabled","0"}},true);
+    require(!overrideHold.enabled && overrideHold.throttle==-1);
+    bool rejected=false;
+    try{overrideHold.read({{"throttle","1.1"}});}catch(const runtime_error &){rejected=true;}
+    require(rejected);
+}
+inline void testScenarioRestart(){
+    auto path=filesystem::temp_directory_path()/("SimRestart-"+to_string(GetCurrentProcessId())+".xml");
+    struct Cleanup {filesystem::path p;~Cleanup(){error_code ec;filesystem::remove(p,ec);}} cleanup{path};
+    auto write=[&](const char *flag){
+        ofstream(path)<<"<scenario entry='slc' "<<flag<<"><pilot/></scenario>";
+    };
+    write("startPaused='1'");
+    Launch cfg;
+    cfg.selectScenario(path.string());
+    cfg.today();
+    pilot::Actor actor;
+    auto gpu=make_unique<GPU>();
+    World world;
+    Camera eye;
+    pilot::Scene scene;
+    sea::Controls water;
+    world.waterTime=55;
+    gpu->waterTime=55;
+    gpu->rippleOrigin.east=4;
+    auto restart=[&](bool paused){return restartScenario(cfg,actor,scene,world,*gpu,eye,water,paused);};
+    auto hold=restart(false);
+    require(hold.paused && !hold.presented && scene.startPaused && scene.hours==cfg.epochHours());
+    require(!world.waterTime && !gpu->waterTime && !gpu->rippleOrigin.east);
+    write("startPaused='2'");
+    bool rejected=false;
+    try{restart(false);}catch(const runtime_error &){rejected=true;}
+    require(rejected && scene.startPaused);
+    write("");
+    require(!restart(false).paused && restart(true).paused);
+}
 inline int test(){
+    roundCodecTest();
     holdTest();
+    testScenarioRestart();
+    pilotReasoningTest();
+    pilotMissionsTest();
+    expertPilotTest();
+    flightHoldTest();
     launcherTest();
     editorStartTest();
     auto file=filesystem::temp_directory_path()/("SimResume-"+to_string(GetCurrentProcessId())+".simstate");
@@ -182,7 +313,7 @@ inline int test(){
     auto gpu=make_unique<GPU>();
     pilot::Actor actor;actor.load("actors/Actor1.XML");
     bridgeStartTest(actor);
-    for(string name:{"","MustangRange.xml","LightningRange.xml","F16Range.xml","TrumanRecovery.xml","TrumanLaunch.xml","CarLights.xml","R44","Raceta"}){
+    for(string name:{"","ExpertCourse.xml","PilotPatrol.xml","PilotPursuit.xml","PilotChallenge.xml","FlightHold.xml","MustangRange.xml","LightningRange.xml","MustangFailure.xml","LightningFailure.xml","MustangBreakup.xml","LightningBreakup.xml","MustangWingBreakup.xml","LightningWingBreakup.xml","TomcatWingBreakup.xml","EagleWingBreakup.xml","FalconWingBreakup.xml","F14BRange.xml","F15DRange.xml","F16Range.xml","TrumanRecovery.xml","TrumanLaunch.xml","CarLights.xml","R44","Raceta"}){
         cout<<"Checking "<<name<<endl;
         Launch c;
         World w;
@@ -218,23 +349,67 @@ inline int test(){
             bar->value=bar->target=bar->open;
         }
         advance(scene,w,eye,name=="TrumanRecovery.xml"?292:100);
+        if(name.ends_with("Breakup.xml")){
+            advance(scene,w,eye,50);
+            auto &parts=scene.driver()->damage.surfaces;
+            if(!any_of(parts.begin(),parts.end(),[](auto &f){return f.detached&&!f.retired;}))
+                throw runtime_error(name+" missing airborne fragment");
+        }
         if(name=="TrumanLaunch.xml")require(scene.driver()->rail>=0);
         if(name=="TrumanRecovery.xml")require(scene.driver()->wire>=0);
-        if(name=="F16Range.xml"){
-            auto &d=scene.drone;
+        if(name.ends_with("Failure.xml")){
+            advance(scene,w,eye,60);
+            require(scene.driver()->damage.components.at(4).fluid<1);
+        }
+        if(name=="F14BRange.xml"||name=="F15DRange.xml"||name=="F16Range.xml"){
+            auto &d=scene.targetDamage();
+            if(name=="F16Range.xml")scene.driver()->rig->flcs.page[1]=4;
             d.strike({-1,d.sides[0].hub,dyn::Z},true);
             advance(scene,w,eye,20);
             scene.updateGuns(w,.1,true,true);
+            require(!scene.rounds.empty());
+            auto &r=scene.rounds.front();
+            r.scored=true;r.ignore=scene.drone.id;r.remaining=.5;
+            scene.driver()->rangeHits=1;
+            if(name=="F14BRange.xml"){
+                // A projectile still inside its target must not apply a
+                // second internal hit after the checkpoint is restored.
+                r.at=scene.units.at(scene.drone.id).sim->origin;
+                r.transit=.65;r.intercepted=true;
+                require(scene.driver()->releaseStore(0));
+                scene.driver()->advanceStores(w,.35);
+                auto &guided=scene.driver()->flights.at(0);
+                scene.storeHits[0]=1;
+                scene.storeBursts[0]=2;
+                guided.target=scene.drone.id;
+                guided.guided=true;
+                guided.course=guided.velocity.unit();
+                scene.penetrations=scene.internalHits=1;
+            }else if(name=="F15DRange.xml"){
+                r.bounced=true;
+                scene.ricochets=1;
+            }else{
+                auto exit=d.marks.front();
+                exit.point.x+=.15;exit.exit=true;
+                d.marks.push_back(exit);
+                scene.penetrations=scene.exits=1;
+            }
         }
         if(name=="LightningRange.xml"){
-            auto &d=scene.drone;
+            auto &d=scene.targetDamage();
             d.strike({-1,{1,d.sides[1].hub.y,0},dyn::Z},true);
             advance(scene,w,eye,20);
             scene.updateGuns(w,.1,true,true,true);
         }
         if(name=="MustangRange.xml"){
+            auto &target=*scene.units.at(scene.drone.id).sim;
+            for(int i=0;i<4;++i)target.rig->damageSystems.hit(i,.25+.1*i);
+            target.rig->stepDamageSystems(3,80,.9,target.vehicle.fuel);
             scene.updateGuns(w,.1,true,true);
-            scene.drone.strike({-1,{0,2,-.3},dyn::Z});
+            scene.targetDamage().strike({-1,{0,2,-.3},dyn::Z});
+            scene.effects.surfaceHit(eye,dyn::Z,dyn::Surface::Dirt,true,true);
+            scene.effects.surfaceHit(eye,dyn::Z,dyn::Surface::Dirt,false,false);
+            scene.effects.buildingHit(eye,dyn::X,false,true);
             require(!scene.rounds.empty());
             auto &r=scene.rounds.front();
             Archive oldSize;
@@ -290,9 +465,24 @@ inline int test(){
         if(!name.empty())copy.init(next,fresh,actor);
         double elapsed=0;
         snapshot(restore,fresh,*gpu,view,copy,route,map,ocean,elapsed,actor);
+        if(name=="F14BRange.xml"){
+            require(copy.storeHits[0]==1&&copy.storeBursts[0]==2);
+            auto &guided=copy.driver()->flights.at(0);
+            require(guided.guided && guided.target==copy.drone.id &&
+                    (guided.course-scene.driver()->flights.at(0).course).length()<1e-9);
+        }
+        if(name=="MustangRange.xml"){
+            auto &sys=copy.units.at(copy.drone.id).sim->rig->damageSystems;
+            require(sys.active && sys.leakRate>0 && sys.temperature>0 && sys.pressure<1 && sys.voltage<1);
+        }
         Archive check;
         encode(check,next,fresh,view,copy,route,map,ocean,elapsed);
-        require(check.data==save.data);
+        auto compare=[&](auto &a,auto &b,string stage){
+            if(a.data==b.data)return;
+            auto result=mismatch(a.data.begin(),a.data.end(),b.data.begin(),b.data.end());
+            throw runtime_error(name+" "+stage+" diverged at byte "+to_string(result.first-a.data.begin()));
+        };
+        compare(check,save,"restored state");
         if(name.empty()){
             f.step(eye,w,*gpu,time+.02,.02,false);
             route.step(view,fresh,*gpu,elapsed+.02,.02,false);
@@ -301,7 +491,7 @@ inline int test(){
         Archive before,after;
         encode(before,c,w,eye,scene,f,atlas,water,time);
         encode(after,next,fresh,view,copy,route,map,ocean,elapsed);
-        require(before.data==after.data);
+        compare(before,after,"continuation");
         if(name=="R44"){
             auto pilot=copy.driver();
             auto origin=pilot->origin;

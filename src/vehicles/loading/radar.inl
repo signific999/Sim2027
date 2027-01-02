@@ -2,9 +2,10 @@
 for(auto &action:av.child("Actions").children){
     if(action.child("Active").text!="true")continue;
     auto &name=action.child("Name").text;
-    if(name!="AWG9" && name!="F14AWG9")continue;
+    if(name!="AWG9" && name!="F14AWG9" && name!="AirSearchRadar")continue;
     if(r.radar)throw runtime_error("Duplicate AWG9 action");
     auto &sensor=r.radar.emplace();
+    sensor.airSearch=name=="AirSearchRadar";
     sensor.tracks.reserve(24);
     set<string> seen;
     for(auto &item:action.child("Data").children){

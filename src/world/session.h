@@ -428,9 +428,91 @@ struct Launch
     void scenarioClouds(){
         if(!scenario.empty() && !ignoreScenarioWeather){
             auto sky=pilot::Element::read(pilot::resolve("scenarios",scenario));
+            if(!(weatherExplicit&16384u) && sky.attrs.contains("humidity"))
+                weather.humidity=SkyWeather::number(sky.attr("humidity"),0,1);
             int count=0;
-            bool haveGround=false;
+            bool haveGround=false,haveDynamic=false;
+            if(sky.attr("conditions")=="1"){
+                auto &a=weather;
+                if(!(weatherExplicit&512u))seaState=SkyWeather::integer(sky.attr("seaState","1"),4);
+                if(!(weatherExplicit&1024u))whitecaps=SkyWeather::integer(sky.attr("whitecaps","1"),1)!=0;
+                if(!(weatherExplicit&2048u))a.windMode=SkyWeather::integer(sky.attr("windMode","0"),2);
+                if(!(weatherExplicit&4096u)){
+                    a.windKts=SkyWeather::number(sky.attr("windKts","-1"),-1,200);
+                    if(a.windKts<0 && a.windKts!=-1)throw runtime_error("Invalid scenario wind speed");
+                    a.windFrom=SkyWeather::number(sky.attr("windFrom","0"),0,360);
+                }
+                if(!(weatherExplicit&8192u))a.clarity=SkyWeather::integer(sky.attr("clarity","3"),4);
+                a.airPreset=SkyWeather::integer(sky.attr("airPreset","0"),5);
+                a.visibilityKm=SkyWeather::number(sky.attr("visibilityKm","6"),.1f,250);
+                a.ceilingM=SkyWeather::number(sky.attr("ceilingM","0"),0,10000);
+                a.depthM=SkyWeather::number(sky.attr("depthM","650"),10,4000);
+                a.featherM=SkyWeather::number(sky.attr("featherM","100"),2,2000);
+                a.confined=SkyWeather::integer(sky.attr("confined","1"),1)!=0;
+                a.validateAir();
+                if(!explicitRegions)a.regions={};
+            }
             for(auto &e:sky.children){
+                if(e.tag=="dynamicWeather"){
+                    if(haveDynamic)throw runtime_error("Duplicate dynamicWeather");
+                    haveDynamic=true;
+                    auto &d=weather.dynamic;
+                    auto &w=weather.windProfile;
+                    d={};w={};weather.thermal={};
+                    bool haveThermal=false;
+                    auto scalar=[](const auto &node,const char *key,float &v){
+                        if(node.attrs.contains(key))v=SkyWeather::number(node.attr(key),-100000,100000);
+                    };
+                    if(!editor.active)editor.meltOffset=SkyWeather::number(e.attr("elapsedHours","0"),-1e7,1e7);
+                    d.enabled=SkyWeather::integer(e.attr("enabled","1"),1)!=0;
+                    d.autoSurface=SkyWeather::integer(e.attr("autoSurface","0"),1)!=0;
+                    d.autoFog=SkyWeather::integer(e.attr("autoFog","0"),1)!=0;
+                    scalar(e,"temperature",d.temperature);scalar(e,"lapse",d.lapse);
+                    scalar(e,"precipitation",d.precipitation);scalar(e,"drying",d.drying);
+                    scalar(e,"lon",d.lon);scalar(e,"lat",d.lat);scalar(e,"radius",d.radius);
+                    scalar(e,"fade",d.fade);scalar(e,"east",d.east);scalar(e,"north",d.north);
+                    scalar(e,"gustKts",w.gustKts);scalar(e,"gustRate",w.gustRate);
+                    scalar(e,"variability",w.variability);scalar(e,"vertical",w.vertical);scalar(e,"turbulence",w.turbulence);
+                    for(auto &child:e.children){
+                        if(child.tag=="temperature"){
+                            if(haveThermal)throw runtime_error("Duplicate temperature element");
+                            haveThermal=true;
+                            auto &m=weather.thermal;
+                            m.mode=SkyWeather::integer(child.attr("mode","0"),2);
+                            m.inversion=SkyWeather::integer(child.attr("inversion","0"),2);
+                            m.daily=SkyWeather::integer(child.attr("daily","1"),1)!=0;
+                            m.surfaces=SkyWeather::integer(child.attr("surfaces","1"),1)!=0;
+                            m.solar=SkyWeather::integer(child.attr("solar","1"),1)!=0;
+                            scalar(child,"adjustment",m.adjustment);
+                            scalar(child,"range",m.range);
+                            scalar(child,"strength",m.strength);
+                            scalar(child,"ceiling",m.ceiling);
+                            scalar(child,"anomaly",m.anomaly);
+                            scalar(child,"lon",m.lon);
+                            scalar(child,"lat",m.lat);
+                            scalar(child,"radius",m.radius);
+                            scalar(child,"fade",m.fade);
+                            scalar(child,"east",m.east);
+                            scalar(child,"north",m.north);
+                            scalar(child,"start",m.start);
+                            scalar(child,"duration",m.duration);
+                            m.check();
+                        }else if(child.tag=="key"){
+                            if(d.count>=int(d.keys.size()))throw runtime_error("Maximum eight weather keys");
+                            auto &k=d.keys[d.count++];
+                            k.hour=SkyWeather::number(child.attr("hour"),0,720);
+                            scalar(child,"temperature",k.temperature);scalar(child,"humidity",k.humidity);
+                            scalar(child,"precipitation",k.precipitation);scalar(child,"cover",k.cover);
+                            scalar(child,"speed",k.speed);scalar(child,"from",k.from);scalar(child,"visibility",k.visibility);
+                        }else if(child.tag=="windLayer"){
+                            if(w.count>=int(w.layers.size()))throw runtime_error("Maximum three wind layers");
+                            auto &l=w.layers[w.count++];
+                            l.height=SkyWeather::number(child.attr("height"),10,20000);
+                            scalar(child,"speed",l.speed);scalar(child,"from",l.from);
+                        }else throw runtime_error("Expected key, temperature or windLayer in dynamicWeather");
+                    }
+                    d.check();w.check();
+                }
                 if(e.tag=="surfaceWeather" && !(weatherExplicit&64u)){
                     if(haveGround)throw runtime_error("Only one surfaceWeather element is supported");
                     haveGround=true;
@@ -447,6 +529,25 @@ struct Launch
                     g.rise=SkyWeather::number(e.attr("rise","0"),0,3000);
                     g.meltHours=SkyWeather::number(e.attr("meltHours","6"),.1f,168);
                     g.width=SkyWeather::number(e.attr("snowWidth","60"),1,10000);
+                    auto &ap=g.airport;
+                    ap.enabled=SkyWeather::integer(e.attr("airportOverride","0"),1)!=0;
+                    auto readAirport=[](auto &r,const auto &node,const char *fallback){
+                        r.id=node.attr("airport",fallback);
+                        r.taxiMode=SkyWeather::integer(node.attr("taxiMode","0"),2);
+                        for(auto p:{&r.runway,&r.taxi}){
+                            string prefix=p==&r.runway?"runway":"taxi";
+                            p->wet=SkyWeather::number(node.attr(prefix+"Wet","0"),0,1);
+                            p->water=SkyWeather::number(node.attr(prefix+"WaterMm","0"),0,25);
+                            p->snow=SkyWeather::number(node.attr(prefix+"Snow","0"),0,1);
+                            p->ice=SkyWeather::number(node.attr(prefix+"Ice","0"),0,1);
+                            p->treatment=SkyWeather::integer(node.attr(prefix+"Treatment","0"),2);
+                        }
+                    };
+                    readAirport(ap.rule(0),e,"*");
+                    for(const auto &child:e.children)if(child.tag=="airportSurface"){
+                        if(ap.count>=ap.capacity)throw runtime_error("At most eight airport surface rules");
+                        readAirport(ap.rule(ap.count++),child,"");
+                    }
                     if(weatherExplicit&256u)g.width=weather.ground.width;
                     if(weatherExplicit&128u){
                         g.rise=weather.ground.rise;
@@ -590,12 +691,26 @@ struct Launch
         if (!out)
             throw runtime_error("Unable to save scenery settings");
     }
+    void scenarioClock(const string &stamp){
+        if(stamp.empty())return;
+        SYSTEMTIME t{};
+        int y,m,d,h,n;
+        if(stamp.size()!=17 || sscanf_s(stamp.c_str(),"%4d-%2d-%2dT%2d:%2dZ",&y,&m,&d,&h,&n)!=5 ||
+           stamp.back()!='Z' || y<1601 || y>9999 || m<1 || m>12 || d<1 || d>31 || h<0 || h>23 || n<0 || n>59)
+            throw runtime_error("Expected startUtc YYYY-MM-DDTHH:MMZ");
+        t.wYear=WORD(y);t.wMonth=WORD(m);t.wDay=WORD(d);t.wHour=WORD(h);t.wMinute=WORD(n);
+        FILETIME check{};
+        if(!SystemTimeToFileTime(&t,&check))throw runtime_error("Invalid scenario calendar date");
+        zone=zoneIndex("UTC");
+        start=t;
+    }
     void selectScenario(string name)
     {
         auto root = pilot::Element::read(pilot::resolve("scenarios", name));
         if (root.tag != "scenario")
             throw runtime_error("Expected scenario XML");
         selectLocation(placeIndex(root.attr("entry")));
+        scenarioClock(root.attr("startUtc"));
         scenario = name;
     }
     bool iceSurface=false;
@@ -690,6 +805,15 @@ struct Launch
             location = placeIndex("runway");
         zone = overrideZone >= 0 ? overrideZone : zoneIndex(places[location].zoneId);
         today();
+        if(!scenario.empty()){
+            scenarioClock(pilot::Element::read(pilot::resolve("scenarios",scenario)).attr("startUtc"));
+            if(overrideZone>=0 && zone!=overrideZone){
+                auto instant=utc();
+                zone=overrideZone;
+                if(!SystemTimeToTzSpecificLocalTimeEx(&zones.at(zone).info,&instant,&start))
+                    throw runtime_error("Invalid scenario time zone conversion");
+            }
+        }
         for (int i = 1; i < argc; i++)
         {
             string flag = argv[i];
@@ -724,6 +848,7 @@ struct Launch
             {
                 auto level=value();
                 if (level!="0" && level!="1") throw runtime_error("Expected --whitecaps 0 or 1");
+                weatherExplicit|=1024u;
                 whitecaps=level=="1";
             }
             else if(flag=="--surface-profile"){
@@ -744,6 +869,7 @@ struct Launch
                 auto level=value();
                 if (level.size()!=1 || level[0]<'0' || level[0]>(flag=="--sea-state" ? '4' : '2'))
                     throw runtime_error("Expected --sea-state 0..4, --water-detail or --runway-detail/--road-detail 0..2");
+                if(flag=="--sea-state")weatherExplicit|=512u;
                 (flag=="--sea-state" ? seaState : flag=="--water-detail" ? waterDetail : flag=="--road-detail" ? roadDetail : runwayDetail)=level[0]-'0';
             }
             else if(flag=="--volumetrics"){
@@ -785,12 +911,14 @@ struct Launch
             }
             else if(flag=="--wind-mode"){
                 auto mode=value();
+                weatherExplicit|=2048u;
                 if(mode=="dynamic")weather.windMode=0;
                 else if(mode=="steady")weather.windMode=1;
                 else if(mode=="uniform")weather.windMode=2;
                 else throw runtime_error("Expected dynamic, steady or uniform for --wind-mode");
             }
             else if(flag=="--wind"){
+                weatherExplicit|=4096u;
                 weather.windKts=SkyWeather::number(value(),0,200);
                 weather.windFrom=SkyWeather::number(value(),0,360);
             }
@@ -802,7 +930,19 @@ struct Launch
                     ++level;
                 }
                 if(level==5)throw std::runtime_error("Use off, exceptional, clear, standard or hazy for clarity.");
+                weatherExplicit|=8192u;
                 weather.clarity=level;
+            }
+            else if(flag=="--humidity"){
+                weather.humidity=SkyWeather::number(value(),0,1);
+                weatherExplicit|=16384u;
+            }
+            else if(flag=="--condensation"){
+                auto mode=value();
+                if(mode=="off")weather.condensation=0;
+                else if(mode=="auto")weather.condensation=1;
+                else if(mode=="force")weather.condensation=2;
+                else throw runtime_error("Expected --condensation off, auto or force");
             }
             else if(flag=="--atmosphere"){
                 auto name=value();

@@ -183,7 +183,10 @@ inline double friction(Surface s)
     return mu[int(s)];
 }
 struct TireSurface {
-    float wetness=0,snowCover=0;
+    float wetness=0,snowCover=0,ice=0,waterMm=0;
+    double liquid()const{return wetness*(1.-ice);}
+    double depth()const{return waterMm/25.;}
+    double rubber()const{return (1.-ice)*(1.-snowCover)*(1.-wetness);}
 };
 struct Ground
 {
@@ -336,9 +339,13 @@ struct Vehicle
 {
     Spec spec;
     Rigid body;
+    V massMoment{}; // First moment relative to the original model datum, kg m.
     bool hubForces = false, manualCar = false;
     double groundClearance=1e9;
     double liftDeficit=0; // read-only observation for cockpit sound
+    // Last force evaluation, indexed by sign of lateral body coordinate (-,+).
+    // Observations only. Never feed these values back into the solver.
+    struct WingLoad { double liftN=0, flap=0; } wingLoad[2];
     double sweepDegrees=0;
     std::vector<Wake> wakes;
     double externalThrust = -1, tailPressure = 0;
@@ -371,11 +378,19 @@ struct Vehicle
         return output;
     }
     double applyForces(const Controls &u, Environment env, double dt=step);
+    struct RestContact {
+        size_t index;
+        V arm,forward,side,ground;
+        double limitX,limitY,inertia,brake,rate;
+    };
+    std::vector<RestContact> resting;
+    void solveRestContacts(double dt);
     template <class Terrain> void tick(const Controls &u, Environment env, Terrain terrain, double dt = step)
     {
         if (spec.aero.groundSpan>0)
             groundClearance=max(0.,body.position.z-terrain(body.position).height);
         double drive=applyForces(u,env,dt);
+        resting.clear();
         auto &b=body;
         Q q=b.attitude, inv=q.inverse();
         V omega=b.omega(q,b.L);
@@ -456,16 +471,18 @@ struct Vehicle
                 wheel.utilization=f.usage;
             }else wheel.utilization=traction.length()/max(.01,friction(g.material)*wheel.load);
             if(g.material==Surface::Regolith)traction=traction*(1-.24*g.looseSand);
-            if(g.tireGrip!=1)traction=traction*g.tireGrip;
+            // Additional rolling-speed penalty on contaminated aircraft tires.
+            // This is a bounded grip approximation, not a hydroplaning solver.
+            double gripScale=g.tireGrip;
+            if(!manualCar && !road.enabled && g.tireSurface.wetness>0){
+                auto &surface=g.tireSurface;
+                gripScale*=1-clamp(wheel.groundSpeed/75.,0.,1.)*surface.liquid()
+                    *(1-surface.snowCover)*(.16+.30*surface.depth());
+            }
+            if(gripScale!=1)traction=traction*gripScale;
             wheel.longitudinalN=traction.dot(forward);wheel.lateralN=traction.dot(side);
-            b.apply(g.normal * wheel.load + traction, contactArm);
             double I = max(1., sprung * .09 * wheel.radius * wheel.radius);
-            wheel.rate += dt *
-                          ((manualCar      ? wheel.motorTorque
-                            : wheel.driven ? drive
-                                           : 0) -
-                           traction.dot(forward) * wheel.radius) /
-                          I;
+            double motor=manualCar?wheel.motorTorque:(wheel.driven?drive:0);
             double pedal=wheel.brake<0?u.brake:wheel.brake;
             if(road.enabled){
                 if(road.absSlip>0&&pedal>0&&abs(vel.dot(forward))>3&&wheel.load>0){
@@ -479,12 +496,26 @@ struct Vehicle
             // then restore unrestricted differential braking at taxi speed.
             if(wheel.brakeGripLimit>0 && wheel.load>0 && !road.enabled){
                 double blend=clamp((wheel.groundSpeed-3)/5,0.,1.);
-                double limit=wheel.brakeGripLimit*friction(g.material)*wheel.load*wheel.radius;
+                double limit=wheel.brakeGripLimit*friction(g.material)*wheel.load*wheel.radius*gripScale;
                 torque-=blend*max(0.,torque-limit);
             }
             double brake = (torque +
                             (wheel.rolling+(g.material==Surface::Regolith?.055+.04*g.looseSand:0.)) * wheel.load * wheel.radius) *
                            dt / I;
+            if(wheel.load>0 && wheel.radius>0 && wheel.groundSpeed<.12 && wheel.slipSpeed<.12){
+                double grip=friction(g.material)*wheel.load*gripScale;
+                if(g.material==Surface::Regolith)grip*=1-.24*g.looseSand;
+                if(road.enabled)grip*=road.terrainGrip(g.material)*
+                    pow(clamp(sprung*9.80665/wheel.load,.35,3.),road.loadSensitivity);
+                resting.push_back({size_t(&wheel-spec.wheels.data()),contactArm,forward,side,g.velocity,
+                    grip*(road.enabled?road.longGrip:1),grip*(road.enabled?(front?road.frontGrip:road.rearGrip):1),
+                    I,brake,wheel.rate+dt*motor/I});
+                wheel.longitudinalN=wheel.lateralN=wheel.utilization=0;
+                b.apply(g.normal*wheel.load,contactArm);
+                continue;
+            }
+            b.apply(g.normal * wheel.load + traction, contactArm);
+            wheel.rate += dt*(motor-traction.dot(forward)*wheel.radius)/I;
             wheel.rate -= clamp(wheel.rate, -brake, brake);
             wheel.angle = std::remainder(wheel.angle + wheel.rate * dt, 2 * pi);
         }
@@ -511,6 +542,10 @@ struct Vehicle
             double drag=min(c.friction*friction(g.material)*load,slip.length()/(dt*inverseMass));
             b.apply(g.normal*load-tangent*drag,arm);
         }
+        // Translate the resultant non-gravitational moment to the remaining CG.
+        if(massMoment.dot(massMoment)>0)
+            b.torque=b.torque-q.rotate(massMoment*(1/b.mass)).cross(b.force+Z*(b.mass*env.gravity));
+        if(!resting.empty())solveRestContacts(dt);
         b.integrate(dt);
     }
 };

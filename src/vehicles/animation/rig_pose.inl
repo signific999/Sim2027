@@ -54,7 +54,14 @@ bool applySection(Section &s, double speed, double dt, double &output)
     double x = s.current + s.pre;
     double y = s.exponent == 1 ? x : copysign(pow(abs(x) / s.scale, s.exponent), x);
     s.value = clamp(y * s.gain + s.offset, s.low, s.high);
-    double val = s.value;
+    double val = s.value*s.travel;
+    if(damageSystems.active && s.target=="Airfoil"){
+        using Role=Section::SurfaceRole;
+        if(s.surface==Role::Aileron||s.surface==Role::Elevator||s.surface==Role::Rudder){
+            double authority=damageSystems.controlAuthority();
+            val*=hasProps?.85+.15*authority:authority;
+        }
+    }
     if (s.quantize > 0)
         val = floor(val * s.quantize) / s.quantize;
     if (s.steps > 0)
@@ -66,7 +73,7 @@ bool applySection(Section &s, double speed, double dt, double &output)
     // VisualMap calibrates the mesh separately from the section's physical effects.
     output = val * s.mult + s.bias;
     if (s.visualMap)
-        val = s.visualMap->evaluate(s.input);
+        val = s.visualMap->evaluate(s.input)*s.travel;
     for (auto id : s.nodes)
     {
         auto &n = nodes.at(id);

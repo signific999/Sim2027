@@ -4,7 +4,7 @@ from html import escape
 from worlds import systems, giants
 root=Path(__file__).resolve().parents[1]/'docs'
 repo='https://github.com/signific999/Sim2027'
-release=repo+'-Content/releases/tag/rc8-001'
+release=repo+'-Content/releases/tag/rc9-001'
 # Slug, category, title, type, description, second paragraph, field exercise, screenshots
 fleet=[
 ('f14b','Air','F-14B Tomcat','Variable-sweep fighter',
@@ -42,10 +42,20 @@ fleet=[
 'The runway start gives you a cold helicopter. An airborne Salt Lake City entry applies hover trim once. From there, keeping the aircraft over a fixed point is up to you.',
 'Pick a mark on the ground, raise collective gently and use small cyclic corrections to keep the mark in the same part of the windshield.',
 'robinson:Runway stance|robinson-seat:Pilot seat|robinson-front:Rotor and skids'),
-('vesper','Ground','Vesper GT','Rear-wheel-drive coupe \u00b7 Preview',
+('sidewinder','Air','AIM-9 Sidewinder','Aircraft store',
+'The Sidewinder is an infrared-guided store carried by the F-14B, F-15D and F-16. The simulation uses engine heat as a simplified target signal.',
+'Look for the slim bodies at the wingtips of the F-16. The Vehicle Editor lets you inspect their placement on the aircraft.',
+'Install one of the three fighters. Content Manager includes the aircraft stores automatically. Choose the corresponding range scenario to see the loaded jet.',
+'sidewinder:F-16 wingtip stores|store-pair:Stores separating from the Tomcat'),
+('sparrow','Air','AIM-7 Sparrow','Aircraft store',
+'The Sparrow is a radar-guided store carried by the F-14B and F-15D. It relies on the carrying aircraft for radar support in the simulator.',
+'Compare the longer body and prominent fins with the Sidewinder in the same view. Both models were created for Sim2027.',
+'Select the F-14B or F-15D in Content Manager. The shared stores install automatically. Choose F14BRange or F15DRange in the launcher.',
+'sparrow:Tomcat from below|store-pair:Separation in the F-14B range'),
+('vesper','Ground','Vesper GT','Rear-wheel-drive coupe',
 'The Vesper GT is a sapphire-blue coupe with a low roofline, a sculpted nose and a long rear hatch. From the driver\'s seat, the blue fenders frame the road ahead.',
 'The front wheels steer and the wider rear tires put power down through a five-speed gearbox. Compare the view over the hood with the chase camera to see how closely the rear wheels follow the inside of a bend.',
-'Cleared for release. The Vesper GT is not yet available in Content Manager. In a development installation with the Vesper files, select Cars and Trucks / Vesper GT in Free exploration and choose the Alpine Loop on Earth.',
+'In Content Manager, choose Cars and Trucks / Vesper GT (38.4 MiB). Start Free exploration on Earth, select Vesper GT and choose the Alpine Loop in Utah. Earth Starter supplies the roads.',
 'vesper-front:On the Alpine Loop|vesper-seat:Driver view in Little Cottonwood Canyon|vesper-chase:Little Cottonwood from behind'),
 ('corvette','Ground','Corvette C6','Sports car · Preview',
 'The Corvette is a preview only and is unavailable for download. On Utah’s Alpine Loop, the Corvette’s long hood frames a narrow ribbon of pavement. Look through the bend toward the next stand of trees to judge how early to turn.',
@@ -98,6 +108,9 @@ fleet=[
 'Start Run-Cargo-Exchange.cmd. Open CARGO with Ctrl+Shift+9, release the freight pod and confirm within five seconds. Wait for POD RELEASED before lifting clear. Target the Scout pod for pickup.',
 'raceta:Hover departure|raceta-seat:Flight deck|raceta-ground:Aft view|scout-freight:Freight exchange|scout-parked:Scout and freight pods')]
 gallery=[
+('canyon-snow','Roads','Snow on the canyon road','Snow collects on the shoulders and between the wheel tracks. Advance one frame to compare the dry road from the same position.'),
+('canyon-dry','Roads','The same bend in dry weather','The exposed pavement and clear shoulders make the lane edges easier to pick out.'),
+
 ('ch-aletsch','Switzerland','Aletsch Glacier','Follow the dark bands of debris down the ice between the peaks of the Bernese Alps. Start at aletsch.'),
 ('ch-kloten','Switzerland','Crossing runways at Kloten','Look northwest across the terminals and taxiways of Z\u00fcrich Airport. Start at zurichfield.'),
 ('ch-eiger','Switzerland','North face of the Eiger','The last patches of snow trace ledges above the green slopes of the valley. Start at eiger.'),
@@ -108,7 +121,7 @@ gallery=[
 ('lightning','Flight','Silver over Salt Lake','Sunlight runs along the polished wing and engine nacelles as the P-38 Lightning banks over the valley.'),
 ('oahu-sunbreak','Atmosphere','A break over O\u02bbahu','The sun peeks through a gap in the clouds, lighting their edges above the island.'),
 ('lake-ember','Atmosphere','An orange horizon','A narrow band of orange separates the clouds from their reflection on Great Salt Lake.'),
-('vesper-front','Roads','Vesper GT on the Alpine Loop','Preview of the upcoming Vesper GT.'),
+('vesper-front','Roads','Vesper GT on the Alpine Loop','The Vesper GT on SR 92 in Utah. Follow the bends from the low driver seat or switch to the chase camera.'),
 ('car','Roads','Through the Alpine Loop','The Corvette follows SR 92 toward Sundance. Watch the double yellow line turn away between the pines.'),
 ('fog-top','Atmosphere','Above the fog bank','At 620 m above Center Street in Provo, fog conceals the valley floor while the Wasatch peaks stand in clear air.'),
 ('interchange','Roads','I-15 meets I-215','From above eastbound I-215, trace each loop to its merge. The two freeways cross at different heights.'),
@@ -163,7 +176,7 @@ def page(file,title,content,active):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title} · Sim2027</title><link rel="stylesheet" href="site.css"><script defer src="site.js"></script></head>
 <body><header><a class="brand" href="index.html"><svg aria-hidden="true" viewBox="0 0 50 30"><path d="M0 5 49 0 19 30l4-14L42 4 19 13Z"/></svg>Sim<b>2027</b></a>
-<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/rc8-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
+<nav>{nav}</nav><a class="download" href="https://github.com/signific999/Sim2027-Content/releases/download/rc9-001/Sim2027-Setup.exe">Download Sim2027 ↓</a></header>
 <main>{content}</main>
 <footer><div><strong>Sim2027 · Windows x64</strong><br>Earth Starter includes Utah and the Trainer. Choose vehicles, scenery and tools during setup.</div>
 <div><a href="{repo}">Source code ↗</a> · <a href="{repo}/blob/main/FLIGHTGEAR.md">FlightGear credits ↗</a> · <a href="{repo}/blob/main/THIRD_PARTY.md">Notices ↗</a></div></footer>
@@ -176,7 +189,7 @@ for i,(slug,group,name,kind,lead,detail,exercise,views) in enumerate(fleet):
     shots=[pair.split(':') for pair in views.split('|')]
     cards+=f'<a class="card" data-group="{group}" href="{slug}.html">{image(shots[0][0],name)}<div><small>{kind}</small><h3>{name} ↗</h3></div></a>\n'
     if slug in ranges:
-        exercise+=f' RC8 includes a practice range with this aircraft. Choose {ranges[slug]} in the launcher or run <code>Run-Sim2027.cmd --scenario {ranges[slug]}.xml</code>.'
+        exercise+=f' This release includes a practice range with this aircraft. Choose {ranges[slug]} in the launcher or run <code>Run-Sim2027.cmd --scenario {ranges[slug]}.xml</code>.'
     if slug in ('f14b','p38'):
         shots.append(('tomcat-range' if slug=='f14b' else 'lightning-range','Practice over Great Salt Lake'))
     photos=''.join(picture(key,label,name) for key,label in shots)
@@ -184,15 +197,21 @@ for i,(slug,group,name,kind,lead,detail,exercise,views) in enumerate(fleet):
     page(slug+'.html',name,f"""
     <div class="wrap"><div class="trail"><a href="index.html#fleet">← All vehicles</a><a href="{after[0]}.html">Next · {after[2]} →</a></div>
     <div class="vehicle"><article><small>{kind}</small><h1>{name}</h1><p class="intro">{lead}</p><p>{detail}</p>
-    <aside><small>{'Availability' if slug in ('ah64','vesper') else 'Try it in the simulator'}</small><p>{exercise}</p></aside>{'<a class="textlink" href="gallery.html#roads">Explore the road network →</a>' if slug in ('corvette','bavaria','armored','vesper') else ''}</article>
+    <aside><small>{'Availability' if slug=='ah64' else 'Try it in the simulator'}</small><p>{exercise}</p></aside>{'<a class="textlink" href="gallery.html#roads">Explore the road network →</a>' if slug in ('corvette','bavaria','armored','vesper') else ''}</article>
     <div class="shots">{photos}</div></div></div>""",'Vehicles')
 page('index.html','Overview',f"""
 <div class="hero"><div><small>Desktop &amp; OpenXR · Windows</small><h1>Sim<span>2027</span></h1>
 <p>Bank over Utah in the P-38 Lightning, take the helm off Oʻahu or land on the Moon. Explore Sim2027 from pavement level to orbit.</p>
 <div class="buttons"><a class="primary" href="tour.html">Start the tour →</a><a class="secondary" href="#fleet">Explore vehicles</a></div></div></div>
 <div class="wrap">
-<div class="overview-links"><a href="#switzerland">New in RC8</a><a href="#technology">Technical overview</a><a href="#hardware">Hardware requirements</a><a href="#content">Installation</a></div>
-<section id="switzerland"><small>New in RC8 &middot; Optional scenery</small><h2>Z&uuml;rich and the Swiss Alps</h2>
+<div class="overview-links"><a href="#rc9">New in RC9</a><a href="#switzerland">Switzerland</a><a href="#technology">Technical overview</a><a href="#hardware">Hardware requirements</a><a href="#content">Installation</a></div>
+<section id="rc9"><small>New in RC9</small><h2>From canyon roads to changing skies</h2>
+<div class="features">
+<article>{image('vesper-front','Sapphire-blue Vesper GT on the Alpine Loop')}<h3>Drive the Vesper GT</h3><p>Take the five-speed coupe through Little Cottonwood Canyon. Switch between the driver and chase views to judge the next bend.</p><a class="textlink" href="vesper.html">See the Vesper GT &rarr;</a></article>
+<article>{image('store-pair','Two stores separate from an F-14B')}<h3>Aircraft and pilot scenarios</h3><p>Inspect the <a href="sidewinder.html">Sidewinder</a> and <a href="sparrow.html">Sparrow</a> on a loaded Tomcat. For formation practice, install the P-51 and open ExpertPilot.</p><a class="textlink" href="{repo}/blob/main/manuals/developer/ExpertPilot.md">Fly with a second Mustang &rarr;</a></article>
+<article>{image('canyon-snow','Snow on a Utah canyon road')}<h3>Weather and pavement</h3><p>Try WasatchWeather with the F-15D. In WorldEditor, compare a wet departure with a snowy arrival. Natural temperature uses a historical climate atlas. New tire sounds reflect water, snow and slush.</p><a class="textlink" href="{repo}/blob/main/manuals/user/Airport-Surfaces.md">Set airport conditions &rarr;</a></article>
+</div><p>Open Controls in the launcher to see actions available for your selected vehicle. <a class="textlink" href="{repo}/blob/main/manuals/user/InputMappings.md">Configure controls &rarr;</a></p></section>
+<section id="switzerland"><small>RC8 &middot; Optional scenery</small><h2>Z&uuml;rich and the Swiss Alps</h2>
 <div class="features">
 <article>{picture('ch-kloten','Zurich Airport','The crossing runways at Kloten.')}<h3>Depart from Kloten</h3><p>Start on runway 16 at <code>lszh</code> or fly the approach from <code>kloten</code>. Eight layers of aerial photography cover Switzerland, reaching about 80 cm per pixel at the airport.</p></article>
 <article>{picture('ch-eiger','North face of the Eiger','The valley below the north face.')}<h3>Follow the valleys</h3><p>Trace the river through Interlaken between Lake Thun and Lake Brienz. Turn toward the Eiger or switch to a car for the tight bends of the old Tremola road. Five local packs add roads and more than 94,000 buildings.</p></article>
@@ -215,7 +234,7 @@ page('index.html','Overview',f"""
 <a class="textlink" href="worlds.html">Explore all {sum(len(group) for _,group in systems)} worlds →</a></div>
 <a href="worlds.html#io">{image('io-high','Io from orbit')}</a><a href="worlds.html#io">{image('io-low','The plume at Pele on Io')}</a></section>
 <section id="fleet"><small>Vehicle guide</small><h2>Choose your vehicle</h2>
-<p>Choose a vehicle to see its controls, capabilities and camera views. The Vesper GT is cleared for release and awaiting publication. The AH-64 and Corvette are previews only.</p>
+<p>Choose a vehicle to see its controls, capabilities and camera views. The AH-64 and Corvette are previews only.</p>
 {filters(['Air','Ground','Sea','Space'])}<div class="grid">{cards}</div></section>
 <section id="technology"><small>Technical overview</small><h2>How the simulation works</h2>
 <div class="systems">
@@ -241,7 +260,7 @@ page('index.html','Overview',f"""
 <tr><th scope="row">Low</th><td colspan="3">Below Balanced</td></tr></tbody></table>
 <p>Satellite imagery depends on memory alone. For example, 8 CPU threads, 16 GiB RAM and 12 GiB VRAM start at High with Ultra imagery. Lower imagery resolution in the launcher to save VRAM.</p></div>
 </div><a class="textlink" href="#content">Choose what to install &darr;</a></section>
-<section id="content"><small>Content and tools</small><h2>What comes with RC8?</h2>
+<section id="content"><small>Content and tools</small><h2>What comes with RC9?</h2>
 <p><strong>Content Manager 2</strong> adds the standalone Scout option. If you have the original manager, open it and check for updates. For a first installation, download setup and choose an installation folder. Confirm your packs and select Install / verify. Open Sim2027-Content.exe to see new packs and manage updates. Run-Sim2027.cmd checks daily. Only the manager updates automatically.</p>
 <p>The installers use a self-signed certificate. Windows may show an untrusted publisher warning. <a class="textlink" href="{release}">Check the installer SHA-256 and release notes →</a></p>
 <p>Choose <a href="scout.html">Kestrel Scout 6×6</a> under Cars and Trucks to drive it independently. Add Surfaces for Titan. The <a href="scout-carrier.html">Raceta Scout Expedition</a> includes the rover automatically. For Mercury, choose Mercury surveys to add regional terrain and orbital imagery.</p>

@@ -2,7 +2,7 @@
 // independent of the vehicle that emitted the particle and of either VR eye.
 struct Effects {
 #include "src/vehicles/animation/treads.inl"
-    enum Kind { Cloud=0,Fragment=1,Flame=2,Glow=3,Spray=4,Heat=5,Drop=10 };
+    enum Kind { Cloud=0,Fragment=1,Flame=2,Glow=3,Spray=4,Heat=5,Drop=10,Ripple=11,Scar=12,Column=13,Foam=14,SkinChip=15,Trail=16,Sheet=17 };
     struct Particle {
         Kind kind;
         V p,v,color;
@@ -65,6 +65,7 @@ struct Effects {
             spawn({Cloud,p,(jitter()+Z)*strength,{.19,.155,.135},.34,1.6,.73,2+random01(),-.08,.7});
         if(hot)spawn({Glow,p,{}, {1,.41,.07},2.6*strength,1,2,.21,0,0});
     }
+#include "impact.inl"
     // Entry point for structural damage, including local hit coordinates in metres.
     void damage(size_t id,const Session &s,V local,double severity,bool ignite){
         if(!detail||severity<=0)return;
@@ -93,6 +94,8 @@ struct Effects {
                 rocket?.42:.125,rocket?3.2:1.65,-.02,2.8});
         }
     }
+    #include "vapor.inl"
+    #include "store_effects.inl"
     void emit(size_t id,Session &s,double dt,World &world){
         auto &src=sources[id];
         auto &v=s.vehicle;
@@ -102,7 +105,7 @@ struct Effects {
         double distance=base.length();
         double lod=clamp((6000-distance)/4800.,0.,1.);
         auto env=s.environment();
-        double gas=clamp(air(env.planet,env.altitude).density/1.225,0.,1.);
+        double gas=clamp(env.atmosphere().density/1.225,0.,1.);
         src.cooldown=max(0.,src.cooldown-dt);
         if(v.impactSpeed>7&&src.cooldown==0&&!s.isDeck()&&s.immersion<.05){
             damage(id,s,v.impactPoint,min(2.,v.impactSpeed/15),v.impactSpeed>14&&v.fuel>0);
@@ -176,31 +179,39 @@ struct Effects {
             }
             double smoke=1;
             if(world.body==Body::Earth && w.surface==Surface::Pavement){
-                double wet=w.tireSurface.wetness, snow=w.tireSurface.snowCover;
-                smoke=(1-wet)*(1-snow);
+                double wet=w.tireSurface.liquid(), snow=w.tireSurface.snowCover;
+                smoke=w.tireSurface.rubber();
+                bool aircraft=v.spec.wings || v.spec.kind==dyn::Kind::Wing || v.spec.kind==dyn::Kind::Rotor;
+                double fast=aircraft?clamp((w.groundSpeed-24)/48.,0.,1.):0;
                 // Water displacement needs rolling contact, not tire slip. Keep
                 // spray local and leave room in the shared pool for other effects.
                 double water=wet*(1-snow);
-                if(water>0 && distance<160 && pool.size()<budget()/2){
+                if((water>0 || snow>0) && distance<160 && pool.size()<budget()/2){
                     double speed=clamp((w.groundSpeed-2)/24.,0.,1.);
                     double load=clamp(w.load*v.spec.wheels.size()/(b.mass*9.81),0.,1.);
-                    double amount=water*sqrt(load)*speed;
+                    double amount=(water+snow)*sqrt(load)*speed*(1+.65*fast+.45*w.tireSurface.depth());
                     double sprayLod=clamp((160-distance)/110.,0.,1.);
                     V center=point(w.steeredMount(w.roadAngle)+Z*w.compression);
                     V at=center-Z*(w.radius-.055);
                     V side=Z.cross(vel).unit();
                     int n=count(dt*sprayLod*amount*118);
                     for(int j=0;j<n && pool.size()<budget()/2;++j){
+                        bool winter=snow>0 && random01()*(water+snow)<snow;
+                        bool slush=winter && random01()<wet;
                         bool drop=detail>1 && distance<38 && random01()<.18;
                         double fan=random01()*2-1;
-                        double lift=(.9+random01()*2.2)*(.55+.65*speed);
+                        double lift=(.9+random01()*2.2)*(.55+.65*speed)*(1+.55*fast);
                         V pos=at-vel*((j+.2+.6*random01())*dt/n)+side*(fan*.095);
-                        V out=vel*(.22+.12*random01())+side*(fan*(.44+1.45*speed))+Z*lift;
+                        V out=vel*(.22+.12*random01())+side*(fan*(.44+1.45*speed+fast))+Z*lift;
                         // Heavier droplets fall first. Fine mist is entrained
                         // by the wake for a fraction of a second.
-                        if(drop)spawn({Drop,pos,out,{.85,.91,.98},.007+.009*random01(),0,.68,
+                        if(winter){
+                            if(slush || drop)spawn({Fragment,pos,out,{.57,.59,.6},.025+.02*random01(),0,.76,
+                                                    .2+.17*random01(),1,1.6});
+                            else spawn({Cloud,pos,out,{.82,.86,.91},.12,.84,.29,.4+.33*random01(),.24,2.6});
+                        }else if(drop)spawn({Drop,pos,out,{.85,.91,.98},.007+.009*random01(),0,.68,
                                        .12+.14*random01(),1,1.6});
-                        else spawn({Spray,pos,out,{.67,.73,.79},.082+.035*random01(),.56+.36*speed,
+                        else spawn({Spray,pos,out,{.67,.73,.79},(.082+.035*random01())*(1+.55*fast),.56+.36*speed+.55*fast,
                                     (.115+.075*speed)*sqrt(water),.29+.25*random01(),.38,3.1});
                     }
                 }
@@ -226,22 +237,27 @@ struct Effects {
     }
     void update(vector<Unit> &units,World &w,const Camera &camera,double dt){
         lamps.clear();jets.clear();
-        if(!detail){pool.clear();sources.clear();return;}
+        if(!detail){trails.clear();sheets.clear();pool.clear();sources.clear();return;}
         clock+=dt;
-        V shift=pool.empty()?V{}:delta(camera,anchor);
+        V shift=pool.empty()&&trails.empty()?V{}:delta(camera,anchor);
         anchor=camera;
+        advanceVapor(shift,dt);
         double g=surfaceGravity(camera.planet);
         auto wind=camera.planet==Body::Earth?sea::weather.velocity():EarthWind{};
         // One gust sample per active source. Keep height relative to the
         // launch surface so moving the camera does not change plume drag.
         sources.resize(units.size());
-        auto ambient=windField.sample(wind,camera.lon,camera.lat,camera.alt,w.waterTime);
+        auto ambient=camera.planet==Body::Earth ?
+            windField.sample(wind,camera.lon,camera.lat,camera.alt,w.waterTime) : WindField::Flow{};
         for(size_t i=0;i<units.size();i++){
             auto &at=units[i].sim->origin;
-            sources[i].flow=windField.sample(wind,at.lon,at.lat,at.alt,w.waterTime);
+            sources[i].flow=at.planet==Body::Earth ?
+                windField.sample(wind,at.lon,at.lat,at.alt,w.waterTime) : WindField::Flow{};
         }
         for(auto &p:pool){
             p.age+=dt;
+            // Anchored impacts store their normal or peak column displacement in v.
+            if(p.kind==Ripple||p.kind==Scar||p.kind==Column||p.kind==Foam){p.p=p.p+shift;continue;}
             p.p=p.p+shift+p.v*dt;
             // Drag moves airborne smoke, dust, spray and flames toward ambient flow.
             V impulse=Z*(-g*p.gravity*dt);
@@ -249,7 +265,7 @@ struct Effects {
                 p.height+=p.v.z*dt;
                 bool attached=size_t(p.emitter)<sources.size();
                 auto &flow=attached?sources[p.emitter].flow:ambient;
-                if(p.emitter==-1 && camera.planet==Body::Earth && sea::weather.wind>0){
+                if(p.emitter==-1 && camera.planet==Body::Earth && (sea::weather.wind>0 || windField.count)){
                     // Independent impacts and missiles have no vehicle surface.
                     Camera at=camera;
                     at.translate(p.p.x,p.p.y);
@@ -268,8 +284,11 @@ struct Effects {
             emitter=int(i);
             emitterSurface=s.windSurface-camera.alt;
             emit(i,s,dt,w);
+            if(!units[i].parked)emitVapor(i,s,delta(anchor,s.origin),dt);
             emitter=-1;
         }
+        // Store smoke is submitted just after the vehicle update.
+        for(auto &t:trails)if(t.kind!=VaporSource::StoreSmoke)t.live=t.seen;
     }
 #include "effects_draw.inl"
 };

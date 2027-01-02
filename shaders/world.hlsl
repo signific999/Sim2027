@@ -2137,18 +2137,18 @@ float4 psTerrain(Vertex i):SV_Target{
  }
  // Snow below the separate pavement finishes. Water is composited above
  // lit ground using the resolved shoreline coverage below.
- float2 groundConditions=0;
+ PavingState paving=(PavingState)0;
  [branch]if(lighting[seasonBase+2].y>0 && i.recess<.04)
-   groundConditions=seasonGround(ll,i.height,surface,n,footprint*111320.,c);
+   seasonGround(ll,i.height,surface,n,footprint*111320.,c,paving);
  float4 pavementWet=0;
  if(i.recess<.04 && !(channel>.5 && river.y>0)){
    float streetDistance=length(i.pos);
    if(day>.01 && i.water.x<.99 && streetDistance<12500)
-     visualStreet(i.deltaLL,groundDx,groundDy,streetDistance,day,c,groundConditions,pavementWet);
-   roadMaterial(i.deltaLL,groundDx,groundDy,streetDistance,0,c,n,groundConditions,pavementWet);
+     visualStreet(i.deltaLL,groundDx,groundDy,streetDistance,day,c,paving.asphalt,pavementWet);
+   roadMaterial(i.deltaLL,groundDx,groundDy,streetDistance,0,paving.concrete,c,n,paving.asphalt,pavementWet);
  }
  else c=lerp(c,float3(.124,.108,.082),smoothstep(.04,1,i.recess));
- float pavementSpec=runwayMaterial(i.deltaLL,groundDx,groundDy,length(i.pos),-ray,c,n,groundConditions,pavementWet);
+ float pavementSpec=runwayMaterial(i.deltaLL,groundDx,groundDy,length(i.pos),-ray,paving.concrete,c,n,paving.runway,pavementWet);
  float diffuse=saturate(dot(n,sun.xyz));
  // Anchor the fine texture to the same split coordinates as the aerial imagery.
  if(lighting[2].z>0 && weight(l)>.99 && length(i.pos)<400 &&
@@ -2922,6 +2922,13 @@ MeshV vsMesh(float3 pos:POSITION,float3 normal:NORMAL,float2 uv:TEXCOORD,float4 
  MeshV o;
  o.pos=bodies[0].xyz+mul(pos,basis);
  o.clip=projectObject(o.pos);
+ // Apply inverse transpose of wing shear before ordinary scaling.
+ if(bodies[1].w==-8192){
+   float2 shear=float2(dot(basis[0],basis[2]),dot(basis[1],basis[2]))/dot(basis[2],basis[2]);
+   normal.xy-=shear*normal.z;
+   basis[0]-=shear.x*basis[2];
+   basis[1]-=shear.y*basis[2];
+ }
  o.normal=mul(normal/float3(dot(basis[0],basis[0]),dot(basis[1],basis[1]),dot(basis[2],basis[2])),basis);
  o.uv=uv+bodies[4].xy;
  o.color=color;
@@ -3592,8 +3599,31 @@ float4 psMesh(MeshV i):SV_Target{
     lit=stationFinish(lit,c,mul(frame,i.pos-bodies[0].xyz),mul(frame,n),mul(frame,ray),
                       i.uv,max(length(px),length(py)),i.color.a);
  }
- // Clearcoat uses a wider reflection footprint than polished glazing.
+ // Opaque vehicle clearcoat. Only opted-in draws carry a finish in bodies[5].
  [branch] if(((i.color.a < -1.5 && i.color.a > -2.5) || (code&16384)!=0) && patch.z>=0){
+   [branch] if(bodies[5].w==8731){
+     float3 finish=bodies[5].xyz;
+     float3 coatNormal=normalize(lerp(normalize(i.normal),n,.18));
+     float3 reflected=reflect(ray,coatNormal);
+     float edge=1-saturate(abs(dot(coatNormal,ray)));
+     float F=lerp(finish.x,finish.y,edge*edge*edge*edge*edge);
+     // As on exterior glazing, keep the sky and reflected scenery separate
+     // from the base material. The vehicle remains fully opaque.
+     float day=smoothstep(-.12,.16,sun.y);
+     float3 env=lerp(float3(.16,.155,.14),float3(.065,.072,.08),saturate(-reflected.y*2))*day;
+     if(reflected.y>-.05){
+       float3 dome=cloudReflection(reflected,sky(reflected,true,false));
+       env=lerp(env,dome,smoothstep(-.05,.055,reflected.y));
+     }
+     float3 coat=cabinMesh()?flightEnv(reflected,i.pos,env,finish.z):sceneryReflection(reflected,env,finish.z,i.pos);
+     if(cabinMesh() && dot(irradiance(cabPos(i.pos)),1.xxxx)>.012)coat=cabReflection(i.pos,reflected,coat);
+     // Broaden the sun highlight by the pixel footprint to limit shimmer.
+     float3 rx=ddx(reflected),ry=ddy(reflected);
+     float variance=.00042+finish.z*finish.z+.12*(dot(rx,rx)+dot(ry,ry));
+     float3 delta=reflected-sun.xyz;
+     float disk=exp(-dot(delta,delta)/variance)*(.00042/variance);
+     lit=lerp(lit,coat+direct*disk*48,F);
+   }else{
    float3 r=reflect(ray,n);
    float edge=1-saturate(abs(dot(n,ray)));
    float f=.022+.34*edge*edge*edge*edge*edge;
@@ -3608,6 +3638,7 @@ float4 psMesh(MeshV i):SV_Target{
    float3 coat=cabinMesh()?flightEnv(coatRay,i.pos,env*(.012+day),.018):sceneryReflection(coatRay,env*(.012+day),.018,i.pos);
    if(cabinMesh() && dot(irradiance(cabPos(i.pos)),1.xxxx)>.012)coat=cabReflection(i.pos,coatRay,coat);
    lit=lerp(lit,coat,f)+direct*glint*glint*(.24+1.15*glint*glint);
+   }
  }
  // Switched solid lamps keep their internal emission under a polished outer surface.
  if(i.color.a < -2.5 && i.color.a > -11 && patch.z>=0){

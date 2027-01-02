@@ -18,7 +18,7 @@ Use **File** for scenarios. Ctrl+O reveals installed scenarios in Explorer. Open
 
 ## Launch Sim2027 from the editor
 
-F5 opens the entry chooser when no scenario is open. With a draft open, F5 saves and runs that scenario. To start elsewhere without launching the draft, use **Simulation > Launch from entry...** or **Set start** (Ctrl+F5). While picking, Enter or F5 opens the simulator at the selected start.
+F5 opens the entry chooser when no scenario is open. With a scenario open, F5 runs it immediately if unchanged. To start elsewhere without launching the draft, use **Simulation > Launch from entry...** or **Set start** (Ctrl+F5). While picking, Enter or F5 opens the simulator at the selected start.
 
 1. Set the date, time, clouds, visibility, wind, sea state and [ground conditions](Weather.md#ground-seasons-and-local-snow) in the editor. For a sharper snowline, reduce **Snow width**. The default is 60 m (about 197 ft) across the entire transition.
 2. Choose **Set start** on the toolbar. In perspective or map view, click an entry marker or its label to use a named start. To create a temporary point, press on the terrain and drag toward a landmark, along a road or down a runway. A single click uses the current view heading.
@@ -49,10 +49,12 @@ Open **View > Atmosphere > Weather inspector** or choose **Weather** in the Insp
 - **Air** controls clarity, fog, haze and inversion depth. A ceiling of zero follows terrain.
 - **Wind** sets ocean roughness from Calm to Storm, whitecaps and the wind profile. The editor holds the waves at a fixed instant while you navigate. Changes to roughness still appear immediately. Manual wind drives cloud drift and can override wave height. Scenario water rules can also override the sea state.
 - **Area** sets local radius and transition, seed, evolution, seasonal variation, motion and layers.
-- **Ground** previews [snow, wetness, plowing and seasonal vegetation](Weather.md#ground-seasons-and-local-snow). Use **Write ground to scenario** to save those settings into the draft independently of the sky. Undo and save work as for the cloud layer.
+- **Ground** previews [snow, wetness, plowing and seasonal vegetation](Weather.md#ground-seasons-and-local-snow). Ground edits automatically update the open scenario. Increasing wetness with Ground off enables calendar mode with zero snow. Use Ctrl+S to save, or Ctrl+Z to undo.
 - **Zones** edits four atmospheric regions. Cycle the region number and choose departure, fixed coordinates or connected basin. The maximum basin radius is 90 km (about 56 mi).
 
-The editor restores the last weather preview when you reopen it, including visibility switches, wind, regional weather, snow, ocean settings, orbital atmosphere and exposure. **Reload startup settings** reads the simulator preferences. **Restore scenario weather** reads the active draft. **Write cloud layer to scenario** copies the Sky layer and Area values into the draft for undo and save. Renderer quality, ocean and other preview settings stay local. Existing Water and airRegion elements can be edited on the Scenario page.
+The editor restores the last weather preview when you reopen it, including visibility switches, wind, regional weather, snow, ocean settings, orbital atmosphere and exposure. **Reload startup settings** reads the simulator preferences. **Restore scenario weather** reads the active draft. **Write cloud layer to scenario** copies the Sky layer and Area values into the draft for undo and save.
+
+Use **Capture time and weather** on the Scenario or Weather page to copy the current date and time, cloud layer, weather area, air and visibility, active atmospheric regions, wind, ocean state, whitecaps and ground conditions into the draft together. Press Ctrl+S to save. Capture again after adjusting the preview clock or sky. This replaces the scenario's atmospheric regions. Renderer quality, exposure and preview switches stay local. Existing Water elements remain in place. The simulator's option to ignore scenario weather still takes precedence.
 
 ### Comparing Earth's atmosphere
 
@@ -111,11 +113,15 @@ Use **Edit vehicle** or Enter for all starting conditions. The profile list come
 
 | State | Position and motion |
 | --- | --- |
-| Parked | Place on terrain and turn the heading ring. The suspension settles on the surface. |
+| Parked | Place on terrain or a mapped road bridge and turn the heading ring. The suspension settles on the selected surface. |
 | Airborne | Set altitude above sea level or edit AGL in the Inspector. Drag the double arrow beside the ring to change height. Hold Shift for 10 m or 10 ft increments, depending on the selected units. Leave speed blank for automatic speed. Climb, pitch and bank set the starting flight path and attitude. |
 | Spaceborne | Set altitude, speed, climb, pitch and bank. |
 | Floating | Choose a buoyant vessel, click water, then set heading, speed and throttle. |
 | Deck | Place the host ship first, then select a vehicle and click the deck. Free starts use forward and port offsets with heading relative to the ship. A named station sets position and heading. Choose **Release station to move freely** to keep the current pose and enable the handles. |
+
+For a parked vehicle over a mapped bridge, **Inspector > Inspect > Bridge deck** switches between the deck and the surface beneath it. Use this to correct older scenarios, then save. Picking from above selects the deck automatically. A move or duplicate uses the new position. Keep floating starts on water and use the separate Deck state for ships.
+
+Scenario XML stores the choice on the vehicle as `roadDeck="1"` for a parked bridge start. Omitted or `0` preserves ground or water placement. The editor preview and simulator resolve the deck from the local road mesh when loading the scenario. An explicit bridge start requires a mapped deck at that position.
 
 Click a marker or label to inspect a vehicle. **Duplicate** (Ctrl+D) copies the selected vehicle’s start settings. Click the new location. Deck copies open the station picker. Copies receive unique IDs and leave the pilot in the original vehicle. Moving the host ship also moves its deck vehicles.
 
@@ -126,19 +132,46 @@ Click a marker or label to inspect a vehicle. **Duplicate** (Ctrl+D) copies the 
 3. Drag the centre to move. Drag the ring to turn a vehicle or box. Shift snaps the heading to multiples of 15 degrees. Point lights shine in every direction and have no rotation ring.
 4. Release to commit one change. Escape cancels during the drag. Ctrl+Z and Ctrl+Y undo and redo. Click a surface and press M to move the current selection to that point.
 5. Press Enter to edit properties or Delete to remove the selection. Box dimensions are width, depth and height in metres. Enter three values separated by spaces. Box height above terrain refers to the base. Light height refers to the source.
-6. Ctrl+S saves XML in `scenarios`. F5 saves and launches the simulator using the editor UTC to the minute. Launch time is passed separately from the XML.
+6. Ctrl+S saves XML in `scenarios`. F5 uses the captured date and time, stored in UTC to the minute. Scenarios without a captured time use the current editor clock.
+
+### Staging aircraft
+
+Open **FlightHold.xml** for a paused example with three aircraft. The lead is your startup aircraft. The left aircraft uses a startup profile and the right aircraft uses scenario overrides. To change seats at launch, use **Pilot starts here**. Any of the three can have its own drone autopilot.
+
+1. Add an airborne aircraft. Set its initial heading, altitude and speed, or leave speed blank for the normal flight default.
+2. In **Flight control**, switch on **Drone autopilot**. Heading and altitude hold can capture the starting values or use selected targets. **Current** follows your placement until launch. A selected altitude is above mean sea level.
+3. Choose automatic or fixed startup throttle. Fixed-wing altitude hold adjusts pitch. It does not regulate speed. An aircraft with too little power can still stall. Rotorcraft use collective for altitude and cyclic and pedals for stabilization. Use a hover or low-speed start for helicopters.
+4. For fixed-wing aircraft, **Auto-trim** uses the available vehicle trim model at the starting speed. Use **Reset flight overrides** to return to the startup profile.
+5. On the Scenario page select **Start paused** if you want to inspect the scene or switch to VR before releasing it. Save and run with F5.
+
+Press **Enter** to release the pause. During flight **Ctrl+Shift+F4** switches drone hold on or off for the occupied aircraft. Re-engaging captures the current heading and altitude. **Backspace** (Reset) restarts the scenario, including its pause preference. Restarting while paused keeps the new scene paused.
+
+Damage is automatic for vehicles with supported exterior geometry, including unoccupied and parked vehicles. A vehicle without detailed damage bindings can register body hits. No target designation is needed. Drone hold does not steer around terrain or traffic, coordinate formation spacing or replace lost control authority.
 
 Dragging vehicles in flight preserves their altitude. Ground starts are settled by the simulator, so the final model can shift slightly on slopes. Direct movement changes the edited object's location to absolute latitude and longitude. Other entry-relative objects keep their offsets.
 
+## Expert pilots
+
+Open **PilotPatrol.xml** to inspect a pair of Mustangs. One flies a repeating circuit. The other follows it and can briefly remember its position when contact is lost.
+
+1. Select an airborne fixed-wing aircraft. Under **Flight control**, choose **Add expert pilot**. Start with a vehicle without drone overrides, a startup hold or a recovery assignment.
+2. Set **TAS** to a reachable true airspeed. Choose **Follow route** for one pass through the points, or **Escort** and the aircraft to follow. With an empty route, **Create circular patrol** adds 16 points. **Repeat patrol** is available on routes with at least two points.
+3. Adjust **Caution** for more spacing and earlier power conservation. Increase **Commitment** to keep pursuing the assignment as conditions change. Neither slider adds control authority.
+4. Check the whole route for terrain clearance. Save and restart the scenario. **Enter** releases the pause and **F5** cycles follow views. The status line shows the active skill. **Remove expert pilot** also removes its route. Use Undo to restore both.
+
+Open **PilotChallenge.xml** for a spectator exercise. Two AI pilots fly parallel three-gate courses. Gate count comes first, then points for altitude and speed accuracy. The exercise ends when both finish or after two simulated minutes. Keep the lanes comparable when editing the scenario. See [Expert pilot qualification](../developer/ExpertPilot.md) for scoring and XML fields.
+
 ## Navigation and monitoring
 
-Left-drag away from handles to pan. Middle-drag to orbit the terrain under the cursor at button-down. Each drag picks a fresh pivot, independently of any earlier placement selection. In satellite view, middle-drag rotates the map around that point. Right-drag to look around. The wheel zooms toward the cursor. R returns to the current entry. Home frames the planet. Use the Live menu to follow a running vehicle or synchronize UTC. Draft edits do not change running vehicles.
+Left-drag away from handles to pan. With a vehicle selected, middle-drag orbits the vehicle and the wheel zooms toward or away from it, wherever the pointer is in the viewport. In satellite view, middle-drag rotates the map around the vehicle. Single-click empty space in the viewport to deselect the vehicle and resume orbiting and zooming around the terrain under the cursor. Left-dragging to pan keeps the vehicle selected. Right-drag to look around. R returns to the current entry. Home frames the planet. Use the Live menu to follow a running vehicle or synchronize UTC. Draft edits do not change running vehicles.
 
 ## Files and limits
 
-**Inspector > Scenario** lists the installed XML files and opens a copy in the active viewport. Select a vehicle ID for its Inspector or **Attributes** for its XML fields. Select a child row to inspect its attributes, then use **Parent** to go back. Enter commits a field using the simulator loader. Ctrl+Z undoes it. This includes nested elements such as deck starts, grouped scenery, vehicle damage and water rules. Fields on this page use the XML units. Keep IDs and references consistent. Use Inspect for the normal vehicle, box and light handles. Grouped scenery uses the Scenario page. Free deck starts have handles. A named station has a fixed marker.
+**Inspector > Scenario** lists the installed XML files and opens the selected file in the active viewport. Select a vehicle ID for its Inspector or **Attributes** for its XML fields. Select a child row to inspect its attributes, then use **Parent** to go back. Enter commits a field using the simulator loader. Ctrl+Z undoes it. This includes nested elements such as deck starts, grouped scenery, vehicle damage and water rules. Fields on this page use the XML units. Keep IDs and references consistent. Use Inspect for the normal vehicle, box and light handles. Grouped scenery uses the Scenario page. Free deck starts have handles. A named station has a fixed marker.
 
-Save the copy under a new name. XML formatting and comments are not preserved. Entries are stored separately in `WorldEntries.txt`.
+Ctrl+S saves changes to the open file. Use **Save As** to keep the original. Saving rewrites XML formatting and removes comments.
+
+**Run Scenario** (F5) skips saving when the file is unchanged. For a new scenario, choose a filename once. For an edited file, **Save and run** updates the named file, **Run saved version** launches the last saved version and keeps your edits open, and **Cancel** returns to editing. Entries are stored separately in `WorldEntries.txt`.
 
 ## Finding planetary destinations
 

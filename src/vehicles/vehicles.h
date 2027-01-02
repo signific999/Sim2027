@@ -54,6 +54,7 @@ struct Part
 };
 struct VehicleOptions
 {
+    map<string,pair<string,string>> inputActions;
     string sound="Standard";
     bool mast=false, legacySound=false, legacyRover=false;
     // Original expedition geometry remains the default for definitions without a mount.

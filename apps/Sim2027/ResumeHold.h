@@ -1,6 +1,6 @@
 #pragma once
 namespace resume {
-// Only a fresh press after presentation may release a restored session.
+// Only a fresh press after presentation may release a paused session.
 // Wait for key-up so Enter cannot also operate a cockpit control.
 struct Hold {
     bool paused, presented=false, armed=false, release=false;
@@ -18,6 +18,24 @@ struct Hold {
         if(release){release=false;paused=false;dt=0;}
     }
 };
+
+// Backspace restores the scenario, including its authored pause preference.
+// Rebuild before replacing a live scene so an invalid file on disk is recoverable.
+inline Hold restartScenario(const Launch &config,const pilot::Actor &actor,pilot::Scene &scene,
+                            World &world,GPU &gpu,Camera &camera,sea::Controls &water,bool paused){
+    auto fresh=make_unique<pilot::Scene>();
+    fresh->init(config,world,actor);
+    sea::Controls initial;
+    initial.start(config.scenario,config.weather);
+    water=initial;
+    scene=move(*fresh);
+    camera=scene.walker;
+    gpu.waterTime=world.waterTime=0;
+    gpu.seaState=world.seaState=config.seaState;
+    gpu.cloudOrigin={};
+    gpu.rippleOrigin={};
+    return Hold{paused || scene.startPaused};
+}
 
 // Rasterize the short hint once. The existing HUD draws the horizontal
 // runs after tone mapping, on both desktop and OpenXR swapchains.

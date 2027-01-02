@@ -7,7 +7,7 @@ namespace fleet
 #include "aircraft_lights.inl"
 void Rig::illuminate(GPU &gpu,const Vehicle &v,size_t first,double altitudeM,V wind)
 {
-    if(!optic.style)return;
+    if(!optic.style || !damageSystems.powered())return;
     auto &b=v.body;
     Q local=b.attitude.inverse();
     V vel=local.rotate(b.velocity), up=local.rotate(Z);
@@ -49,11 +49,11 @@ void Rig::illuminate(GPU &gpu,const Vehicle &v,size_t first,double altitudeM,V w
         if(p.color.w==5)m.optics[1].z=float(copysign(cue.length()/1852.,cue.x));
     }
 }
-void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bool showWheels)
+void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bool showWheels, Q localOrientation)
 {
     refreshCluster(); // Parked vehicles skip dynamics while the signal clock advances.
     auto &model = upload(gpu);
-    Pose body{offset * (-1), v.body.attitude};
+    Pose body{offset * (-1), v.body.attitude * localOrientation};
     if(exteriorLights.searchIndex>=0){
         auto &lamp=exteriorLights.lights[exteriorLights.searchIndex];
         nodes[lamp.node].rotation=cruiserLamps.aim(lamp.restAxis);
@@ -64,8 +64,9 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
         bool podRoot=mountPod.detached && (n.mesh==bay.mesh || int(&n-nodes.data())==mountPod.node);
         Pose p = podRoot && (n.parent<0 || int(&n-nodes.data())==mountPod.node) ? mountPod.pose :
             n.parent < 0 ? body : nodes.at(n.parent).pose;
-        n.pose.q = p.q * n.rotation;
-        n.pose.offset = p.apply(n.pivot + n.shift) - n.pose.q.rotate(n.pivot);
+        auto &motion=n.motionSource>=0?nodes[n.motionSource]:n;
+        n.pose.q = p.q * motion.rotation;
+        n.pose.offset = p.apply(n.pivot + motion.shift) - n.pose.q.rotate(n.pivot);
         if (n.suspensionWheel >= 0)
         {
             // Follow the axle through steering and oleo travel, without tire spin.
@@ -179,6 +180,12 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
             y = stretch(y);
             z = stretch(z);
         }
+        if(d.node>=0&&(nodes[d.node].bend!=0||nodes[d.node].flex.slope!=0||nodes[d.node].flex.offset!=0)){
+            auto &n=nodes[d.node];
+            x=x+Z*n.bend;
+            y=y+Z*n.flex.slope;
+            p.offset=p.offset+basis(Z)*(n.flex.offset-n.bend*n.pivot.x);
+        }
         gpu.meshes.push_back({{pack(p.offset),
                                pack(basis(x)),
                                pack(basis(y)),
@@ -189,6 +196,7 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
                               d.count,
                               d.glass});
         gpu.meshes.back().combiner=d.combiner;
+        gpu.meshes.back().paintCoat=paintCoat;
         gpu.meshes.back().castsShadow=castsShadow;
         if(compartments){
             auto &stats=visibility.stats;
@@ -200,8 +208,11 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
                                       48};
         if (gpu.studio) gpu.meshes.back().node = d.node;
         auto &params = gpu.meshes.back().transform;
+        if(d.node>=0&&nodes[d.node].flex.slope!=0)params.x.w=-8192.f;
         params.z.w = float(model.base);
         params.origin.w = car.active() ? float(car.brightness) : instrumentLight;
+        if(damageSystems.active)
+            params.origin.w *= damageSystems.powered() ? float(damageSystems.voltage) : 0.f;
         params.y.w = float(!exteriorLights.physical && d.node>=0 && !exteriorLights.lights.empty() ? nodes[d.node].coverLevels : lamps);
     };
     struct Exposure {double mix, arc; bool drawn=false;};
@@ -346,10 +357,15 @@ void Rig::draw(GPU &gpu, Vehicle &v, V offset, bool vr, double magnification, bo
         else
         {
             auto &n = nodes.at(d.node);
-            if (!n.hidden && !blur(d,n,size_t(&d-batches.data())))
+            if (!n.hidden && !n.separated && !blur(d,n,size_t(&d-batches.data())))
                 submit(d, n.pose, {1, 1, 1}, n.uv);
         }
     }
+    // Fixed stations follow the fuselage, including on variable-sweep aircraft.
+    // Stores have independent caches and share their bind pose after release.
+    if(!gpu.studio && !mountPod.only)
+        for(auto &store:stores)if(store.attached && store.model)
+            store.model->draw(gpu,v,offset-body.q.rotate(store.position),vr,magnification,false,store.orientation);
     if(compartments && gpu.trace){
         auto &out=gpu.trace->ships;
         const auto &c=visibility.stats;

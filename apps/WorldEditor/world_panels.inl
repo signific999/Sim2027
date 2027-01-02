@@ -32,7 +32,45 @@ void specialPanel(int x,int y,int w)
             y+=35;
         }
     };
-    if(inspectorPage==0){
+    if(inspectorPage==0 && live::inspecting()){
+        int i=live::inspected;
+        auto &sample=live::tape.frame;
+        auto &unit=sample.units[i];
+        auto metric=[&](string key,string value){
+            if(!visibleRow())return;
+            label(x,y,w*40/100,30,key,muted);
+            label(x+w*40/100,y,w*60/100,30,value,ink);
+            y+=35;
+        };
+        auto length=[](double n){return shortNum(n*displayUnits::length(),1)+" "+displayUnits::unit();};
+        auto speed=[](double n){return shortNum(n*displayUnits::speed(),1)+" "+displayUnits::speedUnit();};
+        headingRow(i==sample.player?"RECORDING   /   PLAYER":"RECORDING   /   VEHICLE");
+        actionRow(live::follow==i?"Stop following":"Follow vehicle",live::toggleTracking,live::follow==i);
+        pairRow("Frame   F",live::frameRecording,"Vehicles",[]{browseRecording();});
+        metric("ID",unit.id);
+        metric("Type",unit.type);
+        metric("Time",shortNum(sample.time)+" s");
+        metric("State",unit.parked?"Parked":unit.contact?"Wheel contact":"Active");
+        metric("Altitude",length(unit.alt));
+        metric("Speed",speed(unit.speed));
+        metric("Vertical",speed(unit.velocity.z));
+        metric("Heading",shortNum(fmod(unit.heading/rad+360.,360.),1)+" deg");
+        if(live::playback && live::lastSample==live::tape.current){
+            auto &sim=*live::playback->units[i].sim;
+            auto q=sim.vehicle.body.attitude;
+            metric("Pitch",shortNum(asin(clamp(q.rotate(dyn::X).z,-1.,1.))/rad,1)+" deg");
+            metric("Bank",shortNum(atan2(q.rotate(dyn::Y).z,q.rotate(dyn::Z).z)/rad,1)+" deg");
+        }
+        metric("Latitude",shortNum(unit.lat,6));
+        metric("Longitude",shortNum(unit.lon,6));
+        if(unsigned(unit.host)<sample.units.size())metric("Host",sample.units[unit.host].id);
+        if(unit.approach){
+            metric("Lineup",length(unit.lineup));
+            metric("Glide",length(unit.glide));
+            metric("Sink",speed(unit.sink));
+        }
+        if(unit.wire>=0)metric("Wire",to_string(unit.wire+1));
+    }else if(inspectorPage==0){
         int index=doc.selected;
         auto &e=doc.root.children.at(index);
         auto c=location(e);
@@ -73,6 +111,123 @@ void specialPanel(int x,int y,int w)
             scenario::apply(move(next));
         },pilotHere);
         pairRow("Frame   F",[]{run(49);},"Duplicate",[]{duplicateVehicle();});
+        if(auto pilot=expertNode(e);pilot && e.attr("state")=="airborne" && pilot->attrs.contains("airspeed")){
+            headingRow("EXPERT PILOT");
+            auto objective=pilot->attr("objective",pilot->attrs.contains("caution") || pilot->attrs.contains("commitment")?"route":"cruise");
+            auto subject=pilot->attr("subject");
+            bool landing=any_of(pilot->children.begin(),pilot->children.end(),[](auto &p){return p.tag=="land";});
+            if(!landing)actionRow("Objective   /   "+objective+(subject.empty()?"":" "+subject)+"   >",[=]{
+                auto &aircraft=doc.root.children.at(index);
+                auto node=expertNode(aircraft);
+                if(!node)return;
+                vector<pair<string,string>> choices={{"route",""}};
+                if(node->children.size()>=2)choices.emplace_back("patrol","");
+                for(auto &other:doc.root.children){
+                    if(other.tag!="vehicle" || other.attr("state")!="airborne" || other.attr("id")==aircraft.attr("id"))continue;
+                    if(auto sim=unitById(other.attr("id"));sim && sim->canHold())choices.emplace_back("escort",other.attr("id"));
+                }
+                HMENU menu=CreatePopupMenu();
+                for(size_t i=0;i<choices.size();++i){
+                    auto &[goal,id]=choices[i];
+                    string label=goal=="route"?"Follow route":goal=="patrol"?"Repeat patrol":"Escort "+id;
+                    AppendMenu(menu,MF_STRING | (goal==objective && subject==id?MF_CHECKED:0),i+1,label.c_str());
+                }
+                POINT p;
+                GetCursorPos(&p);
+                int choice=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,frame,nullptr);
+                DestroyMenu(menu);
+                if(!choice)return;
+                auto &[goal,id]=choices[choice-1];
+                if(goal!=objective || id!=subject)editExpert(index,"objective",goal,id);
+            });
+            double scale=displayUnits::speed();
+            valueRow(string("TAS ")+displayUnits::speedUnit(),number(fleet::Attributes{pilot->attrs}.num("airspeed")*scale),
+                     [index,scale](string text){
+                editExpert(index,"airspeed",number(fleet::Attributes{{{"speed",text}}}.num("speed")/scale));
+            });
+            auto motivation=[&](string label,string key){
+                if(!visibleRow())return;
+                rangeField(x,y,w,label,fleet::Attributes{pilot->attrs}.num(key,"0.5"),0,1,[index,key](string value){
+                    editExpert(index,key,value);
+                },false);
+                y+=35;
+            };
+            if(!landing){
+                motivation("Caution","caution");
+                motivation("Commitment","commitment");
+            }
+            if(pilot->children.empty())
+                actionRow("+ Create circular patrol",[index]{createPatrol(index);});
+            else headingRow(to_string(pilot->children.size())+" route points"+(landing?" including landing":""));
+            actionRow("Remove expert pilot",[index]{
+                if(MessageBoxA(frame,"Remove the pilot and its route? Undo restores both.","Expert pilot",
+                               MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES)removeExpert(index);
+            });
+            headingRow("POSITION AND MOTION");
+        }else if(auto sim=unitById(e.attr("id"));sim && !sim->expert && sim->canHold() && !sim->recovery.active && e.attr("state")=="airborne"){
+            const auto &hold=sim->hold;
+            auto toggle=[&](string label,string key,bool on){
+                actionRow(label+(on?"   /   On":"   /   Off"),[index,key,on]{
+                    setFlightControl(index,key,on?"0":"1");
+                },on);
+            };
+            headingRow("FLIGHT CONTROL");
+            bool engaged=hold.enabled || hold.legacySteering;
+            if(sim->vehicle.spec.kind==dyn::Kind::Wing && !hold.legacySteering){
+                if(!hold.configured)actionRow("+ Add expert pilot",[index]{addExpert(index);});
+                else headingRow("Expert needs no drone or profile hold");
+            }
+            toggle("Drone autopilot","enabled",engaged);
+            if(engaged){
+                toggle("Heading hold","headingHold",hold.headingHold);
+                if(hold.headingHold){
+                    bool current=hold.heading<0;
+                    double initial=fmod(heading(e)/rad+360.,360.);
+                    actionRow(current?"Heading   /   Current":"Heading   /   Selected",[index,current,initial]{
+                        setFlightControl(index,"heading",current?number(initial):"current");
+                    });
+                    if(!current && visibleRow()){
+                        rangeField(x,y,w,"HDG deg",hold.heading,0,360,[index](string s){
+                            setFlightControl(index,"heading",number(SkyWeather::number(s,0,360)));
+                        },false);
+                        y+=35;
+                    }
+                }
+                toggle("Altitude hold","altitudeHold",hold.altitudeHold);
+                if(hold.altitudeHold){
+                    bool current=!hold.altitude;
+                    actionRow(current?"Altitude   /   Current":"Altitude   /   Selected",[index,current,initial=e.attr("altitude")]{
+                        setFlightControl(index,"altitude",current?initial:"current");
+                    });
+                    if(!current){
+                        double scale=displayUnits::length();
+                        valueRow(string("MSL ")+displayUnits::unit(),number(*hold.altitude*scale),[index,scale](string s){
+                            fleet::Attributes target{{{"altitude",s}}};
+                            setFlightControl(index,"altitude",number(target.num("altitude")/scale));
+                        });
+                    }
+                }
+            }
+            bool rotor=sim->vehicle.spec.kind==dyn::Kind::Rotor;
+            if(!rotor)toggle("Auto-trim","autoTrim",hold.autoTrim);
+            bool automatic=hold.throttle<0;
+            string powerLabel=rotor?"Collective":"Throttle";
+            actionRow(powerLabel+(automatic?"   /   Automatic":"   /   Set at start"),[index,automatic,power=sim->lever]{
+                setFlightControl(index,"throttle",automatic?number(clamp(power,0.,1.)):"automatic");
+            });
+            if(!automatic && visibleRow()){
+                rangeField(x,y,w,powerLabel+" %",hold.throttle*100,0,100,[index](string s){
+                    setFlightControl(index,"throttle",number(SkyWeather::number(s,0,100)/100.));
+                },false);
+                y+=35;
+            }
+            if(!hold.warning.empty())actionRow("Flight setup warning   >",[warning=hold.warning]{
+                MessageBoxA(frame,warning.c_str(),"Flight control",MB_ICONWARNING);
+            });
+            if(any_of(e.children.begin(),e.children.end(),[](auto &n){return n.tag=="autopilot";}))
+                actionRow("Reset flight overrides",[index]{resetFlightControls(index);});
+            headingRow("POSITION AND MOTION");
+        }
         if(auto ship=unitById(e.attr("id"));ship && ship->rig && !ship->rig->levels.empty()){
             auto host=e.attr("id");
             headingRow("Deck layouts");
@@ -126,6 +281,7 @@ void specialPanel(int x,int y,int w)
                     element.attrs["lon"]=number(pos.lon);
                 }
                 element.attrs[key]=number(value/scale);
+                if(key=="lon" || key=="lat")setRoadSurface(element,v.c.alt);
                 scenario::apply(move(next));
             };
             if(hi-lo<=720){
@@ -167,6 +323,16 @@ void specialPanel(int x,int y,int w)
             }else{
                 numeric("Latitude","lat",c.lat,-90,90);
                 numeric("Longitude","lon",c.lon,-180,180);
+                if(e.attr("state","parked")=="parked" && world->picksRoadDeck(c.lon,c.lat,1e6)){
+                    bool raised=e.attr("roadDeck")=="1";
+                    actionRow(raised?"Bridge deck   /   On":"Bridge deck   /   Off",[index,raised]{
+                        auto next=doc;
+                        auto &attrs=next.root.children.at(index).attrs;
+                        if(raised)attrs.erase("roadDeck");
+                        else attrs["roadDeck"]="1";
+                        scenario::apply(move(next));
+                    },raised);
+                }
             }
             headingRow("Drag center to move, ring to turn");
             if(flying(e)){
@@ -198,8 +364,9 @@ void specialPanel(int x,int y,int w)
             if(e.attr("state")=="floating")numeric("Throttle","throttle",val("throttle"),0,1);
             if(!deck && v.focus)actionRow("Move to selected point",[]{run(47);});
         }
-        pairRow("Deselect",[]{doc.selected=-1;toolMode=0;scroll[2]=0;},"Remove",[]{run(48);});
+        pairRow("Deselect",clearSelection,"Remove",[]{run(48);});
     }else if(inspectorPage==2){
+        if(here())actionRow("Capture time and weather",[]{captureConditions();});
         if(!active())actionRow("New at current entry",[]{run(40);});
         else{
             auto node=&doc.root;
@@ -215,11 +382,16 @@ void specialPanel(int x,int y,int w)
                 actionRow("<  Parent   /   "+node->tag,[]{pathInScene.pop_back();scroll[2]=0;});
             else {
                 headingRow("SCENARIO   /   "+doc.root.attr("entry"));
+                bool paused=doc.root.attr("startPaused")=="1";
+                actionRow(paused?"Start paused   /   On":"Start paused   /   Off",[]{toggleStartPaused();},paused);
                 actionRow("+ Add vehicle or scenery",[]{switchTo(1);},true);
                 if(!preview)headingRow("Pick a model, then click ground");
             }
             auto attrs=node->attrs;
-            if(node==&doc.root)attrs.try_emplace("description","");
+            if(node==&doc.root){
+                attrs.try_emplace("description","");
+                attrs.erase("startPaused");
+            }
             if(!attrs.empty())headingRow("XML ATTRIBUTES   /   FILE UNITS");
             for(auto &[key,value]:attrs){
                 auto name=key;
@@ -247,11 +419,11 @@ void specialPanel(int x,int y,int w)
                 });
             }
         }
-        headingRow("OPEN AS COPY   /   "+to_string(files.size()));
+        headingRow("OPEN SCENARIO   /   "+to_string(files.size()));
         for(auto file:files)actionRow(file,[file]{
             if(discard(frame)){
                 cancelPlacement();
-                scenario::open(E::read(filesystem::path("scenarios")/file));
+                scenario::open(filesystem::path("scenarios")/file);
                 scroll[2]=0;
             }
         });
@@ -262,6 +434,7 @@ void specialPanel(int x,int y,int w)
             auto next=environment;
             setter(next);
             updateEnvironment(move(next),true);
+            if((weatherPage==5 || weatherPage==6) && here())storeSurfaceWeather();
         };
         struct Measure { string suffix; double factor=1.; };
         const Measure length{string(" ")+displayUnits::unit(),displayUnits::length()};
@@ -287,13 +460,29 @@ void specialPanel(int x,int y,int w)
         auto toggle=[&](string name,bool state,auto setter){
             actionRow(name+(state?"   On":"   Off"),[=]{change([=](Launch &next){setter(next,!state);});},state);
         };
-        const char *groups[]={"Sky","Air","Wind","Area","Zones","Ground"};
-        for(int i=0;i<6;++i)
-            button(x+(i%3)*w/3,y+(i/3)*32,w/3-2,29,groups[i],
-                   [i]{weatherPage=i;scroll[2]=0;},i==weatherPage);
-        y+=70;
-        capacity-=2;
+        auto placeRegion=[&](string text,WeatherBrush::Target target){
+            if(v.c.planet!=Body::Earth || live::tape.active())return;
+            bool active=weatherBrush.target==target;
+            actionRow(active?"Cancel placement":text,[=]{
+                cancelPlacement();
+                if(!active)weatherBrush.begin(target,regionSlot);
+                SetFocus(view);
+            },active);
+        };
+        const char *groups[]={"Sky","Air","Wind","Area","Zones","Ground","Dynamic","Temp","Keys","Local"};
+        constexpr int pages[]={0,1,2,3,4,5,7,11,8,9};
+        for(int i=0;i<int(size(groups));++i){
+            constexpr int offsets[]={0,31,54,76,100};
+            int page=pages[i],start=i<6?(i%3)*w/3:offsets[i-6]*w/100;
+            int end=i<6?(i%3+1)*w/3:offsets[i-5]*w/100;
+            button(x+start,y+min(i/3,2)*32,end-start-2,29,groups[i],
+                   [page]{weatherTab(page);},page==weatherPage || (page==5 && weatherPage==6) ||
+                   (page==7 && weatherPage==10) || (page==11 && weatherPage==12));
+        }
+        y+=102;
+        capacity=max(1,capacity-3);
         if(v.map)actionRow("Switch to perspective",[]{run(1);});
+        else if(here())actionRow("Capture time and weather",[]{captureConditions();});
         else headingRow(v.c.planet==Body::Earth?"LIVE PREVIEW   /   EARTH":"EARTH WEATHER PREVIEW ONLY");
         if(weatherPage==0){
             cycle("Pattern",a.mode,{"Global","Local","Natural"},[](Launch &n,int i){n.weather.mode=i;});
@@ -373,6 +562,7 @@ void specialPanel(int x,int y,int w)
                 numeric("From deg",a.windFrom,0,360,[](Launch &n,float f){n.weather.windFrom=f;});
                 headingRow("Wind can override sea state");
             }
+            #include "weather_wind.inl"
         }else if(weatherPage==3){
             numeric("Radius",a.region,1,10000,[](Launch &n,float f){n.weather.region=f;},distance);
             numeric("Fade",a.fade,1,10000,[](Launch &n,float f){n.weather.fade=f;},distance);
@@ -387,11 +577,18 @@ void specialPanel(int x,int y,int w)
         }else if(weatherPage==5){
             auto &g=a.ground;
             cycle("Ground",g.mode,{"Off","Calendar","Fixed line"},[](Launch &n,int i){n.weather.ground.mode=i;});
+            actionRow(g.airport.enabled?"Airport surfaces   /   Override":"Airport surfaces   /   Inherit",
+                      []{weatherPage=6;scroll[2]=0;},g.airport.enabled);
+            placeRegion("Draw ground area",WeatherBrush::Surface);
             using G=SkyWeather::Ground;
             auto setting=[&](string name,float G::*member,float lo,float hi,Measure unit={}){
                 numeric(name,g.*member,lo,hi,[=](Launch &n,float f){
                     auto &ground=n.weather.ground;
                     ground.*member=f;
+                    if(member==&G::wet && f>0 && !ground.mode){
+                        ground.mode=1;
+                        ground.snow=0;
+                    }
                     if(member==&G::radius && f>0){
                         ground.radius=max(.1f,f);
                         ground.fade=min(ground.fade,ground.radius);
@@ -410,10 +607,103 @@ void specialPanel(int x,int y,int w)
             setting("Radius",&G::radius,0,10000,distance);
             setting("Fade",&G::fade,.1f,g.radius>0?g.radius:10000,distance);
             headingRow("Radius 0 covers Earth");
-            if(here())actionRow("Write ground to scenario",[]{storeSurfaceWeather();});
+            if(here())headingRow("Ground edits included in scenario");
+        }else if(weatherPage==6){
+            using P=SkyWeather::Ground::Paving;
+            auto &ap=a.ground.airport;
+            actionRow("< Ground   /   Airport surfaces",[]{weatherPage=5;scroll[2]=0;});
+            toggle("Override ground",ap.enabled,[](Launch &n,bool value){n.weather.ground.airport.enabled=value;});
+            if(!ap.enabled)headingRow("Runways and taxiways follow ground");
+            else{
+                static int selectedRule=0;
+                selectedRule=min(selectedRule,ap.count-1);
+                int slot=selectedRule;
+                auto &rule=ap.rule(slot);
+                const auto &catalog=airfield::catalog();
+                auto below=v.c.planet==Body::Earth?catalog.at(v.c.lon,v.c.lat):nullptr;
+                auto used=[&](const string &id){
+                    for(int i=0;i<ap.count;++i)if(ap.rule(i).id==id)return i;
+                    return -1;
+                };
+                if(ap.count>1)
+                    actionRow("Rule "+to_string(slot+1)+" of "+to_string(ap.count)+"   /   Next",
+                              [next=(slot+1)%ap.count]{selectedRule=next;});
+                if(ap.count<ap.capacity){
+                    string add;
+                    if(below && used(below->id)<0)add=below->id;
+                    else for(const auto &s:catalog.sites)if(used(s.id)<0){add=s.id;break;}
+                    if(!add.empty())actionRow("+ Add airport   /   "+add,[change,add,slot]{
+                        change([&](Launch &n){
+                            auto &rules=n.weather.ground.airport;
+                            auto &added=rules.rule(rules.count++);
+                            added=rules.rule(slot);
+                            added.id=add;
+                        });
+                        selectedRule=environment.weather.ground.airport.count-1;
+                    });
+                }
+                if(ap.count>1)actionRow("- Remove rule   /   "+rule.id,[change,slot]{
+                    change([&](Launch &n){
+                        auto &rules=n.weather.ground.airport;
+                        for(int i=slot;i+1<rules.count;++i)rules.rule(i)=rules.rule(i+1);
+                        rules.rule(--rules.count)={};
+                    });
+                });
+                valueRow("Airport ID",rule.id,[change,slot](string id){
+                    change([&](Launch &n){n.weather.ground.airport.rule(slot).id=id;});
+                });
+                if(!catalog.sites.empty()){
+                    for(int i=0;i<int(catalog.sites.size());++i){
+                        const auto &target=catalog.sites[(max(rule.site,0)+i)%catalog.sites.size()];
+                        if(used(target.id)>=0)continue;
+                        actionRow("Next airport   /   "+target.id,[change,slot,id=target.id]{
+                            change([&](Launch &n){n.weather.ground.airport.rule(slot).id=id;});
+                        });
+                        break;
+                    }
+                }
+                if(rule.site<0)headingRow("Unavailable: "+rule.id);
+                if(rule.id=="*")headingRow("All other airports");
+                else if(used("*")<0)actionRow("Apply to all other airports",[change,slot]{
+                    change([&](Launch &n){n.weather.ground.airport.rule(slot).id="*";});
+                });
+                if(below && used(below->id)<0)
+                    actionRow("Use airport below   /   "+below->id,[change,slot,id=below->id]{
+                        change([&](Launch &n){n.weather.ground.airport.rule(slot).id=id;});
+                    });
+                else if(below && used(below->id)!=slot)
+                    actionRow("Edit airport below   /   "+below->id,[index=used(below->id)]{selectedRule=index;});
+                auto profile=[&](bool taxi){
+                    auto &p=taxi?rule.taxi:rule.runway;
+                    auto field=[&](string name,float P::*member,float limit){
+                        numeric(name,p.*member,0,limit,[=](Launch &n,float value){
+                            auto &airport=n.weather.ground.airport.rule(slot);
+                            (taxi?airport.taxi:airport.runway).*member=value;
+                        });
+                    };
+                    headingRow(taxi?"TAXIWAYS + APRONS":"RUNWAYS");
+                    field("Wetness",&P::wet,1);
+                    field("Water (mm)",&P::water,25);
+                    field("Snow",&P::snow,1);
+                    field("Ice",&P::ice,1);
+                    cycle("Treatment",p.treatment,{"Untreated","Plowed","Treated"},[taxi,slot](Launch &n,int i){
+                        auto &airport=n.weather.ground.airport.rule(slot);
+                        (taxi?airport.taxi:airport.runway).treatment=i;
+                    });
+                };
+                profile(false);
+                cycle("Taxi + apron",rule.taxiMode,{"Match runway","Ground","Custom"},
+                      [slot](Launch &n,int i){n.weather.ground.airport.rule(slot).taxiMode=i;});
+                if(rule.taxiMode==2)profile(true);
+            }
+        }else if(weatherPage==11 || weatherPage==12){
+            #include "weather_temperature.inl"
+        }else if(weatherPage>=7){
+            #include "weather_dynamic.inl"
         }else{
             auto &r=a.regions[regionSlot];
-            actionRow("Region "+to_string(regionSlot+1)+" of 4",[]{regionSlot=(regionSlot+1)%4;});
+            actionRow("Region "+to_string(regionSlot+1)+" of 4",[]{weatherBrush={};regionSlot=(regionSlot+1)%4;});
+            placeRegion("Draw fog area",WeatherBrush::Fog);
             cycle("Location",r.mode,{"Off","Departure","Fixed","Basin"},[](Launch &n,int i){
                 auto &slot=n.weather.regions[regionSlot];
                 slot.mode=i;

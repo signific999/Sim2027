@@ -122,6 +122,12 @@ static void panelForces(Vehicle &v, const Controls &u, V velocity, V rate, doubl
             cd=.008+cl*cl/(pi*.82*p.aspect)+1.5*pow(sin(effective),4);
         }
         V direction=flow.unit();
+        if (p.arm.y!=0 && p.normal.z>.7 && p.control!=Panel::Pitch && p.control!=Panel::Yaw && !p.brake)
+        {
+            auto &side=v.wingLoad[p.arm.y>0];
+            side.liftN+=qs*cl*p.normal.z;
+            side.flap=max(side.flap,flap);
+        }
         V force=(direction.cross(p.span)*cl-direction*cd)*qs;
         body.apply(q.rotate(force),q.rotate(arm));
         body.torque=body.torque-q.rotate(p.span)*(cm*qs*p.chord);

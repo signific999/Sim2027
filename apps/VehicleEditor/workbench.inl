@@ -7,7 +7,7 @@ struct ToolButton {
 inline static constexpr ToolButton tools[]={
     {Open,82,L"Open",0xe8e5},{Save,80,L"Save",0xe74e},{SaveAs,98,L"Save as",0xe792},
     {0,7},{Undo,80,L"Undo",0xe7a7},{Redo,80,L"Redo",0xe7a6},
-    {0,7},{HomeView,106,L"Frame all",0xe9a6},{Sun,104,L"Shadows",0xe706},
+    {0,7},{FrameAll,106,L"Frame all",0xe9a6},{Sun,104,L"Shadows",0xe706},
     {SunRotate,120,L"Rotate sun",0xe7ad},{NormalMaps,138,L"Normal maps",0xe81e},
     {0,7},{AllXML,126,L"Vehicle XML",0xe943},{FlightLab,112,L"FlightLab",0xe709}
 };
@@ -59,13 +59,18 @@ void makeWorkbench()
     item(edit,0,nullptr);
     item(edit,AllXML,L"Vehicle &XML...");
     auto display=menu(L"&View");
-    item(display,HomeView,L"&Frame all\tHome");
+    item(display,FrameItem,L"&Frame selection\tF");
+    item(display,FrameAll,L"Frame &all\tShift+F");
+    item(display,HomeView,L"&Default view\tHome");
+    item(display,0,nullptr);
+    item(display,SourceCoordinates,L"Show &XML coordinates in vehicle tree");
     item(display,0,nullptr);
     item(display,Sun,L"&Shadows");
     item(display,NormalMaps,L"&Normal maps");
     item(display,SunRotate,L"&Rotate sun");
     paintMenu=menu(L"&Livery");
     auto work=menu(L"&Tools");
+    item(work,InputActionsMenu,L"&Input actions...");
     item(work,FlightLab,L"&FlightLab...");
     SetMenu(w,bar);
 
@@ -105,7 +110,8 @@ void syncCommands()
         EnableMenuItem(GetMenu(w),id,MF_BYCOMMAND|(enabled?MF_ENABLED:MF_GRAYED));
         if(id!=CloseFile)SendMessage(ctrl(Toolbar),TB_ENABLEBUTTON,id,enabled);
     };
-    for(int id:{Save,SaveAs,CloseFile,AllXML,HomeView,SunRotate})update(id,bool(d.doc));
+    for(int id:{Save,SaveAs,CloseFile,AllXML,FrameItem,FrameAll,HomeView,SunRotate})update(id,bool(d.doc));
+    EnableMenuItem(GetMenu(w),InputActionsMenu,MF_BYCOMMAND|(d.doc?MF_ENABLED:MF_GRAYED));
     update(Undo,!history.past.empty());
     update(Redo,!history.future.empty());
     for(int id:{Sun,NormalMaps}){

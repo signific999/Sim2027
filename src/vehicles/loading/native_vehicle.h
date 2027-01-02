@@ -1,6 +1,7 @@
 #pragma once
 #include "vehicle_cache.h"
 #include "vehicle_definition.h"
+#include "src/input/action_schema.h"
 namespace fleet::legacy
 {
 inline double number(string value, string key)
@@ -39,6 +40,7 @@ inline V position(const E &e)
     return V{num(e, "Z"), -num(e, "X"), num(e, "Y")} * .3048;
 }
 #include "fixed_guns.inl"
+#include "damage_profile.inl"
 #include "prop_loader.inl"
 #include "panel_loader.inl"
 inline map<string,double*> flightParameters(Aero &a){
@@ -185,6 +187,10 @@ inline void controls(const E &root, Rig &r, Assets &assets)
     {
         auto name=e.attr("Name");
         auto &p=r.profiles[name];
+        for(auto &control:e.children)if(control.tag=="Autopilot"){
+            if(p.hold || !control.children.empty())throw runtime_error("Expected one Autopilot in "+name);
+            p.hold.emplace().read(control.attrs);
+        }
         for(auto &g:e.child("Groups").children)p.groups[g.attr("Name")]=attr(g,"Value");
         for(auto &m:e.child("Motors").children){
             int i=index(attr(m,"Index"));
@@ -474,6 +480,7 @@ inline void controls(const E &root, Rig &r, Assets &assets)
 #include "rotor_loader.inl"
 // Shared bind-pose geometry for the simulator and the editor. No flight model is required for preview.
 Assets prepareVehicle(const fs::path &file, const E &root, Model &model, bool car, bool collectContacts, bool inspect = false,const string &livery = {},bool physicsOnly=false);
+#include "munition_stores.inl"
 inline Model assembleResolved(const fs::path &file,const E &root,const string &livery = {},bool physicsOnly=false)
 {
     auto &motors = root.child("Motors").child("Motors").children;
@@ -482,6 +489,8 @@ inline Model assembleResolved(const fs::path &file,const E &root,const string &l
     auto &foils = root.child("Aerodynamics").child("Airfoils").children;
     auto &seats = root.child("Interior").child("OperatorPositions").children;
     auto &hull = root.child("Buoyancy");
+    if(!root.child("Munition").tag.empty())
+        return munitionModel(file,root,physicsOnly).first;
     if (motors.empty() && hull.tag.empty())
         throw runtime_error("No motors or buoyant hull defined");
     if (meshes.empty())
@@ -549,6 +558,12 @@ inline Model assembleResolved(const fs::path &file,const E &root,const string &l
             ship.native->views.push_back({seat.attr("Name"),eye,eye,-5,openSide(seat)});
         }
         ship.native->selectView(0);
+        if(!root.child("DamageModel").tag.empty()){
+            if(count_if(root.children.begin(),root.children.end(),[](auto &n){return n.tag=="DamageModel";})!=1)
+                throw runtime_error("Duplicate DamageModel");
+            ship.native->damageProfile=damageProfile(root.child("DamageModel"),*ship.native,false);
+        }
+        ship.native->resolveAuxiliary(ship.options);
         return ship;
     }
     bool shafts=motors.size()==2 && all_of(motors.begin(),motors.end(),[](auto &m){return m.attr("Type")=="TurboshaftEngine";});
@@ -578,6 +593,7 @@ inline Model assembleResolved(const fs::path &file,const E &root,const string &l
     model.native = make_shared<Rig>();
     auto &r = *model.native;
     loadFixedGuns(root.child("Weapons"),r);
+    loadMunitionStores(file,root.child("Weapons"),r,physicsOnly);
     if(root.attr("FlyByWire")=="F16"){
         auto &c=r.flcs;
         c.installed=c.active=true;
@@ -658,7 +674,17 @@ inline Model assembleResolved(const fs::path &file,const E &root,const string &l
     double beltMass=0;
     for(auto &gun:r.guns)beltMass+=gun.mass*gun.rounds;
     if(beltMass>=s.dry)throw runtime_error("FixedGuns exceed operating mass");
+    for(auto &store:r.stores)beltMass+=store.mass;
+    if(beltMass>=s.dry)throw runtime_error("Loaded stores exceed operating mass");
     s.inertia = V{num(inertia, "Z"), num(inertia, "X"), num(inertia, "Y")} * 1.35581795;
+    if(!r.stores.empty()){
+        V residual=s.inertia;
+        for(auto &store:r.stores){
+            auto p=store.position;
+            residual=residual-V{p.y*p.y+p.z*p.z,p.x*p.x+p.z*p.z,p.x*p.x+p.y*p.y}*store.mass;
+        }
+        if(min({residual.x,residual.y,residual.z})<=0)throw runtime_error("Loaded stores exceed operating inertia");
+    }
     if(s.hull.gm>0){
         double radius=s.hull.beam*s.hull.rollRadius;
         s.inertia.x=s.dry*radius*radius*(1+s.hull.rollAdded);
@@ -813,6 +839,19 @@ inline Model assembleResolved(const fs::path &file,const E &root,const string &l
             if(c.spring<=0||min(c.damping,c.friction)<0)throw runtime_error("Invalid body contact");
         }
     }
+    auto &profile=root.child("DamageModel");
+    if(!profile.tag.empty()){
+        if(count_if(root.children.begin(),root.children.end(),[](auto &v){return v.tag=="DamageModel";})!=1||(!s.wings&&profile.attr("type")!="Body"))
+            throw runtime_error("Invalid DamageModel count or vehicle topology");
+        r.damageProfile=damageProfile(profile,r,false);
+    }
+    if(!root.child("Structure").tag.empty()){
+        if(!s.wings||r.damageProfile.ids.empty()||r.damageProfile.bodyOnly||
+           count_if(root.children.begin(),root.children.end(),[](auto &n){return n.tag=="Structure";})!=1)
+            throw runtime_error("Structure requires a fixed-wing aircraft damage model");
+        loadStructure(root.child("Structure"),r,s,physicsOnly);
+    }
+    r.resolveAuxiliary(model.options);
     return model;
 }
 // Editor and lab callers can supply an unsaved definition.

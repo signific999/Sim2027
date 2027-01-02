@@ -17,6 +17,23 @@ for(auto &unit:scene.units){
     auto &sig=car.turnSignals;
     auto on=[&](I::Kind k){return car.lightPower({k,{}},false,false);};
     require(on(I::Running) && !on(I::DRL) && car.switches.at("Headlamps"),unit.id+" initial lamps");
+    if(unit.id=="Corvette"){
+        auto &aux=s.rig->auxiliary;
+        require(aux[0].accessory=="Headlamps" && aux[1].accessory=="HighBeam","auxiliary switch mapping");
+        array<bool,256> keys{};
+        keys['J']=true;
+        s.accessoryControls(&keys,{true,true});
+        require(!car.switches.at("Headlamps") && car.switches.at("HighBeam"),"simultaneous keyboard and auxiliary");
+        keys.fill(false);
+        s.accessoryControls(&keys,{true,true});
+        require(car.switches.at("Headlamps") && !car.switches.at("HighBeam"),"auxiliary switch return");
+        auto invalid=s.model.options;
+        invalid.inputActions["Auxiliary2"]={"ToggleAccessory","MissingSwitch"};
+        bool rejected=false;
+        try{s.rig->resolveAuxiliary(invalid);}
+        catch(const runtime_error &e){rejected=string(e.what()).find("MissingSwitch")!=string::npos;}
+        require(rejected && aux[1].accessory=="HighBeam","invalid switch damaged existing binding");
+    }
     auto tap=[&](int k,bool shifted){
         array<bool,256> state{};
         state[k]=true;

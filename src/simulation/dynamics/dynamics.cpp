@@ -2,6 +2,49 @@
 namespace dyn
 {
 #include "panel_forces.inl"
+// Project end-of-step relative velocities onto rolling and lateral no-slip
+// constraints. Each correction changes the prediction for the other tires.
+void Vehicle::solveRestContacts(double dt)
+{
+    auto &b=body;
+    V cg=b.attitude.rotate(massMoment*(1/b.mass));
+    for(int pass=0;pass<12;++pass){
+        for(const auto &c:resting){
+            auto &w=spec.wheels[c.index];
+            V v=b.velocity+b.force*(dt/b.mass)-c.ground+
+                b.omega(b.attitude,b.L+b.torque*dt).cross(c.arm);
+            auto mobility=[&](V axis){
+                V rotation=b.omega(b.attitude,(c.arm-cg).cross(axis));
+                return dt*max(.1/b.mass,1/b.mass+c.arm.cross(axis).dot(rotation));
+            };
+            double k=mobility(c.forward);
+            double x=w.longitudinalN-v.dot(c.forward)/k;
+            double y=w.lateralN-v.dot(c.side)/mobility(c.side);
+            // First try a locked wheel. Any spin beyond the brake's capacity
+            // must be shared between wheel inertia and chassis motion.
+            double spinPerN=dt*w.radius/c.inertia;
+            auto spin=[&](double force){
+                double rate=c.rate-force*spinPerN;
+                return rate-clamp(rate,-c.brake,c.brake);
+            };
+            x+=w.radius*spin(x)/(k+w.radius*spinPerN);
+            if(c.limitX<=0)x=0;
+            if(c.limitY<=0)y=0;
+            double demand=hypot(x/max(1e-12,c.limitX),y/max(1e-12,c.limitY));
+            x/=max(1.,demand);
+            y/=max(1.,demand);
+            b.apply(c.forward*(x-w.longitudinalN)+c.side*(y-w.lateralN),c.arm-cg);
+            w.longitudinalN=x;
+            w.lateralN=y;
+            w.utilization=min(1.,demand);
+            w.rate=spin(x);
+        }
+    }
+    for(const auto &c:resting){
+        auto &w=spec.wheels[c.index];
+        w.angle=std::remainder(w.angle+w.rate*dt,2*pi);
+    }
+}
 double Vehicle::applyForces(const Controls &u, Environment env, double dt)
 {
     auto &b = body;
@@ -18,6 +61,7 @@ double Vehicle::applyForces(const Controls &u, Environment env, double dt)
     const auto &aero = spec.aero;
     double cd = aero.drag;
     thrust = 0;
+    wingLoad[0]=wingLoad[1]={};
     ratio = spec.gear;
     double drive = 0;
     int driven = 0;
@@ -59,6 +103,11 @@ double Vehicle::applyForces(const Controls &u, Environment env, double dt)
         double cl = clamp(aero.zeroLift + .55 * u.flaps + aero.liftSlope * alpha, -aero.maxLift, aero.maxLift + aero.flapMaxLift * u.flaps) *
                     clamp(1.45 - 1.6 * std::abs(alpha), 0., 1.);
         double lift = .5 * a.density * max(0., v.x) * max(0., v.x) * spec.area * cl;
+        // An aggregate lift offset is equivalent to unequal loads centered
+        // at the two quarter-span stations.
+        double bias=clamp(2*aero.liftArmY/max(.01,spec.span),-.5,.5);
+        wingLoad[0]={lift*(.5-bias),u.flaps};
+        wingLoad[1]={lift*(.5+bias),u.flaps};
         cd = aero.drag + .09 * u.flaps + .16 * u.speedBrake +
              (spec.nativeComponents || externalThrust >= 0 ? .025 * u.gear : 0) + aero.induced * cl * cl +
              aero.incidenceDrag * sin(alpha) * sin(alpha);

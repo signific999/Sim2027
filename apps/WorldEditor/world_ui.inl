@@ -34,10 +34,14 @@ struct RangeDrag {
         commit(s.str());
     }
 } rangeDrag;
-int inspectorPage=0,weatherPage=0,regionSlot=0;
-
+int inspectorPage=0,weatherPage=0,regionSlot=0,weatherKey=0;
 int width, height, top, bottom, left, right, drag, hotX = -1, hotY = -1;
 int extent[2] = {266, 276}, tab[2] = {0, 2}, side[4] = {0, 0, 1, 1}, scroll[4] = {}, limit[4] = {};
+void weatherTab(int page){
+    weatherBrush={};
+    weatherPage=page;
+    scroll[2]=0;
+}
 enum BrowserGroup { Worlds, Airports, ScenarioFiles, Scene, LiveVehicles, Scenery, Vehicles,
                     Regions, WorldNodes=Regions+12, WorldEntriesGroup=WorldNodes+worldCount,
                     Landmarks=WorldEntriesGroup+worldCount, GroupCount=Landmarks+worldCount };
@@ -47,6 +51,12 @@ bool timeline = true;
 int rulerStart, rulerEnd;
 double midnight = 0, rate = 0;
 double rulerOffset=0;
+void previewWeatherHour(double hour){
+    if(live::tape.active())throw runtime_error("Exit playback to preview a weather key.");
+    live::clockSync=false;
+    rate=0;
+    v.c.hour=v.c.startHour+hour;
+}
 const Zone *rulerZone=nullptr;
 // Prefer the nearest catalogued civil zone within 150 km. Else use mean solar time.
 const Zone *pointZone(double lon,double lat)
@@ -81,6 +91,7 @@ vector<string> catalog, files;
 bool placing=false;
 optional<scenario::E> copySource;
 void cancelPlacement(){
+    weatherBrush={};
     placing=false;
     copySource.reset();
 }
@@ -133,6 +144,7 @@ void layout()
     refresh();
 }
 void showPage(int page){
+    weatherBrush={};
     inspectorPage=page;
     scroll[2]=0;
 }
@@ -160,6 +172,11 @@ void dock(int t)
     tab[from] = replacement;
     side[t] = 1 - from;
     switchTo(t);
+}
+void clearSelection(){
+    scenario::doc.selected=-1;
+    scenario::toolMode=0;
+    scroll[2]=0;
 }
 void revealSelection(){
     cancelPlacement();
@@ -193,10 +210,30 @@ void browseScenarios(){
     revealScenarios=true;
     switchTo(0);
 }
+void browseRecording(){
+    hideEdit();
+    cancelPlacement();
+    full=false;
+    query[0].clear();
+    scroll[0]=0;
+    expanded[LiveVehicles]=true;
+    revealScenarios=false;
+    switchTo(0);
+}
+void inspectRecorded(int index,bool navigate){
+    if(!live::tape.active() || unsigned(index)>=live::frame.count)return;
+    cancelPlacement();
+    if(navigate)live::select(index);
+    else live::inspectRecording(index);
+    showPage(0);
+    if(!full)switchTo(2);
+    refresh();
+}
 void run(int id)
 {
     if (!world)
         return;
+    if(id!=1)weatherBrush={};
     if(id==13){browseScenarios();return;}
     if(id==14){SendMessage(frame,WM_CLOSE,0,0);return;}
     if(id==84){
@@ -246,6 +283,8 @@ void run(int id)
     if(id==26 || id==40 || id==44 || id==50 || id==51 || id>=100)cancelPlacement();
     if(id!=26 && id!=1 && id!=71){pickingStart=false;startPreview={};}
     action(frame, id);
+    if(id==390 && live::tape.active())browseRecording();
+    if(id>=40000 && live::inspecting())inspectRecorded(live::inspected,false);
     if(id==40 && scenario::active() && !scenario::preview){
         showPage(2);
         switchTo(2);
@@ -577,8 +616,9 @@ struct Painter
                 }
             },
             !collapsed[side[0]] && tab[side[0]] == 0);
-        b(draft?"New":"New scenario",draft?48:106, [] { run(40); });
-        if(draft)b("Save", 48, [] { run(41); });
+        if(live::tape.active())b("Vehicles",72,[]{browseRecording();});
+        else b(draft?"New":"New scenario",draft?48:106, [] { run(40); });
+        if(draft && !live::tape.active())b("Save", 48, [] { run(41); });
         x+=8;
         b(previewFog?"Atmosphere on":"Atmosphere off",125,[]{run(81);},previewFog);
         b(cloudsEnabled()?"Clouds on":"Clouds off",90,[]{run(82);},cloudsEnabled());
@@ -593,7 +633,9 @@ struct Painter
         auto *e = ok ? &scenario::doc.root.children[selected] : nullptr;
         if(e && scenario::pinned(*e)){ok=false;e=nullptr;}
         x += 7;
-        if(scenario::here()){
+        if(live::inspecting()){
+            if(end-x>=180)b(live::follow==live::inspected?"Stop follow":"Follow",84,live::toggleTracking,live::follow==live::inspected);
+        }else if(!live::tape.active() && scenario::here()){
             b("+ Add", 62, [] { cancelPlacement();switchTo(1); }, !collapsed[side[1]] && tab[side[1]] == 1);
             if(e){
                 b("Select",55,[]{tool(0);},scenario::toolMode==0);
@@ -743,7 +785,15 @@ struct Painter
         };
         if (!t)
         {
-            if (scenario::active())
+            if(live::tape.active())
+                group(LiveVehicles,"RECORDED VEHICLES",[&](auto add){
+                    for(int i=0;i<int(live::tape.frame.units.size());++i){
+                        auto &u=live::tape.frame.units[i];
+                        string prefix=i==live::follow?">  ":"";
+                        add(prefix+u.id+"   /   "+u.type,[i]{inspectRecorded(i,true);},i==live::inspected);
+                    }
+                });
+            if (scenario::active() && !live::tape.active())
                 group(Scene, "SCENE", [&](auto add) {
                     for (int i = 0; i < int(scenario::doc.root.children.size()); ++i)
                     {
@@ -771,8 +821,8 @@ struct Painter
                             i == scenario::doc.selected);
                     }
                 });
-            if (live::connected())
-                group(LiveVehicles, live::tape.active()?"RECORDED VEHICLES":"LIVE VEHICLES", [&](auto add) {
+            if (live::connected() && !live::tape.active())
+                group(LiveVehicles, "LIVE VEHICLES", [&](auto add) {
                     for (unsigned i = 0; i < live::frame.count; i++)
                     {
                         auto &u = live::frame.vehicles[i];
@@ -788,7 +838,7 @@ struct Painter
                     add(file, [file] {
                         if (scenario::discard(frame)){
                             cancelPlacement();
-                            scenario::open(pilot::Element::read(filesystem::path("scenarios") / file));
+                            scenario::open(filesystem::path("scenarios") / file);
                             expanded[Scene]=true;
                             scroll[0]=0;
                             revealSelection();
@@ -939,7 +989,7 @@ struct Painter
         for(int i=0;i<3;i++)
             button(x+i*w/3,y,w/3-2,29,pages[i],[i]{showPage(i);},inspectorPage==i);
         y+=36;
-        if(inspectorPage || vehicleSelected()){specialPanel(x,y,w);return;}
+        if(inspectorPage || live::inspecting() || vehicleSelected()){specialPanel(x,y,w);return;}
         bool selected = here() && doc.selected >= 0;
         auto &entry = places[v.c.homeIndex];
         label(x, y, w, 21, selected ? "SCENARIO OBJECT" : "VIEWPOINT", teal, captionFont);
@@ -1029,10 +1079,7 @@ struct Painter
             button(x, y, w / 2 - 2, 30, "Frame   F", [] { run(49); });
             button(x + w / 2 + 2, y, w / 2 - 2, 30, "Remove", [] { run(48); });
             y += 38;
-            button(x, y, w, 29, "Clear selection", [] {
-                scenario::doc.selected = -1;
-                scenario::toolMode = 0;
-            });
+            button(x, y, w, 29, "Clear selection", clearSelection);
         }
         else
         {
@@ -1245,6 +1292,23 @@ struct Painter
                     label(x - 20, bottom + 7, 40, 19, (i < 10 ? "0" : "") + to_string(i), muted, captionFont, true);
             }
             label(482, bottom+18, 42, 18, local ? (zone ? "Local" : "Solar") : "UTC", muted, captionFont);
+            auto &d=environment.weather.dynamic;
+            if(d.enabled && v.c.planet==Body::Earth){
+                for(int i=0;i<d.count;++i){
+                    double hour=v.c.startHour+d.keys[i].hour;
+                    double keyOffset=offset;
+                    if(zone){
+                        auto t=Astronomy_UtcFromTime(Astronomy_AddDays(Astronomy_MakeTime(2026,6,21,0,0,0),hour/24+1e-9));
+                        SYSTEMTIME src{WORD(t.year),WORD(t.month),0,WORD(t.day),WORD(t.hour),WORD(t.minute)},dst{};
+                        if(SystemTimeToTzSpecificLocalTimeEx(&zone->info,&src,&dst))
+                            keyOffset=round((civilHour(dst)-civilHour(src))*60)/60;
+                    }
+                    double u=(hour+keyOffset-midnight)/24;
+                    if(u<0 || u>=1)continue;
+                    int keyX=rulerStart+int(u*(rulerEnd-rulerStart));
+                    fill(keyX-2,bottom+40,5,6,RGB(255,197,87));
+                }
+            }
             fill(cursor - 3, bottom + 26, 7, 20, teal);
             button(width - 72, bottom + 15, 59, 30, "Now", [] {
                 rate = 0;
@@ -1396,7 +1460,7 @@ LRESULT CALLBACK host(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             POINT p{x, y};
             ScreenToClient(h, &p);
             int s = p.x < left ? 0 : p.x >= width - right ? 1 : -1;
-            if (s >= 0 && (tab[s] < 2 || (tab[s]==2 && (inspectorPage || vehicleSelected()))))
+            if (s >= 0 && (tab[s] < 2 || (tab[s]==2 && (inspectorPage || live::inspecting() || vehicleSelected()))))
             {
                 int t = tab[s];
                 scroll[t] = clamp(scroll[t] - 3 * GET_WHEEL_DELTA_WPARAM(wp) / 120, 0, limit[t]);
@@ -1586,7 +1650,7 @@ void checkUI()
     int panelX=width-right+13;
     auto clickPanel=[&](int x,int row){
         paint(nullptr);
-        SendMessage(frame,WM_LBUTTONDOWN,0,MAKELPARAM(x,top+50+36+70+35*row+10));
+        SendMessage(frame,WM_LBUTTONDOWN,0,MAKELPARAM(x,top+50+36+102+35*row+10));
     };
     for(weatherPage=0;weatherPage<6;++weatherPage)paint(nullptr);
     weatherPage=1;
@@ -1646,7 +1710,7 @@ void checkUI()
     displayUnits::imperial=oldUnits;
     updateEnvironment(oldWeather,true);
     paint(nullptr);
-    int sliderY=top+50+36+70+35*6+27;
+    int sliderY=top+50+36+102+35*6+27;
     SendMessage(frame,WM_LBUTTONDOWN,0,MAKELPARAM(panelX+8,sliderY));
     SendMessage(frame,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(panelX+(right-26)/2,sliderY));
     if(abs(environment.cloudCover-.5f)>.02f)throw runtime_error("Cloud coverage slider");
@@ -1661,15 +1725,87 @@ void checkUI()
     if(scenario::doc.root.children.back().tag!="cloudLayer")throw runtime_error("Store clouds");
     scenario::history(true);
     if(scenario::content(scenario::doc)!=old)throw runtime_error("Undo clouds");
-    weatherPage=5;
+    {
+        auto previous=environment;
+        double time=v.c.hour,clockRate=rate,start=v.c.startHour;
+        bool sync=live::clockSync;
+        environment.weather.dynamic={};
+        weatherTab(7);
+        clickPanel(panelX+40,2);
+        if(!environment.weather.dynamic.enabled)throw runtime_error("Enable dynamic weather");
+        clickPanel(panelX+40,1);
+        if(weatherPage!=10)throw runtime_error("Weather preset page");
+        clickPanel(panelX+40,4);
+        if(weatherPage!=7 || environment.weather.windKts!=0 || environment.cloudCover!=0)
+            throw runtime_error("Clear training preset");
+        weatherTab(8);
+        clickPanel(panelX+40,2);
+        if(v.c.startHour!=v.c.hour)throw runtime_error("Rebase weather keys");
+        clickPanel(panelX+40,3);
+        clickPanel(panelX+40,4);
+        if(environment.weather.dynamic.count!=2 || weatherKey!=1)throw runtime_error("Add weather key");
+        clickPanel(panelX+40,6);
+        if(abs(v.c.hour-v.c.startHour-1)>1e-6)throw runtime_error("Preview weather key");
+        paint("weather-keys.bmp");
+        environment.weather.thermal={};
+        weatherTab(11);
+        clickPanel(panelX+40,4);
+        clickPanel(panelX+40,2);
+        if(environment.weather.thermal.mode!=2 || temperatureMap!=1)throw runtime_error("Natural temperature map");
+        paint("weather-temperature.bmp");
+        clickPanel(panelX+int((right-26)*.75),3);
+        if(weatherPage!=12)throw runtime_error("Moving temperature area");
+        paint("weather-area.bmp");
+        temperatureMap=0;
+        weatherTab(9);
+        paint("weather-local.bmp");
+        auto preset=environment;
+        applyWeatherPreset(preset,4);
+        preset.weather.thermal.mode=2;
+        preset.weather.thermal.anomaly=-9;
+        preset.weather.thermal.duration=12;
+        preset.weather.windProfile.gustKts=22;
+        preset.weather.humidity=.92f;
+        updateEnvironment(preset,true);
+        weatherTab(7);
+        paint("weather-dynamic.bmp");
+        ostringstream data;
+        saveWeather(data);
+        updateEnvironment(previous,true);
+        istringstream input(data.str());
+        string tag;
+        if(!(input>>tag) || tag!="Weather1" || !loadWeather(input) || environment.weather.dynamic.count!=4 ||
+           environment.weather.windProfile.gustKts!=22 || abs(environment.weather.humidity-.92f)>.0001f ||
+           environment.weather.thermal.mode!=2 || environment.weather.thermal.anomaly!=-9 ||
+           environment.weather.thermal.duration!=12)
+            throw runtime_error("Weather preset round trip");
+        updateEnvironment(previous,true);
+        v.c.hour=time;v.c.startHour=start;rate=clockRate;live::clockSync=sync;
+        weatherTab(5);
+    }
     environment.weather.ground={};
     clickPanel(panelX+40,1);
     if(environment.weather.ground.mode!=1)throw runtime_error("Ground weather preview");
-    scenario::storeSurfaceWeather();
     if(scenario::doc.root.children.back().tag!="surfaceWeather" || environment.weather.ground.mode!=1)
         throw runtime_error("Store ground weather");
     scenario::history(true);
     if(scenario::content(scenario::doc)!=old)throw runtime_error("Undo ground weather");
+    clickPanel(panelX+40,2);
+    if(weatherPage!=6)throw runtime_error("Airport surface inspector");
+    clickPanel(panelX+40,2);
+    if(!environment.weather.ground.airport.enabled)throw runtime_error("Airport surface toggle");
+    if(airfield::catalog().sites.size()>=2){
+        clickPanel(panelX+40,3);
+        auto &rules=environment.weather.ground.airport;
+        if(rules.count!=2 || rules.id!="*" || rules.rule(1).site<=0)
+            throw runtime_error("Add local airport surface rule");
+        clickPanel(panelX+40,5);
+        if(rules.count!=1 || rules.id!="*")throw runtime_error("Remove local airport surface rule");
+        scenario::history(true);
+        scenario::history(true);
+    }
+    paint(nullptr);
+    scenario::history(true);
     weatherPage=0;
     showPage(2);
     paint(nullptr);

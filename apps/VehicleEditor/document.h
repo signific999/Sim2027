@@ -1,5 +1,6 @@
 #pragma once
 #include "src/vehicles/pcfs.h"
+#include "src/input/action_schema.h"
 #include <comdef.h>
 #import "msxml6.dll" rename_namespace("dom") named_guids
 namespace studio
@@ -124,7 +125,11 @@ enum Kind
     Light,
     Camera,
     Contact,
-    Types
+    Types,
+    // Hierarchy-only points are outside the component creation and layer lists.
+    Mount = Types,
+    Spatial,
+    AllKinds
 };
 const wchar_t *labels[] = {L"Wheels", L"Operators", L"Airfoils", L"Nozzles", L"Lights", L"Cameras", L"Contacts"};
 const wchar_t *paths[] = {L"Chassis/Wheels",          L"Interior/OperatorPositions", L"Aerodynamics/Airfoils",
@@ -141,6 +146,9 @@ struct Item
     V base{}, pos{}, angles{};
     wstring label;
     bool unresolved = false;
+    int storeIndex = -1;
+    Node coordinate;
+    Node positionNode() const { return coordinate; }
     Q rotation() const
     {
         // Incidence turns around the local span. Sweep stays in the foil plane,
@@ -153,7 +161,8 @@ struct Item
     }
     void read(fleet::Model &model, const fleet::legacy::Assets &assets)
     {
-        pos = body(xyz(get(node, locations[type])));
+        coordinate = get(node, locations[type]);
+        pos = body(xyz(coordinate));
         wstring name = text(node, L"@Name");
         if (type == Foil && (number(node, L"@Width", 1) <= 0 || number(node, L"@Chord", 1) <= 0))
             throw runtime_error("Width and chord must be positive.");
@@ -215,6 +224,25 @@ struct Item
     }
     void write(bool moving = true, bool rotating = true)
     {
+        if (type >= Types)
+        {
+            if (rotating && storeIndex >= 0){
+                if (!(abs(angles.x)<=360 && abs(angles.y)<=360 && abs(angles.z)<=360))
+                    throw runtime_error("Mount angles must be within +/-360 degrees.");
+                writeXYZ(ensure(node,L"Orientation"),{-angles.y,-angles.z,angles.x});
+            }
+            if (!moving) return;
+            if (storeIndex >= 0 && pos.length() > 100)
+                throw runtime_error("Missile mount must be within 100 metres of the vehicle origin.");
+            if (coordinate->nodeType == dom::NODE_ATTRIBUTE)
+            {
+                if (max({abs(pos.x),abs(pos.y),abs(pos.z)}) > 200)
+                    throw runtime_error("Light position exceeds the 200 metre coordinate limit.");
+                coordinate->text = (fmt(pos.x) + L" " + fmt(pos.y) + L" " + fmt(pos.z)).c_str();
+            }
+            else writeXYZ(coordinate, legacy(pos));
+            return;
+        }
         if (moving)
         {
             if (type == Contact)
@@ -225,6 +253,7 @@ struct Item
                 label = to_wstring(index + 1) + L"    Fixed contact";
             }
             auto location = ensure(node, locations[type]);
+            coordinate = location;
             V shift = legacy(pos - base) - xyz(location);
             if (type == Seat)
             {
@@ -293,7 +322,8 @@ struct Document
     unique_ptr<Vehicle> vehicle;
     vector<fs::path> meshes;
     vector<fleet::Rig::Actuator> initialActuators;
-    wstring controlError;
+    wstring controlError, storeError;
+    #include "positions.inl"
     vector<fleet::legacy::Vertex> triangles;
     void resetPose()
     {
@@ -365,6 +395,7 @@ struct Document
         auto e = fleet::legacy::cargoDefinition(file,pilot::Element::read(snapshot));
         if (e.tag != "XMLObject")
             throw runtime_error("Expected an XMLObject vehicle");
+        input::validateActions(e);
         bool car = false;
         for (auto &motor : e.child("Motors").child("Motors").children)
         {
@@ -411,6 +442,21 @@ struct Document
                 result.push_back(item);
             }
         }
+        wstring storesWarning;
+        auto &weapons=e.child("Weapons");
+        try
+        {
+            fleet::legacy::loadMunitionStores(file,weapons,rig,false);
+            if (weapons.child("Missiles").attr("Enabled")=="true" && rig.stores.empty())
+                storesWarning=L"Missing missile family. Store preview unavailable.";
+        }
+        catch (const exception &ex)
+        {
+            // An unresolved station must still be selectable for repair.
+            rig.stores.clear();
+            storesWarning=wide(ex.what());
+        }
+        appendPositions(result,rig,weapons);
         if (!model.native || model.native->folder != rig.folder)
         {
             auto file = rig.folder / "geometry.bin";
@@ -422,6 +468,7 @@ struct Document
         initialActuators = rig.actuators;
         meshes = move(assets.files);
         controlError = diagnostic;
+        storeError = move(storesWarning);
         vehicle = make_unique<Vehicle>(next.spec);
         model = move(next);
         liveries=move(choices);

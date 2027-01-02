@@ -6,7 +6,7 @@ import json
 
 root = Path('data')
 manifest = root/'manifest.json'
-files = [root/name for name in ('clouds.r8','climate.r8','water.bin','hydrolakes.bin','reservoirs.bin','lake-names.tsv','lakes.bin','ripples.rg','banks.bin','base.bin', 'earth.rgba', 'slc.bin', 'slc.rgba','aerial.rgba','provo.bc7','roadside.bin','roads.bin','provo-route.bin','parleys-route.bin','bigwood-route.bin','littlewood-route.bin','utah-buildings.bin','basin.rgba','west.rgba','moon.img','mars.img')]
+files = [root/name for name in ('clouds.r8','climate.r8','temperature.bin','water.bin','hydrolakes.bin','reservoirs.bin','lake-names.tsv','lakes.bin','ripples.rg','banks.bin','base.bin', 'earth.rgba', 'slc.bin', 'slc.rgba','aerial.rgba','provo.bc7','roadside.bin','roads.bin','provo-route.bin','parleys-route.bin','bigwood-route.bin','littlewood-route.bin','utah-buildings.bin','basin.rgba','west.rgba','moon.img','mars.img')]
 files.extend(root/(name+'-route.bin') for name in
              ('northbound','southbound','i15north','i15south','belt','beltreturn','alpine'))
 files.extend(root/'earth'/f'{i}.bin' for i in range(288))
@@ -39,7 +39,7 @@ hashes = {p.relative_to(root).as_posix(): digest(p) for p in files}
 if '--create' in sys.argv:
     data = {
         'version': 22,
-        'weather': 'NASA Blue Marble cloud mosaic and sampled Terra MODIS daytime cloud fraction, 2023-24. See Weather.md.',
+        'weather': 'NASA Blue Marble cloud mosaic and sampled Terra MODIS daytime cloud fraction, 2023-24. See Weather.md. NCEP/NCAR 1991-2020 air temperature normals and model heights from NOAA PSL. See Temperature-Atlas.md.',
         'nightLights': 'NASA Earth Observatory Black Marble 2016 grayscale 3 km, processed by night_lights.py. US Census TIGER/Line 2024 road centerlines processed by night_roads.py',
         'hawaii': 'USGS 3DEP, ESA WorldCover Sentinel-2 composites 2021, Copernicus DEM GLO-30, Sentinel-2 2024-2025, USDA NAIP Hawaii via NOAA. See Hawaii.md.',
         'water': 'HydroLAKES v1.0, 3DEP reservoir flats and Natural Earth overview. See hydrology.py and NOTICE.txt. Estimated lake levels and depths. See water.py.',

@@ -2,6 +2,19 @@
 
 This reference covers the Sim2027 XMLObject .veh reader. The allowlists at the end come from the loader. The other tables describe verified fields and common workflows, not every nested legacy property. [VehicleSchema.md](VehicleSchema.md) covers the historical serializer. [Vehicle and world architecture](../developer/Vehicle-and-World-Definitions.md) describes the design direction.
 
+## Drone flight control
+
+An optional `Autopilot` child of a native `XMLStartupProfile` initializes per-aircraft flight controls. See the **Cruise - Drone hold** profile in `vehicles/P51/p-51d.veh`. This example also works as a scenario vehicle child with the tag spelled `autopilot` (lowercase). A scenario child overrides supplied fields of a resolved startup profile. Compact definitions can use the scenario child without a native profile. Reload the vehicle and restart the scenario after changing definitions. No mesh cook is required.
+
+```xml
+<Autopilot enabled="1" altitudeHold="1" headingHold="1"
+           altitude="current" heading="current" throttle="0.7" autoTrim="1"/>
+```
+
+Only airborne wing and rotor vehicles support this controller. Absent configuration leaves it disengaged. Within an explicit element the four switches default to 1 and accept 0 or 1. Heading is clockwise degrees from north (0 to 360). Altitude is metres MSL (-1000 to 100000). Both default to `current`. Throttle is a normalized startup lever setting (0 to 1) or `automatic` for the entry trim value. For rotorcraft this sets initial collective. The rotor trim routine initializes hover. Auto-trim for fixed wings uses the panel or propeller solver where available, before applying pitch and bank offsets. Flight hold sends control demands through normal physics, damage and actuator processing.
+
+The scenario root accepts `startPaused="1"` or `"0"` (default). Legacy airTarget navigation is preserved unless a flight-control configuration overrides it. A scenario may contain multiple independent autopilots. The legacy range controller remains limited to one airTarget.
+
 ## Fixed guns and the Mustang range
 
 Run `build\Release\Sim2027.exe --scenario MustangRange.xml` from the repository root.
@@ -38,6 +51,144 @@ and yaw right in degrees. Roll has no effect. A missing FixedGuns leaves
 legacy weapons inactive. Compact vehicle.xml is unchanged. Reload the
 vehicle after edits. Check the resolved count with --check-vehicle.
 
+### Missile store definitions
+
+Run `Sim2027.exe --scenario F14BRange.xml` to exercise the mixed loadout.
+The backtick key cycles the gun, infrared and radar sights. Insert toggles
+master arm. Slash releases one selected store per press with power and a
+valid indication. Delete continues to fire the cannon. The window title
+shows the selected family, remaining inventory and lock state. On US
+keyboards these are the keys below Escape and next to right Shift.
+Rebind either action under Aircraft.
+
+The infrared practice indication uses a running airborne engine as a heat
+proxy and works with the radar in standby. The radar indication uses a
+locked AWG-9 contact. Shift+M toggles standby and Q commands boresight
+acquisition or breaks lock. The HUD shows I or R and the remaining count.
+The cockpit plays a growl during infrared search and a steady whine on
+acquisition. Radar search pulses and changes to a brighter sustained tone
+on lock. These cues describe the selected sight. Switching to guns silences
+them without changing guidance for stores already in flight.
+
+The **Radar** action group also accepts operator bindings independent of
+the vehicle's keyboard commands. Named controls cover power, search mode,
+scan width, bars, range, antenna elevation, contact selection, lock,
+boresight, north up and automatic TWS. **Acquire selected** and **Break
+lock** are separate from the existing lock toggle. Pressing **Acquire
+selected** again preserves an existing lock. HSD repeater, heading bug
+and course actions require the heading display as well as radar. Actions
+are unbound by default and respond once per press. When a keyboard command
+and a named binding request the same radar action in one update it runs
+once. Test with `--gun-test` on the two mixed-loadout ranges.
+
+After separation, both types steer toward the original moving contact using
+the same simplified game response. The Sidewinder follows its engine heat
+proxy independently. The Sparrow needs continuous electrical power and an
+AWG-9 lock on the same contact aboard the launching aircraft. Unlocking,
+switching targets or entering standby ends its guidance permanently, even
+if the track remains visible. The store continues under motor power or
+coasts with gravity and drag. The title shows GUIDED or FREE for each
+launch. A pass ends when the target is behind the store or its indication
+is lost. Unguided stores continue to collide. Misses expire after 30 seconds
+without exploding. Restart to reload.
+
+Missiles check the animated vehicle meshes, buildings, ground and water
+each flight step. A simplified central collision volume also counts close
+passes on structurally modeled aircraft. The volume is a gameplay aid.
+One impact retires the store and produces one burst. A nearby vehicle can
+also take damage. The response uses illustrative component and surface
+damage, service failures and a short physical impulse. The two families
+share damage behavior. The window title tracks vehicle hits separately
+from total bursts. Neither counter contributes to gun accuracy.
+
+Motor smoke persists after burnout. Launch and explosion reports have
+distance delay. Motor noise changes pitch with relative motion. Water
+impacts use a separate splash and sound. Particle detail can be turned
+off independently of audio and gameplay. Session version 25 adds the hit
+and burst counts. Short-lived sounds and particles are transient.
+
+Run `--gun-test` for independent moving passes with effects on and off,
+`--gun-view` for the trail, burst and aftermath captures, and `--sound-test`
+for the spatial mixer checks.
+
+Initial mass and inertia include the stores. Release removes their mass,
+first moment, point inertia and drag. The common flight parameters are
+illustrative. Session version 24 and recordings preserve the assigned contact
+and guidance state. Earlier free-flight saves continue unguided.
+
+### Eagle and Falcon practice loadouts
+
+Run `Sim2027.exe --scenario F15DRange.xml` or
+`Sim2027.exe --scenario F16Range.xml`. Both use the same master arm,
+selection, launch, gun and seeker controls described above. The Eagle
+carries four infrared and four radar stores. The Falcon training fit
+uses two wingtip infrared stores. Its sight cycles between gun and
+infrared. Radar remains available independently of missile selection.
+
+Both aircraft opt in through an active `AirSearchRadar` XMLAction in
+`Avionics/Actions`. This selects the shared simulation radar and its
+default scan settings. It starts in standby. It is an illustrative
+training sensor, without aircraft-specific hardware fidelity. Only
+one radar action is allowed. Existing AWG9 settings and validation
+also apply here. The `Radar:Cmd` commands in each definition use these
+keyboard bindings.
+
+| Key | Function |
+|---|---|
+| Shift+M | Toggle radar standby and transmit |
+| Ctrl+M | Cycle search mode |
+| Q | Acquire the forward contact or break lock |
+| Shift+Q | Select next sampled contact |
+| Ctrl+Q | Lock selected contact or break lock |
+| Shift+N / Ctrl+N | Eagle scope range up / down |
+
+The F-15D upper-left display shows the radar sweep. The lower-left
+display shows the tactical picture. F-16C pilots can cycle to SMS
+after HUD on either display with NumPad1 or NumPad3. NumPad2 swaps
+displays and NumPad5 cycles the shared HSD and SMS range. SMS shows
+inventory, master arm, seeker state and sampled radar contacts.
+The HUD returns to waypoint navigation on gun selection.
+
+Reload after editing the definitions. Recook the Eagle with its new
+StoreRails.fbx and display materials before packaging. Both aircraft
+use the same separate store families as the Tomcat. Version 26
+snapshots include their new station and radar state.
+
+Native XMLObject vehicles opt in with `<Missiles Enabled="true">` under
+`Weapons`. Omit Enabled or use false for inactive legacy lists. Every
+enabled list contains 1 to 32 XMLMissile entries. Each requires a unique
+Name, a unique MountName resolving to a Weapons/MountPoints/XMLMountPoint,
+and a Loader child containing a vehicle library path such as
+`Sparrow/Sparrow.veh`. The importer also accepts the old
+`Aircraft\Sidewinder\Sidewinder.veh` form. GroupName is descriptive.
+Fixed stations use the same Location conversion as guns, within 100 m of
+the datum. Optional Orientation defaults to zero when absent. When
+present, provide X (pitch up), Y (yaw right) and Z (roll about forward),
+each finite and within ±360 degrees. For example,
+`<Orientation><X>1</X><Y>0</Y><Z>0</Z></Orientation>` raises the nose one
+degree. The attached model and initial release pose use these angles.
+Reload the aircraft after saving to update the simulator. The stations follow
+the fuselage during wing sweep. The operating mass and inertia include
+installed stores. The loader checks for a positive remainder after release.
+
+A referenced XMLObject declares one direct child such as
+`<Munition Guidance="Infrared" Label="AIM-9" MassKg="85" DragArea="0.012"/>`.
+All four attributes are required. Guidance selects Infrared or Radar.
+Label is display text of 1 to 32 bytes. MassKg is positive through 10000 kg
+and DragArea is effective drag area from 0 to 10 square metres. The world
+handles independent flight. Legacy autonomous motor and control settings
+do not drive it. Shared native meshes support both attached and released
+rendering. A missing store folder warns and disables the entire missile
+loadout. An installed folder with a broken definition fails loading.
+
+The F-14B demonstrates four infrared and two radar stores. Reload the
+aircraft after edits. Recook each changed mesh in its own family. The
+additional StoreRails.fbx mesh requires a fresh F-14B cook before pairing
+the updated definition with a packaged geometry cache. Compact
+vehicle.xml has no missile store binding.
+
+### Gun range simulation
+
 The Earth practice simulation uses 120 Hz steps, four-second round lifetime,
 launch wind, simplified drag and gravity. Rates, belt loads, mass loss and
 effects are simulation presets. The scenario vehicle child
@@ -68,7 +219,135 @@ central cannon with 150 rounds. Capacities follow the armament section of
 the [P-38 flight manual](https://stephentaylorhistorian.com/wp-content/uploads/2020/04/lockheed-p-38-lightning-pilot-flight-operation.pdf#page=51).
 The practice load assumes the existing operating weight includes the belts.
 The cannon has a separate report, flash and tracer appearance. Its hits count
-once for scoring and twice for illustrative damage severity.
+once for scoring and start with twice the machine-gun severity at equal impact conditions.
+
+On the P-38 and P-51D, a common trigger starts all ready machine guns
+together. Each gun then advances its own cooldown. The small differences
+in belt RateHz are illustrative settings for independent actions. They
+are not measurements of individual guns. The 120 Hz clock can group shots
+in one tick and overlapping flashes can still look simultaneous.
+
+### Practice impacts
+
+On aircraft, a round's velocity relative to the moving skin and its angle
+to the local surface normal determine the severity of the strike. A
+slower or glancing round has less effect. Wing damage also accounts for
+the authored panel dimensions, nearby punctures and whether the triangle
+belongs to a moving control. Repeated impacts can buckle and release an
+outer wing. Inboard hits still affect the broader wing zone. A strike
+on detached debris cannot damage or score against the aircraft again.
+Turning off effects leaves collision and damage active.
+
+### Aircraft system damage
+
+On fixed-wing aircraft with structural bindings, gun impacts can impair
+shared services. The P-51D, P-38, F-14B, F-15D and F-16 ranges exercise
+this path. Skin and internal contacts transfer damage through the existing
+component zones. Ricochets leave exterior damage. A service failure adds
+no extra hit to the score.
+
+The window title reports four readings for a damaged target or occupied
+aircraft. LEAK is the current loss in grams per second. Fuel drains from
+the engine stores in proportion to their contents. Metered engines lose
+power when empty. HYD shows remaining hydraulic pressure. Pressure loss
+slows actuators and wing sweep and reduces primary control authority.
+Propeller aircraft retain more manual control. BUS shows electrical reserve.
+Instrument lighting dims and powered gauges, lights, sights and displays
+lose power below 45 percent. Mechanical flight instruments remain available.
+HEAT measures excess heat on a normalized scale. Reducing power and
+increasing airflow limit the rise. Heat and low voltage reduce engine output.
+
+Existing gauge bindings determine cockpit coverage. For example, the F-14B
+indicates rising exhaust temperature and the F-16 TEST page shows system
+readings while powered. The model uses shared aircraft-wide reserves and
+illustrative response curves. It does not resolve separate pipes, buses or
+individual tank routing. No new vehicle fields are required.
+
+Version 16 snapshots preserve service damage and transient reserves.
+Older snapshots start with healthy services. Recordings restore them on
+seek. Run `--gun-test` for moving and controlled range bursts and matched
+flight checks, and `--damage-test` for service response and gauge checks.
+
+Aircraft skin hits can stop, glance off, or enter the airframe. The
+range status counts entries (Pen), exits, internal interceptions and
+ricochets (Bounce) separately. A round scores at most once even if it
+continues into a practice panel. A reflected round leaves a short
+amber trail. Exit marks have a wider raised lip.
+
+On entry, the portion of the path inside the mesh can affect one
+abstract component region. Engines, center, tail and both wings use
+the resolved damage profile and structural bindings. The outer regions
+follow sweep and flex and disappear when their panels separate. The
+first subsequent distinct skin crossing is treated as the exit. A
+round that exhausts its travel allowance inside stops. At most one
+bounce or one pass through an aircraft is simulated per round.
+
+These are game estimates. The regions stand in for internal systems.
+The model does not simulate material layers or explosive ammunition.
+Snapshot version 15 preserves the remaining travel and event state
+for a continuing round. Earlier saved rounds start without these flags.
+The range status shows the affected structural part and remaining
+integrity or separation. Use `--gun-test` for live bursts on all five
+ranges and a separate controlled comparison of both projectile classes.
+
+Scoring panels, detached debris and world surfaces stop rounds.
+Target punctures follow animated parts. Cannon hits leave
+larger marks. Snapshot version 10 saves this distinction. Older marks
+retain their original small appearance. Surface effects use the water
+level, terrain, raised road decks, surface type and weather. Dry-land
+scuffs last up to 12 seconds subject to particle capacity. They do not
+modify terrain. Use `--gun-view` for the lake and runway fixtures in
+`build/hits-water.rgba` and `build/hits-runway.rgba`. The lake fixture
+shows steep .50, steep 20 mm, shallow .50 and shallow 20 mm strikes
+from left to right. Compare with `build/hits-foam.rgba` one second
+after entry. The direction of travel controls plume tilt and spray.
+Peak dimensions and lifetimes are illustrative visual settings. The
+20 mm effect is wider, taller and longer lived. Overlapping bursts
+reduce secondary particles as the effects pool fills.
+
+### Rooftop landings
+
+On Earth, vehicles use resident building roof triangles for individual
+skid, wheel and body contacts. The penetration guard and radar height
+reference follow the roof below the vehicle and return to terrain beyond
+its edge. Choose a broad flat roof with room for the entire vehicle.
+Slopes retain their surface normal in the shared contact solver. Raceta
+uses its own center clearance and gear height for vertical support.
+This support does not model rotor clearance, wall strikes or rooftop
+equipment. GPU-only buildings have no landing surface. Run `--r44-test`
+for powered rooftop settling and lift-off and `--building-test` for a
+mapped Utah roof and additional vehicle contact checks.
+
+### Building impacts
+
+Earth rounds test the resident airfield and city wall and roof records,
+including the full-height pitched roof details. The grid is published
+with its road region. It uses wrapped longitude and latitude cells of
+0.0005 degrees and local east/north offsets in metres at each building
+origin. Heights use the same surveyed ground and roof elevations as the
+renderer. The collision surface stays at full detail through distance
+and density changes. Without a resident index, terrain and other targets
+continue to work. GPU-only clutter and rooftop fittings are excluded.
+
+The first surface stops the round. Wall strikes throw masonry dust and
+chips. Roof strikes throw darker debris and sparks. Material responses
+are illustrative. Damage is cosmetic and local. Repeated hits within
+19 cm on matching surfaces enlarge the mark. The latest 256 sites are
+retained in snapshot version 11. Older saves start with no building marks.
+There is no penetration, structural collapse or change to range scoring.
+
+Run `build\Release\Sim2027.exe --building-test` from the root to time
+indexed contact tests and two ten-second streams at 100 rounds/s.
+The paired test includes projectile travel and particle updates, excludes
+the first second from timing and reports CPU milliseconds per simulated
+60 Hz frame. Rendering and GPU cost are excluded.
+
+For the original offline wall-only estimate, build target `BuildingBudget`
+in Release and run `build\Release\BuildingBudget.exe` from the root.
+It reads `data/utah-buildings.bin`, indexes walls in 32 m cells and times
+1,000 batches of 800 short segments near building footprints. This
+isolates wall queries. Roof intersections, terrain placement, procedural
+buildings, rendering and live collision response are outside the test.
 
 ### M61A1 rotary cannon ranges
 
@@ -116,8 +395,128 @@ and vertical plane. It must be less than the absolute lateral offset on
 twins or wingRoot on singles. This zone takes precedence over the tail.
 Damage progressively reduces dry and augmented thrust and shuts down the
 affected engine. Each engine uses its own nozzle arm and smoke source.
-Other hits use the existing airframe zones. Only the designated target
-receives damage. Restart the scenario after changing zones.
+Other hits use the existing airframe zones. Restart the scenario after changing zones.
+
+### Vehicle condition and failure inspection
+
+Run `build\Release\Sim2027.exe --scenario MustangFailure.xml` or
+`--scenario LightningFailure.xml` to fly with a developing engine fault.
+The title shows remaining component function, oil reserve and heat on
+normalized scales. The existing RPM and manifold instruments follow the
+propulsion model. Oil and heat are diagnostic percentages, not calibrated
+cockpit gauges. Use `--damage-test` for headless inspection and `--resume-test`
+to verify continuation. Restart the scenario to restore healthy components.
+
+The optional top-level native `.veh` element below is the Mustang example.
+Reload the vehicle and restart the scenario after definition changes.
+
+```xml
+<DamageModel wingRoot="0.62" tailStart="-3.1" engineStart="1.2">
+  <Component Id="leftWing" Role="Port"/>
+  <Component Id="rightWing" Role="Starboard"/>
+  <Component Id="tail" Role="Tail"/>
+  <Component Id="body" Role="Center"/>
+  <Component Id="engine" Role="Engine"/>
+</DamageModel>
+```
+
+Distances follow the body-metre rules below. Roles bind once to the airframe
+and propulsion topology. Use exactly one of each role. Twins replace Engine
+with PortEngine and StarboardEngine and require nacelleRadius. The P-38
+generator assigns leftEngine and rightEngine by hub position. IDs are
+unique, case sensitive and 1–64 bytes long. Engine order and vehicle name
+do not select a side. The optional propulsion selector defaults to
+Propeller and also accepts Jet under the nozzle rules above.
+
+For native vehicles of any category, a single body component can instead
+use `<DamageModel type="Body"><Component Id="shell" Role="Body"/></DamageModel>`.
+This records condition and attached marks without aircraft-specific forces.
+Native exterior meshes without a configured damage model use a single
+`body` component. Compact vehicles without an exterior rig have no mesh
+to intersect. Aircraft system failures require explicit component bindings.
+
+All occupied, unoccupied and parked vehicles with exterior meshes participate
+in swept projectile contact. The shooter is excluded. Existing
+`<damageReceiver/>` tags are accepted and optional. Under a scenario vehicle,
+`<componentFailure component="engine"
+level="1"/>` injects a fault at startup without fabricating punctures.
+Level is an integer from 1 to 5, default 1. Replace engine with the
+component ID from that vehicle. The older `damage` effects event is unchanged.
+The airTarget controller accepts `<airTarget/>` to use aircraft definitions
+and still accepts the older explicit scenario zones as overrides.
+
+Snapshot version 12 stores per-unit condition keyed by ordered component
+IDs. Earlier target saves reconstruct integrity from hit counts and retain
+their failure progression. New fluid and heat fields start at full reserve
+and zero heat for these older saves.
+
+### Separable ailerons
+
+Run `build\Release\Sim2027.exe --scenario MustangBreakup.xml` for the
+left aileron or `--scenario LightningBreakup.xml` for the right aileron.
+Use `--scenario MustangWingBreakup.xml` or `--scenario LightningWingBreakup.xml`
+to release the outer wing and its aileron together.
+For jets launch TomcatWingBreakup.xml, EagleWingBreakup.xml or
+FalconWingBreakup.xml with the same switch. Each starts with a port tip fault.
+Use F2 for follow view. The status line reports remaining travel and
+separation. These tests start with a level 3 component fault. On a
+vehicle with these bindings, direct surface hits can also accumulate damage.
+
+The optional native fixed-wing `Structure` element sits alongside
+`DamageModel`. This example uses two Mustang bindings.
+
+```xml
+<Structure>
+  <Aileron Id="leftAileron" Section="aileronLeft" CenterM="-0.79 4.38 -0.16"
+           MassKg="8" SpanM="2.15" ChordM="0.42"/>
+  <Wing Id="leftOuterWing" Mesh="0" CutM="3.37" Panel="0" AreaFraction="0.32"
+        CenterM="-0.2 4.42 -0.14" MassKg="55" SpanM="2.29" ChordM="1.2"/>
+</Structure>
+```
+
+Supply 1–24 unique IDs of 1–64 bytes distinct from the damage component IDs.
+For Aileron, Elevator, Rudder, Flap and GearDoor, Section identifies a
+rotating root-level leaf of matching role. A Rudder may instead bind
+two root leaves with coincident pivots and matching hinge axes. GearDoor requires a
+visual-only section with target None. Only doors support VisualMap here.
+For Wing, Mesh selects the zero-based opaque static mesh. The optional
+DetailMesh attribute selects a distinct zero-based mesh of static opaque
+outboard fittings (P-38 uses DetailMesh="1"). It defaults to none.
+The cook moves geometry beyond CutM on this mesh with the tip. Keep
+fittings beyond the 0.42 m crease region. The cut must leave skin in
+each of six 0.07 m strips and an outboard tip. CutM is the
+signed port coordinate in metres (absolute value 0.1–100, one cut per
+side). The entire static skin outboard of that plane separates, so use
+only on suitable geometry. CenterM must lie outboard. AreaFraction is the
+lost fraction of the selected panel (or aggregate semispan), strictly between 0 and 1.
+Panel is the zero-based matching flap panel on panel aircraft. Omit
+Panel on aggregate aircraft.
+
+On a variable-sweep wing, Section selects the rotating root section
+(e.g. Left Wing on the F-14B). CutM and CenterM are measured at the
+unswept model pose. The cook splits the pivot skin and direct movable
+children. Optional SpoilerPanel identifies a same-side zero-based spoiler
+panel that loses its area on release. A fixed wing may set SlatSection
+to a rotating leading-edge section on Mesh (e.g. LeftUpperSlat on the
+F-16) to split that control at the cut. Without these selectors the
+static skin alone is cut. The section must resolve to one root node.
+Rebuild the geometry package after changing the sections. A shared
+F-16 flaperon panel retains its lift area on aileron loss. CenterM is forward, port and up in body metres. It must be on
+the correct side and within one surface span of the hinge axis or wing cut reference line. MassKg is
+included in the aircraft's original dry mass and must be positive and
+below five percent of it. SpanM must exceed 0.1 m and be below the
+aircraft span. ChordM must exceed 0.05 m and be at most SpanM. Total part mass cannot exceed 20 percent of dry mass.
+Estimated remaining inertia must stay positive. Restart after editing.
+Wing cut changes invalidate the local geometry cache. Recook geometry
+before packaging. Without a binding the original surface stays
+attached. Compact vehicle.xml definitions are unchanged.
+
+Use the surface ID in `componentFailure` with a level from 1 to 5.
+Levels 1–2 reduce control travel. Horizontal controls also bend. Levels 3–4 also progress
+under airflow. Level 5 releases immediately on the next physics step.
+Snapshot version 14 also preserves the pose of controls on detached wings.
+Version 13 saves bend and free-flight state. Earlier snapshots
+start with intact attachments. See the [geometry inventory](../developer/Fixed-Wing-Structure.md).
 
 ### Uncrewed propeller practice aircraft
 
@@ -151,10 +550,11 @@ lift and shifts the center of lift toward the less damaged side.
 The target controller requests level flight on the initial course. Swept
 rounds test the cooked non-glass body and rigid animated triangles. The
 first 128 punctures remain attached to their parts. Wheel meshes and glass
-are excluded. Marks are surface overlays. There is no penetration model.
+are excluded. Entry and exit marks share this limit and are surface overlays.
 Wing and tail hits reduce effective panel area and control authority and
 increase drag. Engine hits and single-engine central hits progressively reduce piston power
-through the mixture model and eventually cut the engine. The smoke source
+through reduced shaft torque and eventually cut the engine. Pilot mixture
+commands are independent of damage. The smoke source
 follows the damaged part. These are illustrative failures, with no claim
 of measured structural or engine vulnerability. Saves retain hit counts,
 marks, smoke timing, controller trim, and failure progression.
@@ -203,6 +603,55 @@ The XMLObject loader resolves `Lights/Lens`, `Spot` and `Point` inputs before re
 | Brake, Reverse, Engine, Always | MainBrakes above 0.02, negative gear, running drive or constant power. |
 
 Switches are per instance and start off unless a scenario selects them. `Rig::draw` combines simultaneous lens levels by maximum brightness. Restart after edits. Source and switch changes do not require new geometry. Changing material bindings or the FBX requires a new cook for packaged vehicles. Run `Sim2027.exe --car-lights` to check both cars and write 1600 by 900 RGBA views to build/car-lights.
+
+### Operator actions and vehicle profiles
+
+The optional XMLObject child `InputActions` assigns functions to named operator inputs. Reload the vehicle after editing. No mesh recook is required. Each `Action` needs a unique `Name` and one compatible `Function`. These are case-sensitive identifiers with no units. `None` disables a route. The loader rejects duplicate rows, unknown names, incompatible types and missing targets. Functions requiring unavailable systems are inactive. Compact vehicle.xml models use capability defaults. Vehicle Editor offers the supported combinations under **Tools → Input actions**.
+
+| Name | Default or supported behavior |
+|---|---|
+| PrimaryTrigger | Selected weapon on armed aircraft, primary guns on gun-only aircraft |
+| SecondaryTrigger | Cannon if installed |
+| ModeCycle | Cycle installed weapons |
+| Increase, Decrease | Transmission shifts or radar range |
+| PrimaryX, PrimaryY | Centered axes. Steering on ground vehicles, roll and pitch in flight, cyclic on rotorcraft |
+| PowerLever | Collective, accelerator or throttle according to the installed drive |
+| Auxiliary1, Auxiliary2 | Unassigned until defined |
+
+For example the shared Raceta base provides the following routes to its variants.
+
+```xml
+<InputActions>
+  <Action Name="PrimaryTrigger" Function="Stabilize"/>
+  <Action Name="SecondaryTrigger" Function="AtmosphericAssist"/>
+</InputActions>
+```
+
+`input::describe` resolves the active model, including inherited options. `ActiveControls` applies the actor's global, category, family and variant assignments when entering a vehicle. The vehicle folder and file identify profile scopes only. Physical assignments are stored in the actor controls file. See [Input mappings](../user/InputMappings.md) for device configuration. Run `Sim2027.exe --operator-test` for capability, migration, release and inheritance checks, and `--mapper-test` for the launcher dialog.
+
+### Named auxiliary switches and actuators
+
+The Corvette C6 definition exposes two existing switches to the operator.
+These rows are direct children of the vehicle's optional `InputActions`
+element.
+
+```xml
+<InputActions>
+  <Action Name="Auxiliary1" Function="ToggleAccessory" Target="Headlamps"/>
+  <Action Name="Auxiliary2" Function="ToggleAccessory" Target="HighBeam"/>
+</InputActions>
+```
+
+Bind **Operator / Auxiliary 1** and **Operator / Auxiliary 2** in Controls.
+Each press toggles the named switch once. The original vehicle keyboard
+shortcuts still work. An accessory target is the exact switch name from a
+`ToggleAccessory` command's first argument. For an actuator, use
+`Function="ToggleActuator"` and the exact name of an existing
+`Avionics/Actuators/XMLActuator`. These two functions take no units and
+require a nonempty target. The native loader rejects missing references.
+The simulator resolves targets when loading the vehicle and applies
+the toggles only to the occupied vehicle. Omitted rows add no such
+toggles. Reload after editing the definition. No mesh cook is needed.
 
 ## Cruiser exterior lighting
 
@@ -339,9 +788,22 @@ Reopen the vehicle or restart the session after edits. Restart the launcher to r
 | FlightSystem | Omit for normal assembly, Raceta for the cruiser | Select dedicated cruiser code |
 | FlyByWire | Omit or F16, incompatible with FlightSystem | Select the F16 controller |
 | GlassReflection, GlassRoughness | 0 through 2 and 0 through 4, both default 1 | Glass material scales |
+| PaintReflection | Unitless 0 through 1, default 0.05 when enabled | Clearcoat reflection strength when viewed straight on |
+| PaintGrazing | Unitless 0 through 1, default 0.86 when enabled | Reflection strength at a shallow viewing angle. Must be at least PaintReflection |
+| PaintRoughness | Unitless 0 through 1, default 0.006 when enabled | Lower values sharpen reflected detail |
 | GlassAbsorption, GaugeReflection | 0 through 1 and 0 through 2, defaults 0.009 and 1 | Optical material settings |
 | OuterGlassNodes, InnerGlassNodes, GaugeGlassNodes, LensGlassNodes, CoatedLampNodes, ShellGlassNodes | Semicolon-separated node names, omit if unused | Assign a node once across these lists |
 | NormalMapFormat, CompanionORM | Auto, DirectX or OpenGL and a true flag, default Auto and off | Normal decoding and companion material lookup. CompanionORM also applies to alpha-emissive paint. A matching *_orm.png supplies linear occlusion, roughness and metalness while paint alpha retains the emission mask. Recook geometry and reload after changing the maps. |
+
+For a glossy finish on any native vehicle, prefix the mesh's painted material names with `Clearcoat_` (case-sensitive). Copy the Vesper GT settings into the existing opening tag, retaining the vehicle's other attributes.
+
+```xml
+<XMLObject PaintReflection="0.05" PaintGrazing="0.86" PaintRoughness="0.006" CompanionORM="true">
+```
+
+Any one paint attribute enables the settings for the vehicle's opaque clearcoat surfaces, including coated lamp housings. The world shader leaves glass and switched lenses on their own shading paths. Omit all three paint attributes to retain the original clearcoat response. Values must be finite numbers. Reload the vehicle after tuning them. The settings reuse cached geometry. Run `Sim2027.exe --check-vehicle <file.veh>` to see the resolved values on the `Clearcoat` line when enabled.
+
+Choose the base color in the material or diffuse texture. If the material uses a normal map, supply a diffuse texture too. The normal-only import path does not set the clearcoat flag. For metallic paint, use the optional companion map's blue channel for metalness and green for base roughness. These are separate from the clearcoat. Recook and reload when changing mesh materials or texture maps.
 
 Example from the expedition rover, showing only the relevant root attributes
 

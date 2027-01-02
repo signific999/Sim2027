@@ -36,6 +36,8 @@ An actor argument alone opens the launcher with that actor's device profile. Add
 
 Actor1.XML is the default. Its existing profile stays in %LOCALAPPDATA%\Sim2027\controls.txt. Actor2.XML uses controls-Actor2.txt and starts with defaults until you save bindings from its launcher. Other profiles use the actor filename stem, so choose unique stems. The two legacy XML files were copied into actors. Changes take effect on the next launch. Separate processes have independent control profiles and simulations. There is no network synchronization or shared multiplayer world yet.
 
+See [Actor overrides](ActorOverrides.md) for seat cycling, recording and adding a location, and the [command inventory](ActorCommands.md) for all bindings.
+
 ## Actor1 controls
 
 | Input | Action |

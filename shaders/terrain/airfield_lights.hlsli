@@ -309,7 +309,7 @@ float4 psField(FieldV i):SV_Target{
      float4 finish=pavementFinish(float3(.18,.176,.17)*wetDiffuse(conditions.y,wetAsphalt),conditions,1,0,0);
      paint=finish.rgb;
      float4 wet=wetFilm(conditions.y,finish.a,0,0,0,0);
-     roadMaterial((roadOrigin-geo.xy)+ll,ddx(ll),ddy(ll),i.params.w,i.params.z,paint,n,conditions,wet);
+     roadMaterial((roadOrigin-geo.xy)+ll,ddx(ll),ddy(ll),i.params.w,i.params.z,conditions,paint,n,conditions,wet);
      // Sample at the raised deck, not at the riverbed. Use the road normal
      // for shadow bias and reserve the subpixel wet film for reflection.
      float3 viewDir=normalize(eyeOffset()-i.cityPos);

@@ -97,13 +97,18 @@ struct Site {
     bool contains(double lon,double lat) const{
         return lon>=bounds.x && lat>=bounds.y && lon<=bounds.z && lat<=bounds.w;
     }
-    bool paved(double lon,double lat) const{
+    bool paved(double lon,double lat,bool *runway=nullptr,double *inset=nullptr) const{
+        if(runway)*runway=false;
         for(auto &r:strips){
             auto [x,s]=r.local(lon,lat);
             // Tolerate sub-millimetre roundoff on the geographic boundary.
-            if(r.edge(x,s)<=.001)return true;
+            if(r.edge(x,s)<=.001){
+                if(runway)*runway=true;
+                if(inset)*inset=abs(x)<=r.limits.y?.6:0.;
+                return true;
+            }
         }
-        return network.paved(lon,lat);
+        return network.paved(lon,lat,inset);
     }
     double grade(double lon,double lat,double base) const{
         base=network.grade(lon,lat,base);

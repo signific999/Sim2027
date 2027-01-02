@@ -12,6 +12,7 @@ inline double wrap(double x)
 #include "src/environment/ocean/water_data.h"
 #include "src/world/scenery/regional_dem.h"
 #include "src/world/scenery/roads.h"
+#include "src/world/scenery/building_index.h"
 struct Patch
 {
     int x = 0, y = 0;
@@ -192,6 +193,38 @@ struct World
     SurfaceSamples base,local;
     vector<char> relief,deltaSurvey;
     Patch patch;
+    // Match poolAnchor in atmosphere.hlsli. Each cell spans four source
+    // samples. Trace a short horizon over the same terrain used for fog.
+    pair<double,double> thermalTerrain(double lon,double lat,double utcHours) const {
+        if(body!=Body::Earth || !patch.active || patch.basins.size()!=512*512)return {.5,1};
+        double u=(wrap(lon+180-patch.x/240.)*240+1024-(4-patch.x%4)%4-2)/4;
+        double v=((90-lat)*240-patch.y+1024-(4-patch.y%4)%4-2)/4;
+        if(u<1 || u>=510 || v<1 || v>=510)return {.5,1};
+        auto at=[&](double x,double y){
+            int i=int(x),j=int(y);
+            auto &b=patch.basins;
+            auto blend=[](const XMFLOAT4 &a,const XMFLOAT4 &c,double t){
+                return XMFLOAT4(0,float(a.y+(c.y-a.y)*t),float(a.z+(c.z-a.z)*t),0);
+            };
+            int k=j*512+i;
+            return blend(blend(b[k],b[k+1],x-i),blend(b[k+512],b[k+513],x-i),y-j);
+        };
+        auto local=at(u,v);
+        auto sun=Thermal::sun(lon,lat,utcHours);
+        double horizontal=hypot(sun.east,sun.north);
+        double exposure=1;
+        if(sun.up>0 && horizontal>1.e-5){
+            double dx=sun.east/(horizontal*max(.08,cos(lat*rad))),dy=-sun.north/horizontal;
+            double horizon=-1.;
+            for(double r:{1.,2.,4.,7.,12.,18.}){
+                double x=u+r*dx,y=v+r*dy;
+                if(x<0 || x>=511 || y<0 || y>=511)break;
+                horizon=max(horizon,(at(x,y).z-local.z)/(r*1853.25));
+            }
+            exposure=DynamicWeather::smooth(.5+(sun.up/horizontal-horizon)/.05);
+        }
+        return {local.y,exposure};
+    }
     future<Patch> job;
     unique_ptr<OrbitAtlas> native;
     // One local tangent chart for simulation contacts and stereo rendering.
@@ -355,6 +388,7 @@ struct World
         if(planet::earth::shared)streamExtraRoads(gpu,lon,lat,0,true);
     }
     roads::Region residentRoads=roads::Region::Utah;
+    shared_ptr<const BuildingIndex> buildings;
     void streamImagery(GPU &gpu,double lon,double lat,bool force=false){
         const auto region = scenery::residency(lon, lat, !force && gpu.utahSkip >= 0 && gpu.utahSkip < 5,
                                                !force && gpu.islandSkip >= 0);

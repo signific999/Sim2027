@@ -77,7 +77,7 @@ float2 taxiInk(MapFrame m,float2 p,float2 dx,float2 dy,float dist){
 // Draw the underlying concrete/asphalt before the runway. Return paint
 // separately so a lead-in can continue across a shoulder without a seam.
 float3 taxiMaterial(int site,float2 delta,float2 gx,float2 gy,float dist,int quality,
-                    inout float3 color,inout float3 normal,float2 conditions,inout float4 wet){
+                    inout float3 color,inout float3 normal,float2 conditions,inout float4 wet,float4 layer,bool custom){
  MapFrame m=mapFrame(site);
  float2 p=taxiPosition(m,geo.xy,delta);
  if(!inTaxiMap(m,p))return 0;
@@ -118,12 +118,15 @@ float3 taxiMaterial(int site,float2 delta,float2 gx,float2 gy,float dist,int qua
    float edge=max(bar(clearance-.63,.076,aa),bar(clearance-.94,.076,aa));
    edge*=1-smoothstep(60,220,dist);
    // Keep edge stripes out of runway openings.
-   base*=wetDiffuse(conditions.y,lerp(wetAsphalt,wetConcrete,concrete));
-   if(field.y<.5)base=lerp(base,float3(.9,.64,.04)*wetDiffuse(conditions.y,wetPaint),edge*(1-ink.y));
-   float4 finish=pavementFinish(base*max(.3,1+variation),conditions,smoothstep(0,.6,clearance),large.g-.5,0);
+   float filmWet=custom?layer.y:conditions.y;
+   base*=wetDiffuse(filmWet,lerp(wetAsphalt,wetConcrete,concrete));
+   if(field.y<.5)base=lerp(base,float3(.9,.64,.04)*wetDiffuse(filmWet,wetPaint),edge*(1-ink.y));
+   float4 finish=airportFinish(base*max(.3,1+variation),conditions,smoothstep(0,.6,clearance),large.g-.5,0,layer,custom?1:0);
    color=lerp(color,finish.rgb,coverage);
    ink*=1-finish.a;
-   wet=lerp(wet,wetFilm(conditions.y,finish.a,large.g-.5,float2(variation,0),0,field.y<.5?edge*(1-ink.y):0),coverage);
+   float4 film=wetFilm(custom?max(layer.z,filmWet):filmWet,finish.a,large.g-.5,float2(variation,0),0,field.y<.5?edge*(1-ink.y):0);
+   if(custom)film.y=lerp(film.y,.97,max(layer.z,saturate(layer.w/5)));
+   wet=lerp(wet,film,coverage);
    normal=normalize(lerp(normal,n,coverage));
  }
  return float3(ink,coverage);

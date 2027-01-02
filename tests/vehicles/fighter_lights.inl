@@ -134,5 +134,31 @@ for (string aircraft : {"F14B", "F15D", "F16"})
         require(countLamps(Lamp::Refuel) == 1, "probe extended");
     }
     capture("refuel", 7, -2.02, .8, .04);
+    // Wingtip lights follow local deformation, then extinguish independently.
+    if(rig.damageProfile.surfaces.empty())continue; // older exterior-light fixtures
+    rig.sweep=0;
+    gear.value=gear.open;
+    int wings=0;
+    for(auto &part:rig.damageProfile.surfaces)if(part.cap>=0){
+        ++wings;
+        auto &wing=rig.nodes.at(part.node);
+        auto lamp=find_if(bank.lights.begin(),bank.lights.end(),[&](auto &f){
+            return f.role==Lamp::Position&&f.node==part.node&&rig.lightEnabled(f,0,true);
+        });
+        require(lamp!=bank.lights.end(),"missing wingtip binding");
+        wing.flex={.15,-.15*wing.pivot.y};
+        jet.draw(camera,gpu,world,false);
+        auto point=lamp->at;
+        point.z+=wing.flex.height(point.y);
+        auto at=wing.pose.apply(point);
+        require(any_of(gpu.opticalSources.begin(),gpu.opticalSources.end(),[&](const auto &s){
+            return abs(s.origin.x-at.x)<.001&&abs(s.origin.y-at.z)<.001&&abs(s.origin.z-at.y)<.001;
+        }),"wingtip glare displaced from flexed lens");
+        wing.separated=true;
+        require(!rig.lightEnabled(*lamp,0,true),"detached wingtip still powered");
+        wing.separated=false;
+        wing.flex={};
+    }
+    require(wings==2,"missing wingtip pair");
 }
 return 0;

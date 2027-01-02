@@ -36,7 +36,8 @@ void references(Document &d, int page, const wstring &name, const wstring &repla
             : L"Avionics/Actuators/*/*[starts-with(Name,'Actuator')]/Arguments/string | "
               L"Commands/Cmds//*[contains(@Onpress,'Actuator') or contains(@Onheld,'Actuator')]/Arguments/string | "
               L"Commands/Cmds/*[contains(@Onpress,'Actuator') or contains(@Onheld,'Actuator')]/Arguments/string | "
-              L"Commands//Arguments[../@Function='ToggleActuator']/string";
+              L"Commands//Arguments[../@Function='ToggleActuator']/string | "
+              L"InputActions/Action[@Function='ToggleActuator']/@Target";
     auto refs = d.root()->selectNodes(query);
     for (long j = 0; j < refs->length; j++)
     {

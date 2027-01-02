@@ -1,6 +1,7 @@
 #include "vehicle_tree.h"
 #include <commctrl.h>
 #include "test.h"
+#include "store_preview_test.h"
 #include "src/core/display_units.h"
 #include "apps/Sim2027/flight_lab.h"
 #include <commdlg.h>
@@ -28,7 +29,7 @@ enum Id
     SunRotate,
     NormalMaps,
     FlightLab,
-    Toolbar, CloseFile, ExitApp,
+    Toolbar, CloseFile, ExitApp, NavMove, NavFrame, FrameAll, NavRotate, SourceCoordinates, InputActionsMenu,
     Layers = 30,
     Category = 40,
     List,
@@ -86,7 +87,7 @@ struct Editor
         HWND c = CreateWindowExW(0, kind, name.c_str(), WS_VISIBLE | WS_CHILD | style, x, y, width, h, w,
                                  (HMENU)INT_PTR(id), nullptr, nullptr);
         SendMessageW(c, WM_SETFONT, (WPARAM)(title ? bold : font), FALSE);
-        if (id >= Layers)
+        if (id >= Layers || id == NavMove || id == NavFrame || id == NavRotate)
             ids.push_back(id);
         return c;
     }
@@ -96,6 +97,8 @@ struct Editor
     }
 #include "inspector.inl"
 #include "workbench.inl"
+#include "spatial.inl"
+#include "spatial_test.inl"
     void init()
     {
         makeWorkbench();
@@ -156,7 +159,7 @@ struct Editor
     }
     Item *current()
     {
-        return selected >= 0 && selected < int(d.items.size()) ? &d.items[selected] : nullptr;
+        return selected >= 0 && selected < int(d.items.size()) && d.items[selected].type < Types ? &d.items[selected] : nullptr;
     }
     void status(wstring msg = L"")
     {
@@ -214,6 +217,7 @@ struct Editor
     void refresh()
     {
         syncLiveries();
+        if(page==Components&&!canMove())view.moveGizmo=false;
         auto a = current();
         if (a)
             category = a->type;
@@ -248,6 +252,8 @@ struct Editor
         for (int id : {Copy, Remove, Edit, Grab, Rotate, Apply, FrameItem, Fields})
             EnableWindow(ctrl(id), a != nullptr);
         EnableWindow(ctrl(Add),bool(d.doc));
+        EnableWindow(ctrl(FrameItem),bool(d.doc));
+        if(page==Components)EnableWindow(ctrl(Grab),canMove());
         syncCommands();
         wstring title = L"Vehicle Editor   /   Sim2027";
         if (d.doc)
@@ -256,10 +262,12 @@ struct Editor
         values();
         status();
         panelsRefresh();
+        if(page==Components)setMove(view.moveGizmo);
         redraw();
     }
     void reveal(int t)
     {
+        if (t < 0 || t >= Types) return;
         view.visible[t] = true;
         SendMessage(ctrl(Layers + t), BM_SETCHECK, 1, 0);
     }
@@ -330,6 +338,7 @@ struct Editor
         failed = dirty = false;
         selected = -1;
         category = Wheel;
+        view.moveGizmo=false;framing={};spatialSelection=-1;
         history = {};
         history.clean = d.xml();
         view.selectedNode = -1;
@@ -463,19 +472,19 @@ struct Editor
     }
     void preview()
     {
-        auto a = current();
+        auto a = spatialItem();
         if (a && a->type == Wheel)
         {
             auto &wheel = d.vehicle->spec.wheels.at(a->index);
             wheel.mount = a->pos;
             wheel.alignment = a->rotation();
         }
-        values();
+        if(page==Definition)spatialInfo();else values();
         redraw();
     }
     void commit(V pos, V rotation)
     {
-        auto a = current();
+        auto a = spatialItem();
         if (!a)
             return;
         auto before = snapshot();
@@ -485,6 +494,14 @@ struct Editor
             if (a->type == Light && a->unresolved && moved)
                 throw runtime_error("Use XML to detach a mesh-bound light before moving it.");
             a->write(moved, turned);
+            // Seats and light arrays can update multiple tree positions in one edit.
+            if (moved && (a->type == Seat || a->type == Light || a->type == Spatial))
+                for (auto &other : d.items)
+                    if (&other != a && other.coordinate &&
+                        ((other.type == Spatial && (other.node == a->node ||
+                          (a->type == Light && other.node == a->coordinate->parentNode))) ||
+                         (other.type == Light && other.coordinate == a->coordinate)))
+                        other.pos = body(xyz(other.coordinate)) + other.base;
             preview();
             done(move(before));
         }
@@ -498,6 +515,7 @@ struct Editor
     void finish(bool accept)
     {
         int mode = tool;
+        draggingAxis=false;view.hoverAxis=0;
         tool = mask = 0;
         if (GetCapture() == w)
             ReleaseCapture();
@@ -509,19 +527,20 @@ struct Editor
                 view.sunAlt = startAlt;
             }
         }
-        else if (mode && current())
+        else if (mode && spatialItem())
         {
             if (accept)
                 commit(original, angles);
             else
             {
-                current()->pos = original;
-                current()->angles = angles;
+                spatialItem()->pos = original;
+                spatialItem()->angles = angles;
                 preview();
             }
         }
-        if (mode == SunRotate || !accept)
-            status();
+        if (mode == SunRotate || !accept)status();
+        if(mode==Grab && !accept && page==Definition) grid();
+        if(mode==Grab || mode==Rotate)spatialInfo();
         redraw();
     }
     void start(int mode)
@@ -530,14 +549,15 @@ struct Editor
             finish(false);
         if (pending)
             command(Apply, 0);
+        framing.since=0;
         if (mode != SunRotate)
         {
-            auto a = current();
+            auto a = spatialItem();
             if (!a)
                 return;
             original = a->pos;
             angles = a->angles;
-            reveal(a->type);
+            if(page==Components)reveal(a->type);
         }
         else
         {
@@ -547,7 +567,7 @@ struct Editor
         POINT p;
         GetCursorPos(&p);
         ScreenToClient(w, &p);
-        if (p.x < leftWidth || p.x >= split || p.y < barHeight)
+        if (mode!=Grab && (p.x < leftWidth || p.x >= split || p.y < barHeight))
         {
             p = {(leftWidth+split)/2,(barHeight+height)/2};
             POINT cursor = p;
@@ -590,9 +610,9 @@ struct Editor
                    to_wstring(int(v.sunAlt / degree)));
             redraw();
         }
-        else if (tool && current())
+        else if (tool && spatialItem())
         {
-            auto a = current();
+            auto a = spatialItem();
             double depth = max(.1, (original - v.eye).dot(v.forward));
             auto delta = (v.right * dx - v.up * dy) * (depth / v.focal);
             V allowed{double(bool(mask & 1)), double(bool(mask & 2)), double(bool(mask & 4))};
@@ -600,8 +620,7 @@ struct Editor
             {
                 if (mask == 1 || mask == 2 || mask == 4)
                 {
-                    double k = 1 - pow(allowed.dot(v.forward), 2);
-                    delta = allowed * (k < .025 ? -dy * depth / v.focal : delta.dot(allowed) / k);
+                    delta = v.axisDrag(original,mask,dx,dy);
                 }
                 else if (mask)
                 {
@@ -614,8 +633,12 @@ struct Editor
                 a->pos = original + delta;
             }
             else
-                a->angles = angles + (mask ? allowed * (dx - dy) : V{0, dy, dx}) * .5;
+                a->angles = angles + (mask ? allowed * (dx - dy) : V{0, dy, dx}) * (canRotateMount()?.025:.5);
             preview();
+        }
+        else if(view.moveGizmo&&canMove()){
+            int axis=view.pickAxis(spatialItem()->pos,x-leftWidth,y-barHeight);
+            if(axis!=view.hoverAxis){view.hoverAxis=axis;redraw();}
         }
     }
     void command(int id, int event)
@@ -712,6 +735,9 @@ struct Editor
         }
         switch (id)
         {
+        case InputActionsMenu:
+            inputActionMenu();
+            break;
         case FlightLab:
             openFlightLab(w,d.doc?d.file:fs::path{});
             if(dirty)status(L"FlightLab uses the saved vehicle. Save here and reload there to test edits.");
@@ -726,6 +752,11 @@ struct Editor
         case Undo:
         case Redo:
             stepHistory(id == Redo);
+            break;
+        case SourceCoordinates:
+            showSourceCoordinates=!showSourceCoordinates;
+            CheckMenuItem(GetMenu(w),SourceCoordinates,MF_BYCOMMAND|(showSourceCoordinates?MF_CHECKED:MF_UNCHECKED));
+            if(page==Definition)grid();
             break;
         case NormalMaps:
             view.gpu.normalStrength = view.gpu.normalStrength ? 0.f : 1.f;
@@ -770,19 +801,19 @@ struct Editor
             }
             break;
         case HomeView:
+            framing.since=0;
             view.reset(view.radius);
             redraw();
             break;
-        case FrameItem:
-            if (auto a = current())
-            {
-                view.center = a->pos;
-                view.distance = max(1., view.radius * .65);
-                redraw();
-            }
+        case FrameAll: frameSelection(true); break;
+        case NavFrame:
+        case FrameItem: frameSelection(); break;
+        case NavRotate:
+            if(canRotateMount()){setMove(false);start(Rotate);spatialInfo();}
             break;
+        case NavMove:
+        case Grab: setMove(!view.moveGizmo); break;
         case SunRotate:
-        case Grab:
         case Rotate:
             start(id);
             break;
@@ -811,6 +842,10 @@ struct Editor
     void key(int k)
     {
         bool shift = GetKeyState(VK_SHIFT) < 0;
+        if(!tool&&k==VK_ESCAPE&&view.moveGizmo){setMove(false);return;}
+        if(!tool&&k=='F'&&GetKeyState(VK_CONTROL)>=0){frameSelection(shift);return;}
+        if(!tool&&k=='R'&&canRotateMount()&&GetKeyState(VK_CONTROL)>=0){command(NavRotate,0);return;}
+        if(!tool&&k=='G'&&page==Definition&&GetKeyState(VK_CONTROL)>=0){command(NavMove,0);return;}
         if(page==Placement){
             if(k==VK_ESCAPE){placementTool=0;refresh();return;}
             if(k=='F'){framePlacement();return;}
@@ -868,7 +903,7 @@ struct Editor
             }
         }
         else if (k == 'G')
-            start(Grab);
+            command(Grab,0);
         else if (k == 'R')
             start(Rotate);
         else if (k == 'F')
@@ -890,7 +925,7 @@ struct Editor
                 if (d.doc && !failed && split > leftWidth && height > barHeight)
                 {
                     view.render(d, split-leftWidth, height-barHeight);
-                    view.paint(dc, d, selected, mask,leftWidth,barHeight);
+                    view.paint(dc, d, spatialIndex(), mask,leftWidth,barHeight);
                 }
                 else
                 {
@@ -1052,6 +1087,7 @@ LRESULT CALLBACK events(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             if (!e.tool && x >= Editor::leftWidth && x < e.split && y>=Editor::barHeight)
             {
                 SetFocus(w);
+                e.framing.since=0;
                 e.orbit = true;
                 e.sx = x;
                 e.sy = y;
@@ -1071,6 +1107,7 @@ LRESULT CALLBACK events(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         case WM_MOUSEWHEEL:
             if (!e.tool)
             {
+                e.framing.since=0;
                 e.view.distance = clamp(e.view.distance * pow(.85, GET_WHEEL_DELTA_WPARAM(wp) / 120.), .09, 1e6);
                 e.redraw();
             }
@@ -1083,6 +1120,7 @@ LRESULT CALLBACK events(HWND w, UINT msg, WPARAM wp, LPARAM lp)
             {
                 if (e.pending)
                     e.command(Apply, 0);
+                if(e.beginAxis(x,y))return 0;
                 if(e.page==Placement){
                     e.placeClick(x-Editor::leftWidth,y-Editor::barHeight);
                     return 0;
@@ -1105,6 +1143,9 @@ LRESULT CALLBACK events(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                     e.choose(e.view.pick(e.d, x-Editor::leftWidth, y-Editor::barHeight, e.selected));
             }
             return 0;
+        case WM_LBUTTONUP:
+            if(e.draggingAxis){e.motion(x,y);e.finish(true);}
+            return 0;
         case WM_RBUTTONDOWN:
             if (e.tool)
                 e.finish(false);
@@ -1119,6 +1160,7 @@ LRESULT CALLBACK events(HWND w, UINT msg, WPARAM wp, LPARAM lp)
                 e.key(int(wp));
             return 0;
         case WM_TIMER:
+            e.stepFrame();
             e.tickPlayback();
             e.fly();
             return 0;
@@ -1153,6 +1195,10 @@ int run(HINSTANCE instance)
         root = fs::current_path();
     int argc;
     auto args = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if(argc>1 && wstring(args[1])==L"--store-preview-test"){
+        LocalFree(args);fs::current_path(root);return storePreviewTest();
+    }
+    const bool testSpatial=argc>1&&wstring(args[1])==L"--spatial-test";
     const bool paintTest=argc>1 && wstring(args[1])==L"--p38-paint-test";
     const bool apachePreview = argc > 1 && wstring(args[1]) == L"--ah64-preview-test";
     if (apachePreview || (argc > 1 && wstring(args[1]) == L"--preview-test"))
@@ -1188,7 +1234,7 @@ int run(HINSTANCE instance)
         return selfTest();
     }
     fs::path path;
-    if (!paintTest && argc > 1)
+    if (!paintTest && !testSpatial && argc > 1)
         path = fs::absolute(args[1]);
     LocalFree(args);
     fs::current_path(root);
@@ -1208,6 +1254,11 @@ int run(HINSTANCE instance)
                            CW_USEDEFAULT, min(1580L,work.right-work.left), min(930L,work.bottom-work.top), nullptr, nullptr, instance, editor.get());
     if (!w)
         throw runtime_error("Cannot create editor window");
+    if(testSpatial){
+        int result=editor->spatialTest();
+        DestroyWindow(w);
+        return result;
+    }
     if(paintTest){
         ofstream log("build/editor-paint.log");
         try{
@@ -1282,6 +1333,11 @@ int run(HINSTANCE instance)
             bool edit = id == Editor::InCell || (id >= Values && id < Values + 6) || id == Editor::PropertyValue ||
                         id == Editor::ArgValue || id == Editor::NavFind || id == Editor::Search ||
                         id == Editor::InputValue || id == Editor::Lower || id == Editor::Upper;
+            if(!edit&&(id==Editor::NavTree||id==Editor::Tree||id==List||id==Editor::Grid)&&
+                (msg.wParam=='F'||msg.wParam=='G'||msg.wParam=='R'||msg.wParam==VK_HOME||msg.wParam==VK_ESCAPE)){
+                SendMessageW(w,WM_KEYDOWN,msg.wParam,msg.lParam);
+                continue;
+            }
             if (edit && msg.wParam == VK_RETURN)
             {
                 if (id == Editor::ArgValue)

@@ -24,8 +24,8 @@ The left panel contains layer switches and eight workspace tabs. Select a part, 
 | Wheel | Zoom |
 | W / S, A / D, Q / E | Fly forward / back, left / right, down / up. Hold Shift for faster movement |
 | Click | Select the nearest marker on screen. Click repeatedly to cycle overlapping markers |
-| F / Home | Frame the selected station / whole vehicle |
-| G / R | Start a move / rotation and move the pointer |
+| F / Shift + F / Home | Frame selection / fit whole vehicle / reset view |
+| G / R | Toggle Move handles / start a component rotation |
 | X, Y, Z during a transform | Constrain to the corresponding body axis |
 | Shift + X, Y, Z | Constrain movement to the plane perpendicular to that axis |
 | Enter or left click | Accept the preview |
@@ -36,6 +36,32 @@ The left panel contains layer switches and eight workspace tabs. Select a part, 
 | Ctrl + O / Ctrl + S / Ctrl + Shift + S | Open / save / save as |
 
 Click the viewport for keyboard control. Use **Shadows** to toggle cast shadows. Sunlight stays on. **Rotate sun** adjusts azimuth horizontally and elevation vertically. Click to accept. View and lighting settings are temporary.
+
+## Moving a point in the vehicle tree
+
+On the F-15D, expand **Weapons → MountPoints** and select **PortInner**, its **Location**, or an X, Y or Z coordinate. The marker shows the same point for all three selections. Press **F** to center the point and orbit around it while keeping your current viewing angle and zoom. **Shift + F** fits the vehicle at the current angle.
+
+Choose **Move** or press **G**. Drag a red X (forward), green Y (left) or blue Z (up) arrow to move along that vehicle axis. Drag the center to move in the screen plane. The vehicle coordinates update in the selected display units. The mounted missile follows the point while the rail stays fixed. Release to accept one undoable change or press **Esc** during the drag to cancel. Press **G** again to hide the arrows. Save to persist changes.
+
+For a loaded missile, select its mount or Location and press **R** or click **Rotate**. Press **X** for roll, **Y** for pitch or **Z** for yaw. Move the mouse to adjust the angle (40 pixels per degree). Left click or Enter accepts, Esc cancels. The pivot is the mount location. The readout shows degrees, with positive pitch up and positive yaw right. For exact values, edit the angle rows on the selected mount. The file stores pitch, yaw and roll in X, Y and Z respectively.
+
+Double-click a property value or select it and press **F2**. Press **Enter** to apply or **Esc** to cancel the inline edit. You can also use the value box and **Apply**. Vehicle X, Y and Z use the displayed units. Loaded missile mounts also expose pitch, yaw and roll in degrees, including when Orientation is absent.
+
+The position fields follow the gizmo throughout the Vehicle tree. **X** points forward, **Y** left and **Z** up. To center an F-14B mount laterally, set **Vehicle Y left** to 0. Adjust **Vehicle X forward** to space the mounts along the fuselage.
+
+For advanced editing, turn on **View → Show XML coordinates in vehicle tree**. The extra rows show the original file values. Legacy Location coordinates use feet with X right, Y up and Z forward. Editing either set updates the same point. Toggling the display leaves the file unchanged.
+
+Editing a mount's **@Name** updates its MountName references in the same undo step. If a file already has a broken reference, select the affected missile under Weapons → Missiles and set **@MountName** to the exact mount name.
+
+The vehicle tree recognizes known position fields, including wheels and operator locations. Moving a seat also shifts its configured VR eye point. Moving a light array shifts its vertices together. The separate **Nodes** tree is for inspecting mesh geometry.
+
+## Input actions
+
+Open a vehicle and choose **Tools → Input actions**. Pick a named input, then the vehicle function you want it to operate. For example, **PrimaryTrigger → FireSelectedWeapon** follows the selected sight on a jet. The vehicle tree selects the new or updated entry in **Input actions**. Auxiliary actions can also target a named actuator or accessory when the vehicle defines one.
+
+Choose **None** to disable a named action for this vehicle. To restore the simulator default, select the override in the tree and click **Delete**. Undo and redo work for these edits. Save and reload the vehicle in the simulator to use the changes. For variants that inherit from a carrier base, edit the base definition.
+
+The menu lists functions by input type. Each vehicle responds only to functions its systems support. Assign the actual joystick button, key or axis in the simulator's control settings. The vehicle file stores only function names and any selected targets.
 
 ## Commands and vehicle tree
 

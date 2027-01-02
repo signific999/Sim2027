@@ -93,10 +93,13 @@ struct GroundMap {
         int ix=int(x),iy=int(y),i=iy*stride+ix;
         return lerp(lerp(fetch(i),fetch(i+1),x-ix),lerp(fetch(i+stride),fetch(i+stride+1),x-ix),y-iy);
     }
-    bool paved(double lon,double lat) const{
+    bool paved(double lon,double lat,double *inset=nullptr) const{
         auto [x,y]=xy(lon,lat);
-        return !mask.empty() && contains(x,y) &&
-            interpolate(x-.5,y-.5,width,[&](int i){return double(sample(i%width,i/width)&255);})>=128;
+        if(mask.empty() || !contains(x,y))return false;
+        double edge=interpolate(x-.5,y-.5,width,[&](int i){return double(sample(i%width,i/width)&255);});
+        if(edge<128)return false;
+        if(inset)*inset=(edge-128)/16.;
+        return true;
     }
     double grade(double lon,double lat,double base) const{
         auto [x,y]=xy(lon,lat);
